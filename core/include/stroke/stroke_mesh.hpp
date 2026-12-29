@@ -36,7 +36,7 @@ StrokeMesh build_mesh(const std::vector<FlatContour>& lines, const StrokeStyle& 
 // 頂点シェーダに渡す設定。soft = 縁の帯の幅の半分 (px)
 expand::Look look_of(const StrokeStyle& style, float soft);
 
-// 部品の頂点の場所 (頂点シェーダと同じ計算)。帯は無いものとする
-expand::float2 mesh_vertex(const StrokeMesh& mesh, const StrokeStyle& style, std::size_t piece, unsigned corner);
+// 部品の頂点 (頂点シェーダと同じ計算)。帯は無いものとする
+expand::Corner mesh_corner(const StrokeMesh& mesh, const StrokeStyle& style, std::size_t piece, unsigned corner);
 
 }  // namespace stroke

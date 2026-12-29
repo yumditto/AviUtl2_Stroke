@@ -156,6 +156,9 @@ bool Renderer::ensure(ID3D11Device* device, std::wstring& error) {
     blend.RenderTarget[0] = {TRUE, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_BLEND_ONE,
                              D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL};
     if (SUCCEEDED(hr)) hr = device->CreateBlendState(&blend, &r.over_);
+    blend.RenderTarget[0] = {TRUE, D3D11_BLEND_ONE, D3D11_BLEND_ONE, D3D11_BLEND_OP_MAX, D3D11_BLEND_ONE,
+                             D3D11_BLEND_ONE, D3D11_BLEND_OP_MAX, D3D11_COLOR_WRITE_ENABLE_ALL};
+    if (SUCCEEDED(hr)) hr = device->CreateBlendState(&blend, &r.densest_);
     if (FAILED(hr)) {
         error = hr_text(L"描画の準備に失敗", hr);
         return false;
@@ -327,7 +330,9 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                 ctx->ClearDepthStencilView(depth_.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);
                 ctx->OMSetRenderTargets(1, color_.GetAddressOf(), depth_.Get());
                 ctx->OMSetDepthStencilState(newer_copy_.Get(), 0);
-                ctx->OMSetBlendState(over_.Get(), nullptr, 0xFFFFFFFFu);
+                // 1 本だけなら、縁の帯どうしが重なる所 (交差・角・曲線のつなぎ目) は濃い方を残す。
+                // コピーがあるときは、コピーどうしを重ねるので、そこだけわずかに濃くなる
+                ctx->OMSetBlendState((copies.size() > 1 ? over_ : densest_).Get(), nullptr, 0xFFFFFFFFu);
                 const D3D11_VIEWPORT area{0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h), 0.0f, 1.0f};
                 ctx->RSSetViewports(1, &area);
                 ID3D11ShaderResourceView* const lists[3] = {nodes_.view.Get(), pieces_.view.Get(), copies_.view.Get()};

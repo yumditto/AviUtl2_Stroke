@@ -13,6 +13,16 @@ struct Triangle {
     expand::float2 v[3];
     const expand::Node* start = nullptr;  // 端の面で切るとき
     const expand::Node* end = nullptr;
+    float strength[3] = {1, 1, 1};  // 頂点の濃さ (1px より細い所は薄い)
+    // 点の濃さ (1〜255。中にある点だけで使う)
+    unsigned char level(float x, float y) const {
+        if (std::min({strength[0], strength[1], strength[2]}) >= 1.0f) return 255;
+        const auto part = [&](int i, int k) {
+            return std::abs((static_cast<double>(v[i].x) - x) * (static_cast<double>(v[k].y) - y) - (static_cast<double>(v[i].y) - y) * (static_cast<double>(v[k].x) - x));
+        };
+        const double a = part(1, 2), b = part(2, 0), c = part(0, 1), sum = std::max(a + b + c, 1e-12);
+        return static_cast<unsigned char>(std::clamp((strength[0] * a + strength[1] * b + strength[2] * c) / sum * 255.0 + 0.5, 1.0, 255.0));
+    }
     bool contains(float x, float y) const {
         const auto side = [&](int i, int k) {
             return (static_cast<double>(v[k].x) - v[i].x) * (static_cast<double>(y) - v[i].y) -
@@ -31,7 +41,12 @@ inline std::vector<Triangle> triangles(const StrokeMesh& mesh, const StrokeStyle
         const expand::Piece& p = mesh.pieces[i];
         for (unsigned k = 0; k < expand::kVerticesPerPiece; k += 3) {
             Triangle t;
-            for (unsigned j = 0; j < 3; ++j) t.v[j] = mesh_vertex(mesh, style, i, k + j);
+            const float a = mesh.nodes[p.node].strength, b = (p.kind & 255u) == expand::kBody ? mesh.nodes[p.next].strength : a;
+            for (unsigned j = 0; j < 3; ++j) {
+                const expand::Corner c = mesh_corner(mesh, style, i, k + j);
+                t.v[j] = c.p;
+                t.strength[j] = a + (b - a) * c.forward;
+            }
             const double area = (static_cast<double>(t.v[1].x) - t.v[0].x) * (static_cast<double>(t.v[2].y) - t.v[0].y) -
                                 (static_cast<double>(t.v[1].y) - t.v[0].y) * (static_cast<double>(t.v[2].x) - t.v[0].x);
             if (area == 0.0) continue;
@@ -43,7 +58,7 @@ inline std::vector<Triangle> triangles(const StrokeMesh& mesh, const StrokeStyle
     return out;
 }
 
-// 点の並び。どの三角形かに入っていれば 1
+// 点の並び。どの三角形かに入っていれば、その濃さ (1〜255)
 struct Grid {
     float left = 0, top = 0, step = 1;
     int width = 0, height = 0;
@@ -51,6 +66,7 @@ struct Grid {
     float x(int i) const { return left + (static_cast<float>(i) + 0.5f) * step; }
     float y(int j) const { return top + (static_cast<float>(j) + 0.5f) * step; }
     bool at(int i, int j) const { return hit[static_cast<std::size_t>(j) * static_cast<std::size_t>(width) + static_cast<std::size_t>(i)] != 0; }
+    float level(int i, int j) const { return static_cast<float>(hit[static_cast<std::size_t>(j) * static_cast<std::size_t>(width) + static_cast<std::size_t>(i)]) / 255.0f; }
 };
 
 // g の場所と大きさはそのままで、塗られる点を調べる
@@ -65,7 +81,7 @@ inline void cover_into(Grid& g, const StrokeMesh& mesh, const StrokeStyle& style
         for (int j = j0; j <= j1; ++j) {
             for (int i = i0; i <= i1; ++i) {
                 unsigned char& h = g.hit[static_cast<std::size_t>(j) * static_cast<std::size_t>(g.width) + static_cast<std::size_t>(i)];
-                if (!h && t.contains(g.x(i), g.y(j))) h = 1;
+                if (h < 255 && t.contains(g.x(i), g.y(j))) h = std::max(h, t.level(g.x(i), g.y(j)));
             }
         }
     }

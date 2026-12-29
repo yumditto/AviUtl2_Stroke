@@ -298,7 +298,7 @@ int main(int argc, char** argv) {
             truth.resize(static_cast<std::size_t>(kWidth) * kHeight);
             for (int j = 0; j < g.height; ++j) {
                 for (int i = 0; i < g.width; ++i) {
-                    if (g.at(i, j)) truth[static_cast<std::size_t>(j / n) * kWidth + static_cast<std::size_t>(i / n)] += scene.opacity * std::min(scene.style.width, 1.0f) / static_cast<float>(n * n);
+                    truth[static_cast<std::size_t>(j / n) * kWidth + static_cast<std::size_t>(i / n)] += scene.opacity * g.level(i, j) / static_cast<float>(n * n);
                 }
             }
         }

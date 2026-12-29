@@ -84,7 +84,7 @@ private:
     ComPtr<ID3D11Buffer> mesh_constants_, resolve_constants_;
     ComPtr<ID3D11RasterizerState> raster_;
     ComPtr<ID3D11DepthStencilState> newer_copy_, no_depth_;
-    ComPtr<ID3D11BlendState> over_;
+    ComPtr<ID3D11BlendState> over_, densest_;
     ComPtr<ID3D11Query> disjoint_, begin_, end_;
     List nodes_, pieces_, copies_;
 

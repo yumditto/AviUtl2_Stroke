@@ -100,8 +100,8 @@ void check_line(const char* name, const Frame& f, const Line& l, bool best = fal
 }
 
 // core の計算 (単体テストで正解の形と比べてある) から作った形と比べる。1 画素を (1 / step)² に分けて数える。
-// 濃さは、線のどこでも strength のもの
-void check_mesh(const char* name, const Frame& f, const Path& path, const StrokeStyle& style, float step, float strength = 1.0f, bool best = false) {
+// 正解は部品の形から数える (1px より細い所は薄い)。opacity = 不透明度
+void check_mesh(const char* name, const Frame& f, const Path& path, const StrokeStyle& style, float step, float opacity = 1.0f, bool best = false) {
     const Picture& p = f.picture;
     check(f.ok && !p.pixels.empty(), "%s: 描けていない", name);
     if (p.pixels.empty()) return;
@@ -119,11 +119,11 @@ void check_mesh(const char* name, const Frame& f, const Path& path, const Stroke
     int bad_x = 0, bad_y = 0;
     for (int y = 0; y < p.height; ++y) {
         for (int x = 0; x < p.width; ++x) {
-            int hit = 0;
+            float sum = 0;
             for (int j = 0; j < n; ++j) {
-                for (int i = 0; i < n; ++i) hit += g.at(x * n + i, y * n + j) ? 1 : 0;
+                for (int i = 0; i < n; ++i) sum += g.level(x * n + i, y * n + j);
             }
-            const float want = static_cast<float>(hit) / static_cast<float>(n * n) * strength, d = std::abs(p.at(x, y).a - want);
+            const float want = sum / static_cast<float>(n * n) * opacity, d = std::abs(p.at(x, y).a - want);
             area += p.at(x, y).a;
             want_area += want;
             if (d <= worst) continue;

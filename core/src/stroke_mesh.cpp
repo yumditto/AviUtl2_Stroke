@@ -280,7 +280,7 @@ private:
             if (kind == expand::kBody) grow(mesh.nodes[p.next].x, mesh.nodes[p.next].y, mesh.nodes[p.next].radius);
             if (kind != expand::kMiter && kind != expand::kSquare) continue;
             for (unsigned corner = 0; corner < expand::kVerticesPerPiece; ++corner) {
-                const expand::float2 v = mesh_vertex(mesh, style, i, corner);
+                const expand::float2 v = mesh_corner(mesh, style, i, corner).p;
                 grow(v.x, v.y, 0.0f);
             }
         }
@@ -303,9 +303,9 @@ expand::Look look_of(const StrokeStyle& style, float soft) {
     return {static_cast<uint>(style.pen), style.clip_miter ? 1u : 0u, std::max(style.miter_limit, 1.0f), soft};
 }
 
-expand::float2 mesh_vertex(const StrokeMesh& mesh, const StrokeStyle& style, std::size_t piece, unsigned corner) {
+expand::Corner mesh_corner(const StrokeMesh& mesh, const StrokeStyle& style, std::size_t piece, unsigned corner) {
     const Piece& p = mesh.pieces[piece];
-    return expand::expand_piece(p, mesh.nodes[p.node], mesh.nodes[(p.kind & 255u) == expand::kBody ? p.next : p.node], corner, look_of(style, 0.0f)).p;
+    return expand::expand_piece(p, mesh.nodes[p.node], mesh.nodes[(p.kind & 255u) == expand::kBody ? p.next : p.node], corner, look_of(style, 0.0f));
 }
 
 }  // namespace stroke
