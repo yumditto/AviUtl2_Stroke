@@ -1,0 +1,13 @@
+# doctest は third_party に版固定で同梱 (v2.5.3, MIT)
+add_library(stroke_doctest INTERFACE)
+target_include_directories(stroke_doctest SYSTEM INTERFACE ${PROJECT_SOURCE_DIR}/third_party/doctest)
+
+add_executable(stroke_core_tests
+  main.cpp
+  test_canvas.cpp
+  test_color.cpp
+  test_path_data.cpp
+)
+target_link_libraries(stroke_core_tests PRIVATE stroke::core stroke_doctest)
+stroke_configure_target(stroke_core_tests)
+add_test(NAME stroke_core_tests COMMAND stroke_core_tests)

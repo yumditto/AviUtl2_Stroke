@@ -1,0 +1,14 @@
+# stroke.aux2 (汎用プラグイン)。メディアオブジェクトを register_filter_plugin で登録する
+add_library(stroke SHARED
+  anchors.cpp
+  log.cpp
+  media_object.cpp
+  plugin_main.cpp
+)
+set_target_properties(stroke PROPERTIES PREFIX "" SUFFIX ".aux2")
+target_link_libraries(stroke PRIVATE aviutl2_sdk stroke::core stroke_render)
+stroke_configure_target(stroke)
+if(MINGW)
+  # MinGW ランタイム DLL に依存しないよう静的リンク (コンパイル確認用。配布物は MSVC でビルド)
+  target_link_options(stroke PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
