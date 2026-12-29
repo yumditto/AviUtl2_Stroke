@@ -6,6 +6,8 @@ add_executable(stroke_host_test
   main.cpp
 )
 target_link_libraries(stroke_host_test PRIVATE aviutl2_sdk stroke::core stroke_render windowscodecs ole32)
+# 正解の形を作る部品 (mesh_probe.hpp) を、core の単体テストと共用する
+target_include_directories(stroke_host_test PRIVATE ${PROJECT_SOURCE_DIR}/tests)
 stroke_configure_target(stroke_host_test)
 if(MINGW)
   target_link_options(stroke_host_test PRIVATE -static -static-libgcc -static-libstdc++)

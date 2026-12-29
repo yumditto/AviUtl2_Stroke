@@ -1,15 +1,27 @@
 # シェーダの一覧。ビルド時の fxc・実行時のコンパイル・CI の確認 (仮の本体のテストの --shaders) が、全部この一覧を使う。
 # 新しいシェーダは、ここに足して load_shader() (shader_code.hpp) で受け取る。一覧に無いものを使うと、テストが失敗する。
-# 元: yumditto/AviUtl2_Element3D plugin/render/shaders.cmake (024efc0)。一覧と名前を変えた
+# 元: yumditto/AviUtl2_Element3D plugin/render/shaders.cmake (024efc0)。一覧と名前を変え、core と共用のファイルを読めるようにした
 
 # shaders/ の .hlsl。#include されるだけのものも入れる
+# stroke_expand だけは core の C++ と共用なので、core/include/stroke/ にある
 set(_shader_files
-  stroke_line)
+  stroke_expand
+  stroke_mesh
+  stroke_resolve)
+set(_shared_dir ${PROJECT_SOURCE_DIR}/core/include/stroke)
+foreach(_name IN LISTS _shader_files)
+  set(_path_${_name} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${_name}.hlsl)
+  if(NOT EXISTS ${_path_${_name}})
+    set(_path_${_name} ${_shared_dir}/${_name}.hlsl)
+  endif()
+endforeach()
 
 # ファイル|入口|種類|マクロ (名前=値)… の並び。マクロの順は load_shader() に渡す順と同じにする
 set(_shader_variants
-  "stroke_line|vsmain|vs_5_0"
-  "stroke_line|psmain|ps_5_0"
+  "stroke_mesh|vsmain|vs_5_0"
+  "stroke_mesh|psmain|ps_5_0"
+  "stroke_resolve|vsmain|vs_5_0"
+  "stroke_resolve|psmain|ps_5_0"
 )
 
 # --- .hlsl を C++ の文字列として埋め込む (実行時にコンパイルするとき用) ---
@@ -19,7 +31,7 @@ set(_content "#pragma once\n// 自動生成 (plugin/render/shaders.cmake)。編�
 string(APPEND _content "template <std::size_t N>\nstd::string join(const std::string_view (&parts)[N]) {\n    std::string s;\n    for (const std::string_view p : parts) s += p;\n    return s;\n}\n")
 set(_table "struct File {\n    std::string_view name;\n    const std::string* text;\n};\ninline const File kFiles[] = {\n")
 foreach(_name IN LISTS _shader_files)
-  set(_src ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${_name}.hlsl)
+  set(_src ${_path_${_name}})
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_src})
   file(READ ${_src} _hlsl)
   # #include しているファイル (下の fxc の依存に使う)
@@ -89,8 +101,11 @@ function(_stroke_shader_sources name out)
       endif()
     endforeach()
   endwhile()
-  list(TRANSFORM _all REPLACE "(.+)" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/\\1.hlsl")
-  set(${out} ${_all} PARENT_SCOPE)
+  set(_paths "")
+  foreach(_one IN LISTS _all)
+    list(APPEND _paths ${_path_${_one}})
+  endforeach()
+  set(${out} ${_paths} PARENT_SCOPE)
 endfunction()
 
 # --- 一覧の表 (shader_table.hpp) と、fxc の中間コードのリソース ---
@@ -116,7 +131,7 @@ foreach(_variant IN LISTS _shader_variants)
     endforeach()
     _stroke_shader_sources(${_file} _sources)
     add_custom_command(OUTPUT ${_object}
-      COMMAND ${STROKE_FXC} /nologo /O3 ${_macros} /E ${_entry} /T ${_target} /Fo ${_object} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${_file}.hlsl
+      COMMAND ${STROKE_FXC} /nologo /O3 /I ${_shared_dir} ${_macros} /E ${_entry} /T ${_target} /Fo ${_object} ${_path_${_file}}
       DEPENDS ${_sources}
       COMMENT "fxc ${_file}.${_entry} ${_defines}"
       VERBATIM)

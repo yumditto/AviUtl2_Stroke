@@ -1,44 +1,98 @@
 #pragma once
-// 本体の D3D11 デバイスで線を描く。SDK には触らない (画像を受け取って描き込むだけ)
+// 本体の D3D11 デバイスで線を描く (描き方「くっきり」。docs/s1-renderer.md)。SDK には触らない (画像を受け取って描き込むだけ)
 //
 // 本体の状態を壊さないように、ID3D11DeviceContext1::SwapDeviceContextState で状態を丸ごと入れ替えてから描き、元に戻す
 // (yumditto/AviUtl2_Element3D plugin/render/d3d_renderer.cpp (024efc0) と同じ方法。実機で動いた実績がある)
 #include <d3d11_1.h>
 #include <wrl/client.h>
 
+#include <cstdint>
+#include <span>
 #include <string>
 
 #include "stroke/color.hpp"
+#include "stroke/stroke_mesh.hpp"
 
 namespace stroke::render {
 
-// D3D11 がどの GPU でも保証する画像の 1 辺の上限 (16384)。これより大きい画像は、作れる環境と作れない環境がある
+// D3D11 がどの GPU でも保証する画像の 1 辺の上限 (16384)
 inline constexpr int kMaxTextureSize = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
 
-// まっすぐな線。座標は画像の左上を原点にした px
-struct LineParams {
-    float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-    float width = 1.0f;
-    Rgb color;  // 本体へ渡す値 (sRGB の曲線を掛けたもの。1.0 を超えてよい)
+// 同じ線をずらして重ねるときの 1 つ分 (リピーターは S4)。後のものほど上に重なる。stroke_mesh.hlsl と同じ並び
+struct Copy {
+    float turn[4] = {1, 0, 0, 1};  // x' = turn[0] x + turn[1] y、y' = turn[2] x + turn[3] y
+    float move[2] = {0, 0};
+    float opacity = 1;
+    float unused = 0;
+};
+static_assert(sizeof(Copy) == 32);
+inline constexpr std::size_t kMaxCopies = 65535;  // 深度で見分けられる数
+
+struct DrawParams {
+    const StrokeMesh* mesh = nullptr;
+    StrokeStyle style;             // mesh を作ったときと同じもの
+    Rgb color{1, 1, 1};            // リニア。1.0 を超えてよい
+    float opacity = 1;
+    float origin_x = 0, origin_y = 0;  // 画像の左上から見た、オブジェクトの原点 (px)
+    std::span<const Copy> copies;  // 空なら、そのまま 1 つ
+    int scale = 1;                 // 縦横に何倍で描いて縮めるか (1 か 2)
+    bool measure = false;          // GPU の時間を測る (終わるまで待つ)
+};
+
+struct DrawReport {
+    int samples = 0;                // MSAA の点の数
+    int tiles = 0, drawn_tiles = 0; // 分けた数と、線があって描いた数
+    std::uint64_t memory = 0;       // 描くための画像の大きさ (バイト)
+    double gpu_ms = -1;             // 測れなければ負
+    double wait_ms = 0;             // 測るために待った時間
+    std::wstring note;              // 画質を下げたときの理由
 };
 
 class Renderer {
 public:
     // target を透明に消してから線を描く。失敗したら false (error に理由)
-    bool draw_line(ID3D11Texture2D* target, const LineParams& line, std::wstring& error);
+    bool draw(ID3D11Texture2D* target, const DrawParams& params, DrawReport& report, std::wstring& error);
     // デバイスの物を全部放す
     void reset();
 
-private:
-    bool ensure(ID3D11Device* device, std::wstring& error);
+    // 1 回に描く範囲の上限 (縦横、描く画素で)。テストで小さくする
+    int max_tile = 2048;
+    // 縁の帯の幅の半分 (描く画素で)。負なら、点の数に合わせて決める
+    float soft = -1;
 
-    Microsoft::WRL::ComPtr<ID3D11Device> device_;
-    Microsoft::WRL::ComPtr<ID3DDeviceContextState> state_;  // 自前の状態
-    Microsoft::WRL::ComPtr<ID3D11VertexShader> vs_;
-    Microsoft::WRL::ComPtr<ID3D11PixelShader> ps_;
-    Microsoft::WRL::ComPtr<ID3D11Buffer> constants_;
-    Microsoft::WRL::ComPtr<ID3D11RasterizerState> raster_;
-    Microsoft::WRL::ComPtr<ID3D11DepthStencilState> depth_;
+private:
+    template <typename T>
+    using ComPtr = Microsoft::WRL::ComPtr<T>;
+
+    // 並びを GPU に渡す入れ物。足りなくなったら大きくする
+    struct List {
+        ComPtr<ID3D11Buffer> buffer;
+        ComPtr<ID3D11ShaderResourceView> view;
+        std::size_t capacity = 0;
+    };
+
+    bool ensure(ID3D11Device* device, std::wstring& error);
+    HRESULT ensure_surface(int width, int height, std::wstring& note);
+    HRESULT fill(List& list, const void* data, std::size_t count, std::size_t stride);
+    HRESULT set_constants(ID3D11Buffer* buffer, const void* data, std::size_t size);
+
+    ComPtr<ID3D11Device> device_;
+    ComPtr<ID3D11DeviceContext1> context_;
+    ComPtr<ID3DDeviceContextState> state_;  // 自前の状態
+    ComPtr<ID3D11VertexShader> mesh_vs_, resolve_vs_;
+    ComPtr<ID3D11PixelShader> mesh_ps_, resolve_ps_;
+    ComPtr<ID3D11Buffer> mesh_constants_, resolve_constants_;
+    ComPtr<ID3D11RasterizerState> raster_;
+    ComPtr<ID3D11DepthStencilState> newer_copy_, no_depth_;
+    ComPtr<ID3D11BlendState> over_;
+    ComPtr<ID3D11Query> disjoint_, begin_, end_;
+    List nodes_, pieces_, copies_;
+
+    // MSAA の描き込み先。使い回す
+    ComPtr<ID3D11RenderTargetView> color_;
+    ComPtr<ID3D11ShaderResourceView> color_view_;
+    ComPtr<ID3D11DepthStencilView> depth_;
+    int surface_width_ = 0, surface_height_ = 0, samples_ = 0;
 };
 
 }  // namespace stroke::render

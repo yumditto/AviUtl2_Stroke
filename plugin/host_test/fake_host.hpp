@@ -23,6 +23,9 @@ struct Picture {
     const Pixel& at(int x, int y) const { return pixels[static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + static_cast<std::size_t>(x)]; }
 };
 
+// 画像を GPU から読み戻す。読めなければ空
+Picture read_back(ID3D11Device* device, ID3D11DeviceContext* ctx, ID3D11Texture2D* image);
+
 struct Anchor {
     int index = 0;
     float x = 0, y = 0, z = 0;  // プラグインが渡した座標
@@ -66,6 +69,9 @@ public:
     // start で i 番目のアンカーをつかみ、マウスを (x, y) まで動かす。x, y はオブジェクトの原点から見た場所。
     // 本体が渡す座標は「つかんだ座標 + マウスの動き」で、ドラッグ中に中心座標が変わっても、つかんだときのまま (2026/12/29 に実機で確認)
     void drag(const Frame& start, std::size_t i, float x, float y);
+
+    // 本体の状態 (EDIT_HANDLE::EDIT_STATE_…)。ファイル出力中のまね
+    int edit_state = EDIT_HANDLE::EDIT_STATE_EDIT;
 
     // true なら画像を作らない (本体が作れなかったときのまね)
     bool fail_image = false;
