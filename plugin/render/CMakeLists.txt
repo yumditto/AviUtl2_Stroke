@@ -18,5 +18,7 @@ target_compile_definitions(stroke_render PUBLIC UNICODE _UNICODE NOMINMAX WIN32_
 target_link_libraries(stroke_render PUBLIC stroke::core d3d11 d3dcompiler)
 if(TARGET stroke_shader_data)
   target_link_libraries(stroke_render INTERFACE $<TARGET_OBJECTS:stroke_shader_data>)
+  # 上の書き方だけでは、Visual Studio で順番が決まらない (使う側が先にリンクされて、.res が無いと言われる)
+  add_dependencies(stroke_render stroke_shader_data)
 endif()
 stroke_configure_target(stroke_render)
