@@ -12,7 +12,8 @@
 
 namespace stroke::render {
 
-inline constexpr int kMaxTextureSize = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;  // 16384
+// D3D11 がどの GPU でも保証する画像の 1 辺の上限 (16384)。これより大きい画像は、作れる環境と作れない環境がある
+inline constexpr int kMaxTextureSize = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
 
 // まっすぐな線。座標は画像の左上を原点にした px
 struct LineParams {
