@@ -46,19 +46,8 @@ Canvas make(const Span& x, const Span& y) {
 
 }  // namespace
 
-Bounds segment_bounds(float x0, float y0, float x1, float y1, float radius) {
-    const float r = std::max(radius, 0.0f);
-    return {std::min(x0, x1) - r, std::min(y0, y1) - r, std::max(x0, x1) + r, std::max(y0, y1) + r};
-}
-
 Canvas fit_canvas(const Bounds& b, float margin, int max_size) {
     return make(fit(b.left - margin, b.right + margin, max_size), fit(b.top - margin, b.bottom + margin, max_size));
-}
-
-Canvas fit_canvas_centered(const Bounds& b, float margin, int max_size) {
-    const float x = std::max(std::abs(b.left), std::abs(b.right)) + margin;
-    const float y = std::max(std::abs(b.top), std::abs(b.bottom)) + margin;
-    return make(fit(-x, x, max_size), fit(-y, y, max_size));
 }
 
 }  // namespace stroke

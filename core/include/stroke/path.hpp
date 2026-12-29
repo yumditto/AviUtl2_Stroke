@@ -1,0 +1,41 @@
+#pragma once
+// 線の元になるパス (3 次ベジェ) と、それを折れ線にする所 (docs/s1-renderer.md)。座標は px、x 右・y 下
+#include <vector>
+
+#include "stroke/path_data.hpp"
+
+namespace stroke {
+
+// 1 本の線。点とハンドルは保存データ (PathPoint) と同じ形
+struct Contour {
+    std::vector<PathPoint> points;
+    bool closed = false;
+};
+using Path = std::vector<Contour>;
+
+// 保存データを線に分ける (PathPoint::flags の 2 = ここから新しい線)
+Path to_path(const PathData& data);
+
+struct Vec3 {
+    double x = 0, y = 0, z = 0;
+};
+
+// 折れ線の点。向きは長さ 1。角では、入る向きと出る向きが違う
+struct FlatPoint {
+    Vec3 p;
+    Vec3 in, out;
+    double s = 0;        // 線の初めからの長さ (px)
+    double width = 1;    // 点ごとの太さの倍率
+    bool round = false;  // 曲線の中の折り返し (カスプ)。「角」の設定に関係なく丸くつなぐ
+};
+
+struct FlatContour {
+    std::vector<FlatPoint> points;  // 閉じた線は、最初の点を最後にもう一度入れる (s は全体の長さ)
+    bool closed = false;
+};
+
+// 曲線を折れ線にする。tolerance = ずれの上限 (px)、radius = 太さの半分 (線の外側の縁でも、ずれを上限に収める)。
+// 同じ場所に重なった点は 1 つにまとめる。長さの無い線は、点が 1 つになる
+std::vector<FlatContour> flatten(const Path& path, double tolerance, double radius);
+
+}  // namespace stroke

@@ -1,5 +1,6 @@
 #include <doctest.h>
 
+#include <algorithm>
 #include <initializer_list>
 #include <limits>
 
@@ -11,6 +12,10 @@ namespace {
 bool covers(const Canvas& c, const Bounds& b) {
     return static_cast<float>(c.left) <= b.left && static_cast<float>(c.top) <= b.top &&
            static_cast<float>(c.left + c.width) >= b.right && static_cast<float>(c.top + c.height) >= b.bottom;
+}
+// まっすぐな線の範囲
+Bounds segment_bounds(float x0, float y0, float x1, float y1, float r) {
+    return {std::min(x0, x1) - r, std::min(y0, y1) - r, std::max(x0, x1) + r, std::max(y0, y1) + r};
 }
 }  // namespace
 
@@ -33,14 +38,6 @@ TEST_CASE("初めの線のキャンバス") {
     CHECK(c.left == -211);
     CHECK(c.width == 422);
     CHECK(c.height == 22);
-    CHECK(c.center_x() == 0);
-    CHECK(c.center_y() == 0);
-}
-
-TEST_CASE("左右対称のキャンバスは、原点が真ん中") {
-    const Bounds b = segment_bounds(100, -30, 400.5f, 20, 10);
-    const Canvas c = fit_canvas_centered(b, 1.0f, 8192);
-    CHECK(covers(c, b));
     CHECK(c.center_x() == 0);
     CHECK(c.center_y() == 0);
 }
