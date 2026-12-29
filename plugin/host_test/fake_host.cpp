@@ -1,5 +1,6 @@
 #include "fake_host.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -38,7 +39,8 @@ void set_image_data(const PIXEL_RGBA*, int width, int height) {
     d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
     d.SampleDesc.Count = 1;
     d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    if (width <= 0 || height <= 0 || FAILED(g_now.host->device()->CreateTexture2D(&d, nullptr, &g_now.image))) return;
+    if (width <= 0 || height <= 0 || std::max(width, height) > g_now.host->max_image) return;
+    if (FAILED(g_now.host->device()->CreateTexture2D(&d, nullptr, &g_now.image))) return;
     // 前の絵が残っている (初期化されていない) 画像をまねる。桃色が残ったら、プラグインが消し忘れている
     ComPtr<ID3D11RenderTargetView> rtv;
     if (SUCCEEDED(g_now.host->device()->CreateRenderTargetView(g_now.image.Get(), nullptr, &rtv))) {

@@ -62,6 +62,9 @@ public:
     // 描いたときのアンカーを、本体と同じようにコールバックで動かす
     void drag(const Anchor& anchor, float x, float y);
 
+    // 画像の 1 辺の上限。超えたら画像を作らない (本体が作れなかったときのまね)
+    int max_image = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+
     std::vector<std::wstring> log;       // プラグインが出したログ
     std::vector<std::wstring> warnings;
 

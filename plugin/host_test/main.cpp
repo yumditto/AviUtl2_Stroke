@@ -382,7 +382,20 @@ int main() {
     host.warnings.clear();
     image_width->value = 20000;
     f = host.render();
-    check(!f.ok && host.warnings.size() == 1, "作れない大きさの画像で、失敗と警告にならない");
+    check(!f.ok && host.warnings.size() == 1, "本体が画像を作れないとき、失敗と警告にならない (結果 %d、警告 %zu 回)", f.ok, host.warnings.size());
+    // 上限を超える大きさを D3D11 がどう扱うかは環境で違う。作れたら正しく描き、作れなければ失敗と警告になること
+    host.max_image = 1 << 20;
+    host.render();
+    host.warnings.clear();
+    image_width->value = 20001;
+    f = host.render();
+    std::printf("幅 20001 の画像: %s\n", f.picture.pixels.empty() ? "作れない" : "作れる");
+    if (f.picture.pixels.empty()) {
+        check(!f.ok, "画像が無いのに成功になった");
+    } else {
+        check(f.ok && f.picture.width == 20001 && f.picture.at(10000, f.picture.height / 2).a == 1.0f, "幅 20001 の画像に正しく描けない");
+    }
+    host.max_image = render::kMaxTextureSize;
     image_width->value = 0;
     data.points[0].x = -20000;
     data.points[1].x = 20000;
