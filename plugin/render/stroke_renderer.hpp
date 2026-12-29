@@ -57,8 +57,6 @@ public:
 
     // 1 回に描く範囲の上限 (縦横、描く画素で)。テストで小さくする
     int max_tile = 2048;
-    // 縁の帯の幅の半分 (描く画素で)。負なら、点の数に合わせて決める
-    float soft = -1;
 
 private:
     template <typename T>

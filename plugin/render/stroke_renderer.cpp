@@ -110,7 +110,6 @@ bool Renderer::ensure(ID3D11Device* device, std::wstring& error) {
     }
     Renderer r;
     r.max_tile = max_tile;
-    r.soft = soft;
     ComPtr<ID3D11DeviceContext> context;
     device->GetImmediateContext(&context);
     hr = context.As(&r.context_);
@@ -315,7 +314,7 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                 m.origin[1] = params.origin_y - static_cast<float>(top) / s;
                 m.tile_size[0] = static_cast<float>(w) / s;
                 m.tile_size[1] = static_cast<float>(h) / s;
-                m.look = look_of(params.style, (soft > 0.0f ? soft : best_soft(samples_)) / s);
+                m.look = look_of(params.style, best_soft(samples_) / s);
                 m.samples = static_cast<std::uint32_t>(samples_);
                 for (int i = 0; samples_ > 1 && i < samples_; ++i) {
                     const int* const at = samples_ == 8 ? kPattern8[i] : kPattern4[i];
@@ -388,10 +387,9 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
 }
 
 void Renderer::reset() {
-    Renderer empty;
-    empty.max_tile = max_tile;
-    empty.soft = soft;
-    *this = std::move(empty);
+    const int tile = max_tile;
+    *this = Renderer{};
+    max_tile = tile;
 }
 
 }  // namespace stroke::render
