@@ -429,13 +429,17 @@ int main() {
         std::printf("動かせません: 線を描けません\n");
         return 2;
     }
-    check_line("置いた直後", f, {-200, 0, 200, 0, 20});
+    check_mesh("置いた直後", f, to_path(PathData{}), StrokeStyle{}, 0.25f);
+    check_anchors("置いた直後", f, {-200, 60, 200, -60, 20});
     check(f.anchors.size() == 2 && f.lines == 1, "アンカーが %zu 個、線が %d 本", f.anchors.size(), f.lines);
     check(f.picture.width % 2 == 0 && f.picture.height % 2 == 0, "画像の大きさが奇数");
     save(f, L"01_placed.png");
     check(same(f.picture, host.render().picture), "同じ値で 2 回描くと違う絵になる");
 
     // --- アンカーで動かす。点と線の端はマウスの場所にあり、もう片方の点は動かない ---
+    set_points(data, {pt(-200, 0), pt(200, 0)});
+    f = host.render();
+    check_line("動かす前", f, {-200, 0, 200, 0, 20});
     check_anchors("動かす前", f, {-200, 0, 200, 0, 20});
     for (int step = 1; step <= 10 && f.anchors.size() == 2; ++step) {  // 1 回のドラッグの途中。毎回、画像の大きさと中心が変わる
         const float t = static_cast<float>(step) / 10.0f;
@@ -747,7 +751,7 @@ int main() {
         host.warnings.clear();
         const Frame b = host.render();
         host.render();
-        check_line(name, b, {-200, 0, 200, 0, 20});
+        check_mesh(name, b, to_path(PathData{}), StrokeStyle{}, 0.25f);
         check(b.anchors.empty(), "%s: 壊れたデータをつかめる", name);
         check(host.warnings.size() == 1 && contains(host.warnings, reason), "%s: 警告が %zu 回", name, host.warnings.size());
         check(std::memcmp(&keep, &data, sizeof(data)) == 0, "%s: データが書き換わった", name);
