@@ -32,6 +32,10 @@ float half_to_float(std::uint16_t h) {
 
 void set_image_data(const PIXEL_RGBA*, int width, int height) {
     g_now.image.Reset();
+    // 本体は、上限を超える画像を頼まれると、失敗せずに上限の大きさで作る (2026/12/29 に実機で確認)
+    constexpr int kMax = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+    width = std::min(width, kMax);
+    height = std::min(height, kMax);
     D3D11_TEXTURE2D_DESC d{};
     d.Width = static_cast<UINT>(width);
     d.Height = static_cast<UINT>(height);
@@ -39,7 +43,7 @@ void set_image_data(const PIXEL_RGBA*, int width, int height) {
     d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
     d.SampleDesc.Count = 1;
     d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    if (width <= 0 || height <= 0 || std::max(width, height) > g_now.host->max_image) return;
+    if (width <= 0 || height <= 0 || g_now.host->fail_image) return;
     if (FAILED(g_now.host->device()->CreateTexture2D(&d, nullptr, &g_now.image))) return;
     // 前の絵が残っている (初期化されていない) 画像をまねる。桃色が残ったら、プラグインが消し忘れている
     ComPtr<ID3D11RenderTargetView> rtv;
@@ -52,7 +56,11 @@ void set_image_data(const PIXEL_RGBA*, int width, int height) {
 ID3D11Texture2D* get_image_texture2d() { return g_now.image.Get(); }
 
 void anchor_move_point(int index, float x, float y, float z, int, void (*callback)(ANCHOR_SECTION*)) {
-    g_now.frame->anchors.push_back({index, x, y, z, callback});
+    g_now.frame->anchors.push_back({index, x, y, z, callback, {}});
+}
+void anchor_move_point_param(int index, float x, float y, float z, int, void* param, int param_size, void (*callback)(ANCHOR_SECTION*)) {
+    const char* p = static_cast<const char*>(param);
+    g_now.frame->anchors.push_back({index, x, y, z, callback, std::vector<char>(p, p + param_size)});
 }
 void anchor_line(float, float, float, float, float, float, int) { ++g_now.frame->lines; }
 
@@ -190,6 +198,7 @@ Frame FakeHost::render(bool with_anchor) {
     object.num = 1;
     ANCHOR_HANDLE anchor{};
     anchor.set_anchor_move_point = anchor_move_point;
+    anchor.set_anchor_move_point_param = anchor_move_point_param;
     anchor.set_anchor_line = anchor_line;
     FILTER_PROC_VIDEO video{};
     video.scene = &scene;
@@ -207,15 +216,18 @@ Frame FakeHost::render(bool with_anchor) {
     return frame;
 }
 
-void FakeHost::drag(const Anchor& anchor, float x, float y) {
+void FakeHost::drag(const Frame& start, std::size_t i, float x, float y) {
+    const Anchor& anchor = start.anchors.at(i);
+    std::vector<char> param = anchor.param;
     ANCHOR_SECTION a{};
     a.index = anchor.index;
-    a.x = x;
-    a.y = y;
-    a.dx = x - anchor.x;
-    a.dy = y - anchor.y;
+    a.dx = x - start.anchor_x(anchor);
+    a.dy = y - start.anchor_y(anchor);
+    a.x = anchor.x + a.dx;
+    a.y = anchor.y + a.dy;
     a.origin_x = anchor.x;
     a.origin_y = anchor.y;
+    a.param = param.empty() ? nullptr : param.data();
     a.userdata = userdata_;
     anchor.callback(&a);
 }

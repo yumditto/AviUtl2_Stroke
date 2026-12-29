@@ -135,7 +135,9 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
     }
 
     // 壊れたデータ・新しい版のデータは書き換えない (つかめるようにしない)
-    if (problem == PathProblem::None) show_path_anchors(video->anchor, path, path_item);
+    if (problem == PathProblem::None) {
+        show_path_anchors(video->anchor, path, {static_cast<float>(center_x), static_cast<float>(center_y)}, path_item);
+    }
 
     std::wstring warning;
     if (problem != PathProblem::None) warning += format(L"「形1」を読めないので、初めの形で描きます: %ls。", problem_text(problem));

@@ -94,6 +94,18 @@ void check_line(const char* name, const Frame& f, const Line& l) {
           expected_area, full * strength);
 }
 
+// 両端のアンカーが、線の端の真ん中に出ているか
+void check_anchors(const char* name, const Frame& f, const Line& l) {
+    check(f.anchors.size() == 2, "%s: アンカーが %zu 個", name, f.anchors.size());
+    if (f.anchors.size() != 2) return;
+    const float x[2] = {l.x0, l.x1}, y[2] = {l.y0, l.y1};
+    for (std::size_t i = 0; i < 2; ++i) {
+        const float ax = f.anchor_x(f.anchors[i]), ay = f.anchor_y(f.anchors[i]);
+        check(std::hypot(ax - x[i], ay - y[i]) < 0.01f, "%s: 点 %zu が (%.1f, %.1f) に出ている (線の端は (%.1f, %.1f))", name, i + 1, ax, ay, x[i],
+              y[i]);
+    }
+}
+
 bool same(const Picture& a, const Picture& b) {
     return a.width == b.width && a.height == b.height && !a.pixels.empty() &&
            std::memcmp(a.pixels.data(), b.pixels.data(), a.pixels.size() * sizeof(Pixel)) == 0;
@@ -119,7 +131,7 @@ Image compose(const Frame& f, int width, int height) {
         for (int x = 0; x < f.picture.width; ++x) put(left + x, top + y, f.picture.at(x, y));
     }
     for (const Anchor& a : f.anchors) {
-        const int cx = static_cast<int>(std::lround(a.x)) + width / 2, cy = static_cast<int>(std::lround(a.y)) + height / 2;
+        const int cx = static_cast<int>(std::lround(f.anchor_x(a))) + width / 2, cy = static_cast<int>(std::lround(f.anchor_y(a))) + height / 2;
         for (int i = -5; i <= 5; ++i) {
             for (const int e : {-5, 5}) {
                 put(cx + i, cy + e, {1.0f, 0.55f, 0.1f, 1.0f});
@@ -275,14 +287,26 @@ int main() {
     save(f, L"1_placed.png");
     check(same(f.picture, host.render().picture), "同じ値で 2 回描くと違う絵になる");
 
-    // --- アンカーで動かす。どの合わせ方でも、絵はアンカーの場所に出る ---
-    if (f.anchors.size() == 2) {
-        for (int step = 1; step <= 10; ++step) {  // ドラッグの途中。毎回、画像の大きさが変わる
+    // --- アンカーで動かす。どの合わせ方でも、点と線の端はマウスの場所にあり、もう片方の点は動かない ---
+    const char* const placement_names[] = {"中心で合わせる", "座標で合わせる", "左右対称の画像"};
+    for (const int way : {2, 1, 0}) {
+        const char* name = placement_names[way];
+        data = PathData{};
+        placement->value = way;
+        f = host.render();
+        check_anchors(name, f, {-200, 0, 200, 0, 20});
+        if (f.anchors.size() != 2) continue;
+        for (int step = 1; step <= 10; ++step) {  // 1 回のドラッグの途中。毎回、画像の大きさと中心が変わる
             const float t = static_cast<float>(step) / 10.0f;
-            host.drag(f.anchors[1], 200.0f - 80.0f * t, -110.0f * t);
-            check_line("ドラッグ中", host.render(), {-200, 0, 200.0f - 80.0f * t, -110.0f * t, 20});
+            const Line now{-200, 0, 200.0f - 80.0f * t, -110.0f * t, 20};
+            host.drag(f, 1, now.x1, now.y1);
+            const Frame dragged = host.render();
+            check_line(name, dragged, now);
+            check_anchors(name, dragged, now);
         }
-        host.drag(f.anchors[0], -231.5f, 73.25f);
+        f = host.render();  // 離して、もう片方をつかみ直す
+        if (f.anchors.size() == 2) host.drag(f, 0, -231.5f, 73.25f);
+        check_anchors(name, host.render(), {-231.5f, 73.25f, 120, -110, 20});
     }
     check(data.points[1].x == 120.0f && data.points[1].y == -110.0f, "点 2 が保存データに書かれていない");
     check(data.points[0].x == -231.5f && data.points[0].y == 73.25f && data.selected == 0, "点 1 が保存データに書かれていない");
@@ -379,24 +403,17 @@ int main() {
     f = host.render();
     check(f.ok && f.picture.width == render::kMaxTextureSize, "幅 16384 の画像に描けない");
     check(f.picture.pixels.empty() || f.picture.at(render::kMaxTextureSize / 2, f.picture.height / 2).a == 1.0f, "幅 16384 の画像の真ん中に線が無い");
-    host.warnings.clear();
+    // 頼んだ大きさより小さい画像が来ても、線の場所は変わらない
     image_width->value = 20000;
     f = host.render();
-    check(!f.ok && host.warnings.size() == 1, "本体が画像を作れないとき、失敗と警告にならない (結果 %d、警告 %zu 回)", f.ok, host.warnings.size());
-    // 上限を超える大きさを D3D11 がどう扱うかは環境で違う。作れたら正しく描き、作れなければ失敗と警告になること
-    host.max_image = 1 << 20;
-    host.render();
-    host.warnings.clear();
-    image_width->value = 20001;
-    f = host.render();
-    std::printf("幅 20001 の画像: %s\n", f.picture.pixels.empty() ? "作れない" : "作れる");
-    if (f.picture.pixels.empty()) {
-        check(!f.ok, "画像が無いのに成功になった");
-    } else {
-        check(f.ok && f.picture.width == 20001 && f.picture.at(10000, f.picture.height / 2).a == 1.0f, "幅 20001 の画像に正しく描けない");
-    }
-    host.max_image = render::kMaxTextureSize;
+    check(f.picture.width == render::kMaxTextureSize, "幅 20000 を頼んだ画像の幅が %d", f.picture.width);
+    check_line("幅 20000", f, {-200, 0, 200, 0, 20});
     image_width->value = 0;
+    host.fail_image = true;
+    host.warnings.clear();
+    f = host.render();
+    check(!f.ok && host.warnings.size() == 1, "本体が画像を作れないとき、失敗と警告にならない (結果 %d、警告 %zu 回)", f.ok, host.warnings.size());
+    host.fail_image = false;
     data.points[0].x = -20000;
     data.points[1].x = 20000;
     host.warnings.clear();
@@ -413,8 +430,8 @@ int main() {
     host.render();
     check(host.log.size() == 1, "同じ描画のログが %zu 行出た", host.log.size());
     if (!f.anchors.empty()) {
-        host.drag(f.anchors[0], 1, 2);
-        host.drag(f.anchors[0], 3, 4);
+        host.drag(f, 0, 1, 2);
+        host.drag(f, 0, 3, 4);
         check(host.log.size() == 2, "1 回のドラッグでログが %zu 行になった", host.log.size());
     }
     if (built_in) {

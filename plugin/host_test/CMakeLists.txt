@@ -10,10 +10,11 @@ stroke_configure_target(stroke_host_test)
 if(MINGW)
   target_link_options(stroke_host_test PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
-add_dependencies(stroke_host_test stroke)
-# .aux2 を隣に写して、そこから読む
-add_custom_command(TARGET stroke_host_test POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:stroke> $<TARGET_FILE_DIR:stroke_host_test>)
+# .aux2 を隣に写して、そこから読む。テスト本体を作り直さないときも写すように、毎回動く別のターゲットにする
+add_custom_target(stroke_host_test_plugin ALL
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:stroke> $<TARGET_FILE_DIR:stroke_host_test>
+  VERBATIM)
+add_dependencies(stroke_host_test_plugin stroke stroke_host_test)
 if(NOT CMAKE_CROSSCOMPILING)
   set(_args --out ${CMAKE_BINARY_DIR}/host-test)
   if(STROKE_PRECOMPILE_SHADERS STREQUAL "ON")

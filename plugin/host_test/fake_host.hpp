@@ -25,8 +25,9 @@ struct Picture {
 
 struct Anchor {
     int index = 0;
-    float x = 0, y = 0, z = 0;
+    float x = 0, y = 0, z = 0;  // プラグインが渡した座標
     void (*callback)(ANCHOR_SECTION*) = nullptr;
+    std::vector<char> param;    // set_anchor_move_point_param() で渡されたデータの写し
 };
 
 struct Frame {
@@ -38,6 +39,9 @@ struct Frame {
     // 画像の左上の、オブジェクトの原点から見た座標
     float left() const { return param.x - param.cx - static_cast<float>(picture.width) * 0.5f; }
     float top() const { return param.y - param.cy - static_cast<float>(picture.height) * 0.5f; }
+    // アンカーがプレビューに出る場所。本体はアンカーにも座標と中心座標を効かせる (2026/12/29 に実機で確認。docs/s0-foundation.md)
+    float anchor_x(const Anchor& a) const { return param.x - param.cx + a.x; }
+    float anchor_y(const Anchor& a) const { return param.y - param.cy + a.y; }
 };
 
 class FakeHost {
@@ -59,11 +63,12 @@ public:
     void set_data(const wchar_t* name, void* data, int size);
 
     Frame render(bool with_anchor = true);
-    // 描いたときのアンカーを、本体と同じようにコールバックで動かす
-    void drag(const Anchor& anchor, float x, float y);
+    // start で i 番目のアンカーをつかみ、マウスを (x, y) まで動かす。x, y はオブジェクトの原点から見た場所。
+    // 本体が渡す座標は「つかんだ座標 + マウスの動き」で、ドラッグ中に中心座標が変わっても、つかんだときのまま (2026/12/29 に実機で確認)
+    void drag(const Frame& start, std::size_t i, float x, float y);
 
-    // 画像の 1 辺の上限。超えたら画像を作らない (本体が作れなかったときのまね)
-    int max_image = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+    // true なら画像を作らない (本体が作れなかったときのまね)
+    bool fail_image = false;
 
     std::vector<std::wstring> log;       // プラグインが出したログ
     std::vector<std::wstring> warnings;
