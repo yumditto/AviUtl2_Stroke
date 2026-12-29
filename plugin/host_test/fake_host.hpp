@@ -1,0 +1,87 @@
+#pragma once
+// 仮の本体。AviUtl2 の代わりに stroke.aux2 を読み込み、項目の値を渡して描かせる。
+// 本物と同じかどうかは分からないので、ここで通っても「実機で確認済み」とは書かない (docs/AI_RULES.md)
+#include "aviutl2_sdk.hpp"
+
+#include <d3d11_1.h>
+#include <wrl/client.h>
+
+#include <string>
+#include <vector>
+
+#include "stroke/path_data.hpp"
+
+namespace stroke::host_test {
+
+struct Pixel {
+    float r = 0, g = 0, b = 0, a = 0;
+};
+
+struct Picture {
+    int width = 0, height = 0;
+    std::vector<Pixel> pixels;
+    const Pixel& at(int x, int y) const { return pixels[static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + static_cast<std::size_t>(x)]; }
+};
+
+struct Anchor {
+    int index = 0;
+    float x = 0, y = 0, z = 0;  // プラグインが渡した座標
+    void (*callback)(ANCHOR_SECTION*) = nullptr;
+    std::vector<char> param;    // set_anchor_move_point_param() で渡されたデータの写し
+};
+
+struct Frame {
+    bool ok = false;              // func_proc_video の戻り値
+    Picture picture;              // 描いた画像 (画像が無ければ空)
+    OBJECT_IMAGE_PARAM param{};   // 描いた後の座標
+    std::vector<Anchor> anchors;
+    int lines = 0;                // アンカーの線の数
+    // 画像の左上の、オブジェクトの原点から見た座標
+    float left() const { return param.x - param.cx - static_cast<float>(picture.width) * 0.5f; }
+    float top() const { return param.y - param.cy - static_cast<float>(picture.height) * 0.5f; }
+    // アンカーがプレビューに出る場所。本体はアンカーにも座標と中心座標を効かせる (2026/12/29 に実機で確認。docs/s0-foundation.md)
+    float anchor_x(const Anchor& a) const { return param.x - param.cx + a.x; }
+    float anchor_y(const Anchor& a) const { return param.y - param.cy + a.y; }
+};
+
+class FakeHost {
+public:
+    bool load(const std::wstring& plugin, std::string& error);
+    void unload();
+
+    FILTER_PLUGIN_TABLE* table() const { return table_; }
+    DWORD required_version() const { return required_version_; }
+    ID3D11Device* device() const { return device_.Get(); }
+    ID3D11DeviceContext* context() const { return context_.Get(); }
+
+    // 項目を名前で探す。無ければ nullptr
+    template <typename T>
+    T* item(const wchar_t* name) const {
+        return static_cast<T*>(find(name));
+    }
+    // 保存データの差し替え (プロジェクトを開いたとき・別のオブジェクトを描くとき)
+    void set_data(const wchar_t* name, void* data, int size);
+
+    Frame render(bool with_anchor = true);
+    // start で i 番目のアンカーをつかみ、マウスを (x, y) まで動かす。x, y はオブジェクトの原点から見た場所。
+    // 本体が渡す座標は「つかんだ座標 + マウスの動き」で、ドラッグ中に中心座標が変わっても、つかんだときのまま (2026/12/29 に実機で確認)
+    void drag(const Frame& start, std::size_t i, float x, float y);
+
+    // true なら画像を作らない (本体が作れなかったときのまね)
+    bool fail_image = false;
+
+    std::vector<std::wstring> log;       // プラグインが出したログ
+    std::vector<std::wstring> warnings;
+
+private:
+    void* find(const wchar_t* name) const;
+
+    HMODULE module_ = nullptr;
+    FILTER_PLUGIN_TABLE* table_ = nullptr;
+    void* userdata_ = nullptr;
+    DWORD required_version_ = 0;
+    Microsoft::WRL::ComPtr<ID3D11Device> device_;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
+};
+
+}  // namespace stroke::host_test

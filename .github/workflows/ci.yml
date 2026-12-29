@@ -1,0 +1,91 @@
+# 元: yumditto/AviUtl2_Element3D .github/workflows/ci.yml (024efc0)
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core-linux:
+    name: core (Linux, ${{ matrix.compiler }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compiler: gcc
+            cc: gcc
+            cxx: g++
+          - compiler: clang
+            cc: clang
+            cxx: clang++
+    steps:
+      - uses: actions/checkout@v4
+      - name: core が Windows / SDK のヘッダに依存していないか
+        run: |
+          if grep -rnE '#\s*include\s*[<"](windows\.h|d3d11.*\.h|dxgi.*\.h|dwrite.*\.h|(filter|plugin|logger|config|module|input|output|cache)2\.h|aviutl2_sdk\.hpp)' core/; then
+            echo "::error::core/ は Windows / SDK のヘッダを include してはいけません"
+            exit 1
+          fi
+      - name: SDK を直接呼ぶ所が plugin/host だけか
+        run: |
+          if grep -rnE '#\s*include\s*[<"]((filter|plugin|logger|config|module|input|output|cache)2\.h|aviutl2_sdk\.hpp)' plugin/render/; then
+            echo "::error::SDK を使うのは plugin/host/ だけにしてください"
+            exit 1
+          fi
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} -DSTROKE_WARNINGS_AS_ERRORS=ON
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  plugin-mingw:
+    name: plugin (Linux → MinGW のコンパイル確認)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: MinGW-w64 を入れる
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64-posix
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/mingw-w64-x86_64.cmake -DSTROKE_WARNINGS_AS_ERRORS=ON
+      - name: Build
+        run: cmake --build build
+
+  windows-msvc:
+    name: Windows (MSVC, core + plugin)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Configure
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DSTROKE_WARNINGS_AS_ERRORS=ON -DSTROKE_PRECOMPILE_SHADERS=ON
+      - name: Build
+        run: cmake --build build --config Release
+      # テストより先に上げる (テストが落ちても、実機で試す .aux2 は取れるように)
+      - name: stroke.aux2 を成果物として保存
+        uses: actions/upload-artifact@v4
+        with:
+          name: stroke-aux2
+          path: build/plugin/host/Release/stroke.aux2
+          if-no-files-found: error
+          retention-days: 30
+      # core の単体テストと、仮の本体で stroke.aux2 を動かすテスト (WARP)
+      - name: Test
+        run: ctest --test-dir build -C Release -V
+      - name: 仮の本体で描いた絵を保存
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: host-test
+          path: build/host-test/
+          if-no-files-found: ignore
+          retention-days: 14

@@ -1,1 +1,34 @@
 # AviUtl2_Stroke
+
+AviUtl2 で、太さ・色・書き順のアニメなどを付けられる線を描くプラグインです。製品名は未定です (仮称 LuminousStroke)。
+
+今は開発の初めの段階 (S0) で、まっすぐな線を 1 本描けるだけです。
+
+- 何を作るか・段階: [docs/PROJECT.md](docs/PROJECT.md)
+- 今どこまで進んだか: [docs/STATUS.md](docs/STATUS.md)
+
+## 構成
+
+| 場所 | 中身 |
+|---|---|
+| `core/` | 計算 (C++20)。Windows と SDK に依存しない (CI で検査) |
+| `tests/` | core の単体テスト (doctest) |
+| `plugin/host/` | `stroke.aux2` の入口。AviUtl2 の SDK を呼ぶ所は全部ここ |
+| `plugin/render/` | D3D11 の描画とシェーダ。SDK は使わない |
+| `plugin/host_test/` | 仮の本体。`stroke.aux2` を読み込んで動かすテスト |
+| `third_party/` | [同梱しているもの](third_party/README.md) |
+
+## ビルド
+
+```sh
+git clone --recursive https://github.com/yumditto/AviUtl2_Stroke.git
+# Windows (MSVC): プラグインとテスト
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+# Linux: core とテスト
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build && ctest --test-dir build --output-on-failure
+```
+
+必要な本体は AviUtl2 2.1.22 以降です。
