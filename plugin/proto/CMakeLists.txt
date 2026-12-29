@@ -1,0 +1,11 @@
+# 描き方の比べ (S1 の試作)。結果は docs/s1-renderer.md。比べ終わったら消す
+add_executable(stroke_proto main.cpp ../host_test/image_io.cpp)
+target_include_directories(stroke_proto PRIVATE ${PROJECT_SOURCE_DIR}/tests ${PROJECT_SOURCE_DIR}/plugin/host_test)
+target_link_libraries(stroke_proto PRIVATE stroke::core stroke_render windowscodecs ole32)
+stroke_configure_target(stroke_proto)
+if(MINGW)
+  target_link_options(stroke_proto PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+if(NOT CMAKE_CROSSCOMPILING)
+  add_test(NAME stroke_proto COMMAND stroke_proto ${CMAKE_BINARY_DIR}/host-test)
+endif()
