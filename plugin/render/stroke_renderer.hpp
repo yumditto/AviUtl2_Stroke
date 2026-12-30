@@ -10,7 +10,7 @@
 #include <span>
 #include <string>
 
-#include "stroke/color.hpp"
+#include "stroke/gradient.hpp"
 #include "stroke/stroke_mesh.hpp"
 
 namespace stroke::render {
@@ -31,7 +31,8 @@ inline constexpr std::size_t kMaxCopies = 65535;  // 深度で見分けられる
 struct DrawParams {
     const StrokeMesh* mesh = nullptr;
     StrokeStyle style;             // mesh を作ったときと同じもの
-    Rgb color{1, 1, 1};            // リニア。1.0 を超えてよい
+    const Ramp* ramp = nullptr;    // 色の表
+    expand::ColorLook color{expand::kColorAlong, 0, 0, 1, 0, 0, static_cast<expand::uint>(kRampCells), 1};
     float opacity = 1;
     float origin_x = 0, origin_y = 0;  // 画像の左上から見た、オブジェクトの原点 (px)
     std::span<const Copy> copies;  // 空なら、そのまま 1 つ
@@ -84,7 +85,8 @@ private:
     ComPtr<ID3D11DepthStencilState> newer_copy_, no_depth_;
     ComPtr<ID3D11BlendState> over_, densest_;
     ComPtr<ID3D11Query> disjoint_, begin_, end_;
-    List nodes_, pieces_, copies_;
+    List nodes_, pieces_, copies_, ramp_;
+    std::uint64_t ramp_id_ = 0;  // ramp_ に入っている表の番号
 
     // MSAA の描き込み先。使い回す
     ComPtr<ID3D11RenderTargetView> color_;

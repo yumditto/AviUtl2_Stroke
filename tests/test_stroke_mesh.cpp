@@ -212,7 +212,6 @@ TEST_CASE("円の閉じ目は、ほかの所と見分けがつかない") {
     CHECK(a.y == z.y);
     CHECK(a.out_x == z.in_x);
     CHECK(a.out_y == z.in_y);
-    CHECK(z.s == doctest::Approx(300 * 3.14159265).epsilon(0.0002));
 }
 
 TEST_CASE("端の値") {

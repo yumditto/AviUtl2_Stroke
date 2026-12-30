@@ -4,15 +4,17 @@
 // 両方で通る書き方だけを使う: float2・uint・ふつうの関数。.xy などの並べ替え・テンプレート・標準ライブラリは使わない。
 // 関数の頭には STROKE_FN、少しの違いも困る値には STROKE_PRECISE を付ける (隣どうしの頂点が 1 ビットも違わないように)
 
-// 折れ線の点 (48 バイト)。太さの半分は 0.5px 以上にしてあり、細い線は strength で薄くする
+// 折れ線の点 (64 バイト)。太さの半分は 0.5px 以上にしてあり、細い線は strength で薄くする
 struct Node {
     float x, y, z;
-    float s;                    // 線の初めからの長さ (px)
+    float at_in;                // 色の位置 (0〜1)。入る側
     float in_x, in_y;           // 入る向き (長さ 1)
     float out_x, out_y;         // 出る向き
     float radius;               // 太さの半分 (px)
     float strength;             // 濃さ (0〜1)
     float slope_in, slope_out;  // 長さ 1px あたりの radius の増え方。ペン「丸」の縁の向きに使う
+    float at_out;               // 色の位置。出る側 (閉じ目でだけ、入る側と違う)
+    float unused_a, unused_b, unused_c;
 };
 
 // 部品 (32 バイト)。1 つが三角形 4 枚まで。形は kind と、どの点の何番目かだけで決まる
@@ -185,6 +187,12 @@ STROKE_FN Corner expand_piece(Piece p, Node a, Node b, uint corner, Look look) {
     }
     if (body && at >= 1u && at <= 3u) c.forward = 1.0f;
     return c;
+}
+
+// 部品の色の位置。x = 点 a の側、y = 点 b の側 (角と端は、どちらも a の位置)
+STROKE_FN float2 color_at(Piece p, Node a, Node b) {
+    const bool body = (p.kind & 255u) == PIECE_BODY;
+    return float2(body ? a.at_out : a.at_in, body ? b.at_in : a.at_in);
 }
 
 // 端の面からどれだけ内側か (負なら外側で、描かない)。端が丸くないのに、ペン「丸」の縁が端の先へ出るときに使う

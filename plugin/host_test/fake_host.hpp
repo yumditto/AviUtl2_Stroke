@@ -73,6 +73,9 @@ public:
     // 本体の状態 (EDIT_HANDLE::EDIT_STATE_…)。ファイル出力中のまね
     int edit_state = EDIT_HANDLE::EDIT_STATE_EDIT;
 
+    // 本体のモーションブラー・シーンチェンジが、別の時間を参照して描かせているときのまね
+    bool reference_frame = false;
+
     // true なら画像を作らない (本体が作れなかったときのまね)
     bool fail_image = false;
 

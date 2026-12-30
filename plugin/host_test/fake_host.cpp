@@ -196,6 +196,7 @@ Frame FakeHost::render(bool with_anchor) {
     scene.height = 1080;
     scene.rate = 60;
     scene.scale = 1;
+    scene.flag = reference_frame ? SCENE_INFO::FLAG_REFERENCE_FRAME : 0;
     OBJECT_INFO object{};
     object.id = object.effect_id = 1;
     object.num = 1;

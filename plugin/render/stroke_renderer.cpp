@@ -25,14 +25,18 @@ float best_soft(int samples) { return samples >= 8 ? 3.0f / 16.0f : samples >= 4
 
 // stroke_mesh.hlsl の cbuffer と同じ並び
 struct MeshConstants {
-    float color[4];
     float origin[2];
     float tile_size[2];
     expand::Look look;
-    std::uint32_t samples, unused[3];
+    expand::ColorLook color;
+    std::uint32_t ramp_total[4];
+    std::uint32_t samples;
+    float opacity;
+    float unused[2];
     float sample_at[8][4];
 };
-static_assert(sizeof(MeshConstants) == 192);
+static_assert(sizeof(MeshConstants) == 224);
+static_assert(kRampOne == 524288);  // stroke_mesh.hlsl の ramp_color() と同じ
 
 // 画素の中の点の場所 (1/16px)。D3D11_STANDARD_MULTISAMPLE_PATTERN で決まっている並び
 constexpr int kPattern8[8][2] = {{1, -3}, {-1, 3}, {5, 1}, {-3, -5}, {-5, 5}, {-7, -1}, {3, 7}, {7, -7}};
@@ -276,7 +280,7 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
     const StrokeMesh& mesh = *params.mesh;
     const int scale = std::clamp(params.scale, 1, 2);
     const int width = static_cast<int>(desc.Width) * scale, height = static_cast<int>(desc.Height) * scale;
-    if (!mesh.pieces.empty() && params.opacity > 0.0f) {
+    if (!mesh.pieces.empty() && params.opacity > 0.0f && params.ramp) {
         const int tile = std::max(max_tile / 128 * 128, 128);
         hr = ensure_surface(std::min(width, tile), std::min(height, tile), report.note);
         const Copy one;
@@ -284,6 +288,11 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
         if (SUCCEEDED(hr)) hr = fill(nodes_, mesh.nodes.data(), mesh.nodes.size(), sizeof(expand::Node));
         if (SUCCEEDED(hr)) hr = fill(pieces_, mesh.pieces.data(), mesh.pieces.size(), sizeof(expand::Piece));
         if (SUCCEEDED(hr)) hr = fill(copies_, copies.data(), copies.size(), sizeof(Copy));
+        if (SUCCEEDED(hr) && ramp_id_ != params.ramp->id) {
+            ramp_id_ = 0;
+            hr = fill(ramp_, params.ramp->sums.data(), params.ramp->sums.size(), sizeof(params.ramp->sums[0]));
+            if (SUCCEEDED(hr)) ramp_id_ = params.ramp->id;
+        }
         report.samples = samples_;
         report.memory = static_cast<std::uint64_t>(surface_width_) * static_cast<std::uint64_t>(surface_height_) *
                         static_cast<std::uint64_t>(samples_) * kBytesPerSample;
@@ -306,10 +315,9 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                 // 1. MSAA の画像に線を描く
                 const float s = static_cast<float>(scale);
                 MeshConstants m{};
-                m.color[0] = params.color.r;
-                m.color[1] = params.color.g;
-                m.color[2] = params.color.b;
-                m.color[3] = std::min(params.opacity, 1.0f);
+                m.color = params.color;
+                std::copy(params.ramp->sums.back().begin(), params.ramp->sums.back().end(), m.ramp_total);
+                m.opacity = std::min(params.opacity, 1.0f);
                 m.origin[0] = params.origin_x - static_cast<float>(left) / s;
                 m.origin[1] = params.origin_y - static_cast<float>(top) / s;
                 m.tile_size[0] = static_cast<float>(w) / s;
@@ -340,6 +348,7 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                 ctx->VSSetConstantBuffers(0, 1, mesh_constants_.GetAddressOf());
                 ctx->PSSetShader(mesh_ps_.Get(), nullptr, 0);
                 ctx->PSSetConstantBuffers(0, 1, mesh_constants_.GetAddressOf());
+                ctx->PSSetShaderResources(3, 1, ramp_.view.GetAddressOf());
                 ctx->DrawInstanced(static_cast<UINT>(mesh.pieces.size() * expand::kVerticesPerPiece), static_cast<UINT>(copies.size()), 0, 0);
 
                 // 2. 画素ごとに平均して、本体の画像へ写す

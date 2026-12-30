@@ -23,6 +23,7 @@ using std::cos;
 using std::max;
 using std::min;
 using std::sin;
+using std::floor;
 using std::sqrt;
 
 #define STROKE_FN inline
@@ -31,7 +32,7 @@ using std::sqrt;
 #undef STROKE_FN
 #undef STROKE_PRECISE
 
-static_assert(sizeof(Node) == 48);
+static_assert(sizeof(Node) == 64);
 static_assert(sizeof(Piece) == 32);
 
 // HLSL の #define を、C++ の中で使いやすい名前にする

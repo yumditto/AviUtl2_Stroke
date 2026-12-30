@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 
+#include "stroke/gradient.hpp"
 #include "stroke/path.hpp"
 #include "stroke/path_data.hpp"
 #include "stroke/shapes.hpp"
@@ -25,12 +26,21 @@ struct LineCache {
     std::vector<FlatContour> lines;
 };
 
+// 色の表。色の並びが同じなら作り直さない
+struct RampCache {
+    bool valid = false;
+    Gradient key;
+    Ramp ramp;
+};
+
 struct Instance {
     bool log = false;         // 最後に描いたときの「ログ出力」
     std::wstring last_line;   // 同じ行を何度も出さないため
     std::wstring last_warning;
     std::wstring last_drag;
+    std::wstring last_color;
     LineCache cache;
+    RampCache ramp;
 };
 
 }  // namespace stroke::host
