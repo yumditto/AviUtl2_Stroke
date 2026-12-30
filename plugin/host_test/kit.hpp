@@ -207,8 +207,8 @@ inline Image compose(const Frame& f, int width, int height) {
     };
     for (const Anchor& a : f.anchors) disc(a.x, a.y, 0, (a.flag & ANCHOR_HANDLE::FLAG_SMALL_POINT) != 0 ? 3.5f : 6.0f, plain);
     for (const AnchorDot& d : f.dots) {
-        const bool small = (d.flag & ANCHOR_HANDLE::FLAG_SMALL_POINT) != 0;
-        disc(d.x, d.y, small ? 3.5f : 6.5f, small ? 5.5f : 9.0f, ink(d.color));
+        const bool little = (d.flag & ANCHOR_HANDLE::FLAG_SMALL_POINT) != 0;
+        disc(d.x, d.y, little ? 3.5f : 6.5f, little ? 5.5f : 9.0f, ink(d.color));
     }
     return out;
 }
