@@ -14,8 +14,9 @@ constexpr double kPi = 3.14159265358979323846;
 
 double cross(const Vec3& a, const Vec3& b) { return a.x * b.y - a.y * b.x; }
 double dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y; }
+double size(double x, double y) { return std::sqrt(x * x + y * y); }  // std::hypot は、けた外れの値にも備える分だけ遅い
 Vec3 toward(const Vec3& a, const Vec3& b) {
-    const double n = std::hypot(b.x - a.x, b.y - a.y);
+    const double n = size(b.x - a.x, b.y - a.y);
     return n > 0.0 ? Vec3{(b.x - a.x) / n, (b.y - a.y) / n, 0.0} : Vec3{1.0, 0.0, 0.0};
 }
 Vec3 rotated(const Vec3& d, double angle) {
@@ -208,7 +209,7 @@ std::vector<FlatContour> ParallelLines::at(double distance) const {
         const double window = source.simple ? std::numeric_limits<double>::infinity() : std::abs(left) * kPi;
         const auto good = [&](const Piece& p) {
             double length = 0.0;
-            for (std::size_t i = 0; i + 1 < p.pts.size(); ++i) length += std::hypot(p.pts[i + 1].p.x - p.pts[i].p.x, p.pts[i + 1].p.y - p.pts[i].p.y);
+            for (std::size_t i = 0; i + 1 < p.pts.size(); ++i) length += size(p.pts[i + 1].p.x - p.pts[i].p.x, p.pts[i + 1].p.y - p.pts[i].p.y);
             if (length < 1e-6) return false;
             // 長さの真ん中の点で決める (交わりが無いときは、3 か所)
             int bad = 0, seen = 0;
@@ -216,7 +217,7 @@ std::vector<FlatContour> ParallelLines::at(double distance) const {
                 double left_over = length * want;
                 for (std::size_t i = 0; i + 1 < p.pts.size(); ++i) {
                     const FlatPoint &a = p.pts[i], &b = p.pts[i + 1];
-                    const double n = std::hypot(b.p.x - a.p.x, b.p.y - a.p.y);
+                    const double n = size(b.p.x - a.p.x, b.p.y - a.p.y);
                     if (left_over > n && i + 2 < p.pts.size()) {
                         left_over -= n;
                         continue;
@@ -272,7 +273,7 @@ std::vector<FlatContour> ParallelLines::at(double distance) const {
             for (FlatPoint& p : pts) {
                 if (!c.points.empty()) {
                     FlatPoint& before = c.points.back();
-                    const double n = std::hypot(p.p.x - before.p.x, p.p.y - before.p.y);
+                    const double n = size(p.p.x - before.p.x, p.p.y - before.p.y);
                     if (n < 1e-6) {
                         before.out = p.out;
                         continue;

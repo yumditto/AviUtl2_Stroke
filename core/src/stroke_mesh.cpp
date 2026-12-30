@@ -25,7 +25,7 @@ double dot(Dir a, Dir b) { return a.x * b.x + a.y * b.y; }
 // 画面の上での向き。奥へ向かう線は、画面の上では長さが無いので、もう片方の向きを使う
 Dir flat_direction(const Vec3& v, const Vec3& other) {
     for (const Vec3& d : {v, other}) {
-        const double n = std::hypot(d.x, d.y);
+        const double n = std::sqrt(d.x * d.x + d.y * d.y);
         if (n > 1e-6) return {d.x / n, d.y / n};
     }
     return {};
@@ -175,7 +175,7 @@ private:
         const double bend = std::abs(turn) + std::abs(tilt);
         if (!p.round && bend < 0.1 && p.radius() * spread_ * bend * bend / 8.0 <= tolerance_ * 0.5) {
             const Dir d{p.in.x + p.out.x, p.in.y + p.out.y};
-            const double length = std::hypot(d.x, d.y);
+            const double length = std::sqrt(d.x * d.x + d.y * d.y);
             p.in = p.out = {d.x / length, d.y / length};
             p.slope_in = p.slope_out = (p.slope_in + p.slope_out) * 0.5;
         } else {

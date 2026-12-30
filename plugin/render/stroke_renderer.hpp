@@ -40,7 +40,7 @@ struct DrawParams {
     float opacity = 1;
     float origin_x = 0, origin_y = 0;  // 画像の左上から見た、オブジェクトの原点 (px)
     std::span<const Copy> copies;  // 空なら、そのまま 1 つ
-    bool separate = false;         // コピーごとに形が違う (点に番号が付いていて、番号の順に並んでいる。append_mesh())
+    bool separate = false;         // コピーごとに形が違う (点に番号が付いていて、番号の順に並んでいる。merge_meshes())
     int scale = 1;                 // 縦横に何倍で描いて縮めるか (1 か 2)
     bool measure = false;          // GPU の時間を測る (終わるまで待つ)
 };

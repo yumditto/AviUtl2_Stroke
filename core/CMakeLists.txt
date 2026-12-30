@@ -17,4 +17,6 @@ add_library(stroke_core STATIC
 )
 add_library(stroke::core ALIAS stroke_core)
 target_include_directories(stroke_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+find_package(Threads REQUIRED)
+target_link_libraries(stroke_core PUBLIC Threads::Threads)
 stroke_configure_target(stroke_core)

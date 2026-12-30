@@ -79,15 +79,16 @@ void tiles(FakeHost& host) {
         params.separate = separate;
         std::vector<render::Copy> copies(7);
         StrokeMesh mesh = build_mesh(wave, style, 0.1);
-        const StrokeMesh one = mesh;
-        if (separate) mesh = {};
+        if (separate) {
+            const std::vector<StrokeMesh> each(copies.size(), mesh);
+            merge_meshes(mesh, each);
+        }
         for (std::size_t i = 0; i < copies.size(); ++i) {
             const float a = static_cast<float>(i) * 0.4f;
             copies[i].turn[0] = copies[i].turn[3] = std::cos(a);
             copies[i].turn[1] = -std::sin(a);
             copies[i].turn[2] = std::sin(a);
             copies[i].opacity = 0.6f;
-            if (separate) append_mesh(mesh, one, static_cast<std::uint32_t>(i));
         }
         params.copies = copies;
         renderer.max_tile = 2048;
@@ -111,6 +112,7 @@ void repeat_cost(FakeHost& host, Panel& p) {
     };
     const Case cases[] = {{"200 本 (回転)", {{L"リピーター::回転", 1.8}}, 0},
                           {"200 本 (平行)", {{L"リピーター::平行", 1.5}}, 0},
+                          {"200 本 (星の平行。実機の D3)", {{L"リピーター::平行", 1}, {L"幅", 900}, {L"高さ", 900}}, 0},
                           {"200 本 (平行と破線)", {{L"リピーター::平行", 1.5}}, 1},
                           {"200 本 (全部)",
                            {{L"リピーター::平行", 1.5},
@@ -128,7 +130,10 @@ void repeat_cost(FakeHost& host, Panel& p) {
         p.track(L"太さ") = 8;
         p.rainbow();
         p.select(L"破線") = c.dash;
-        p.tick(L"リピーター::対称") = true;
+        const bool star = c.values.size() == 3;
+        p.select(L"種類") = star ? 1 : 0;
+        p.select(L"図形") = static_cast<int>(ShapeKind::Star);
+        p.tick(L"リピーター::対称") = !star;
         p.track(L"リピーター::数") = 200;
         p.track(L"リピーター::不透明度") = 98;
         for (const auto& [name, value] : c.values) p.track(name) = value;

@@ -4,6 +4,8 @@
 #include <cmath>
 #include <numbers>
 
+#include "stroke/share_work.hpp"
+
 namespace stroke {
 
 namespace {
@@ -104,23 +106,40 @@ void Hull::add_to(Bounds& area, bool& any, double reach, const CopyPlace& place)
     any = true;
 }
 
-void append_mesh(StrokeMesh& all, const StrokeMesh& mesh, std::uint32_t copy) {
-    if (mesh.pieces.empty()) return;
-    const auto base = static_cast<std::uint32_t>(all.nodes.size());
-    const bool first = all.pieces.empty();
-    all.nodes.insert(all.nodes.end(), mesh.nodes.begin(), mesh.nodes.end());
-    for (std::size_t i = base; i < all.nodes.size(); ++i) all.nodes[i].copy = static_cast<float>(copy);
-    std::size_t at = all.pieces.size();
-    all.pieces.insert(all.pieces.end(), mesh.pieces.begin(), mesh.pieces.end());
-    for (; at < all.pieces.size(); ++at) {
-        expand::Piece& p = all.pieces[at];
-        p.node += base;
-        p.next += base;
-        if (p.clip_start) p.clip_start += base;
-        if (p.clip_end) p.clip_end += base;
+void merge_meshes(StrokeMesh& all, std::span<const StrokeMesh> meshes, std::size_t workers) {
+    struct Start {
+        std::size_t node = 0, piece = 0;
+    };
+    std::vector<Start> starts;
+    starts.reserve(meshes.size() + 1);
+    starts.emplace_back();
+    bool any = false;
+    all.bounds = {};
+    for (const StrokeMesh& m : meshes) {
+        starts.push_back({starts.back().node + m.nodes.size(), starts.back().piece + m.pieces.size()});
+        if (m.pieces.empty()) continue;
+        const Bounds &a = all.bounds, &b = m.bounds;
+        all.bounds = any ? Bounds{std::min(a.left, b.left), std::min(a.top, b.top), std::max(a.right, b.right), std::max(a.bottom, b.bottom)} : b;
+        any = true;
     }
-    const Bounds& b = mesh.bounds;
-    all.bounds = first ? b : Bounds{std::min(all.bounds.left, b.left), std::min(all.bounds.top, b.top), std::max(all.bounds.right, b.right), std::max(all.bounds.bottom, b.bottom)};
+    all.nodes.resize(starts.back().node);
+    all.pieces.resize(starts.back().piece);
+    share_work(meshes.size(), workers, [&](std::size_t i) {
+        const auto base = static_cast<std::uint32_t>(starts[i].node);
+        expand::Node* node = all.nodes.data() + starts[i].node;
+        for (const expand::Node& n : meshes[i].nodes) {
+            *node = n;
+            node++->copy = static_cast<float>(i);
+        }
+        expand::Piece* piece = all.pieces.data() + starts[i].piece;
+        for (expand::Piece p : meshes[i].pieces) {
+            p.node += base;
+            p.next += base;
+            if (p.clip_start) p.clip_start += base;
+            if (p.clip_end) p.clip_end += base;
+            *piece++ = p;
+        }
+    });
 }
 
 }  // namespace stroke

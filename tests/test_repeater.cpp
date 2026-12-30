@@ -3,12 +3,17 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
 #include <limits>
 #include <set>
+#include <stdexcept>
+#include <thread>
 
 #include "stroke/layout.hpp"
 #include "stroke/repeater.hpp"
 #include "stroke/shapes.hpp"
+#include "stroke/share_work.hpp"
 
 using namespace stroke;
 
@@ -294,34 +299,80 @@ TEST_CASE("コピーの範囲は、回しても線の全部を囲む") {
     }
 }
 
-TEST_CASE("重さの目安: 200 本の平行・トリム・破線 (この計算機での時間)") {
-    const Path s_curve = to_path(PathData{});
-    Repeater r;
-    r.count = 200;
-    r.parallel = 1;
-    r.trim = 0.005;
-    r.mirror = true;
+TEST_CASE("コピーの部品を、番号を付けて 1 つにまとめる") {
+    StrokeStyle style;
+    style.width = 10;
+    style.start = Cap::Butt;
+    std::vector<StrokeMesh> each;
+    for (const double x : {0.0, 40.0, 90.0}) each.push_back(build_mesh(flatten({{{pt(static_cast<float>(x), 0), pt(static_cast<float>(x) + 20, 5)}, false}}, 0.1, 5), style, 0.1));
+    each.insert(each.begin() + 1, StrokeMesh{});  // 何も見えないコピー
+    StrokeMesh all;
+    all.nodes.resize(500);  // 前の中身は残らない
+    all.bounds = {-999, -999, 999, 999};
+    merge_meshes(all, each);
+    std::size_t node = 0, piece = 0;
+    for (std::size_t i = 0; i < each.size(); ++i) {
+        for (std::size_t k = 0; k < each[i].pieces.size(); ++k) {
+            const expand::Piece &from = each[i].pieces[k], &to = all.pieces[piece + k];
+            CHECK(to.kind == from.kind);
+            CHECK(to.node == from.node + node);
+            CHECK(to.clip_start == (from.clip_start ? from.clip_start + node : 0));
+            CHECK(all.nodes[to.node].x == each[i].nodes[from.node].x);
+            CHECK(all.nodes[to.node].copy == static_cast<float>(i));
+        }
+        node += each[i].nodes.size();
+        piece += each[i].pieces.size();
+    }
+    CHECK(all.nodes.size() == node);
+    CHECK(all.pieces.size() == piece);
+    CHECK(all.bounds.left == each[0].bounds.left);
+    CHECK(all.bounds.right == each[3].bounds.right);
+    // 手分けしても同じ
+    StrokeMesh shared;
+    merge_meshes(shared, each, 3);
+    CHECK(std::memcmp(all.nodes.data(), shared.nodes.data(), node * sizeof(expand::Node)) == 0);
+    CHECK(std::memcmp(all.pieces.data(), shared.pieces.data(), piece * sizeof(expand::Piece)) == 0);
+}
+
+TEST_CASE("手分け: 全部を 1 回ずつ行い、例外は外へ出る") {
+    for (const std::size_t workers : {1u, 2u, 4u}) {
+        std::vector<int> done(103);
+        share_work(done.size(), workers, [&](std::size_t i) { ++done[i]; });
+        CHECK(std::all_of(done.begin(), done.end(), [](int n) { return n == 1; }));
+        CHECK_THROWS_AS(share_work(50, workers, [](std::size_t i) { if (i == 33) throw std::runtime_error("33"); }), std::runtime_error);
+    }
+    CHECK(worker_count(5) == 1);
+    CHECK((worker_count(1000) >= 1 && worker_count(1000) <= 4));
+}
+
+TEST_CASE("重さの目安: 200 本の平行 (この計算機での時間)") {
+    // 実機の確認 D3 と同じ場面 (docs/s4-check.md)
+    const Path star{make_shape({ShapeKind::Star, 900, 900})};
     StrokeStyle style;
     style.width = 8;
     using Clock = std::chrono::steady_clock;
     const auto ms = [](Clock::time_point a) { return std::chrono::duration<double, std::milli>(Clock::now() - a).count(); };
-    const auto t0 = Clock::now();
-    const auto flat = flatten(s_curve, 0.1, 104);
-    const ParallelLines lines(flat, Join::Round, 4, 0.1);
-    std::vector<std::vector<FlatContour>> moved;
-    const auto places = place_copies(r);
-    for (const CopyPlace& p : places) moved.push_back(lines.at(p.parallel));
-    const double parallel = ms(t0);
+    StrokeMesh all;
     for (const DashMode mode : {DashMode::None, DashMode::Dash}) {
-        const auto t1 = Clock::now();
-        StrokeMesh all;
-        for (std::size_t i = 0; i < places.size(); ++i) {
-            Layout l;
-            l.dash.mode = mode;
-            l.trim = {0, 0.6, places[i].trim, true};
-            append_mesh(all, build_mesh(lay_out(moved[i], l, 4, 0.1), style, 0.1), static_cast<std::uint32_t>(i));
+        Layout layout;
+        layout.dash.mode = mode;
+        for (const std::size_t workers : {1u, 2u, 4u}) {
+            double best = 1e9, best_merge = 1e9;
+            for (int turn = 0; turn < 8; ++turn) {
+                const auto t0 = Clock::now();
+                const auto flat = flatten(star, 0.1, 204);
+                const ParallelLines lines(flat, Join::Round, 4, 0.1);
+                std::vector<StrokeMesh> each(200);
+                share_work(each.size(), workers, [&](std::size_t i) { each[i] = build_mesh(lay_out(lines.at(199.0 - static_cast<double>(i)), layout, 4, 0.1), style, 0.1); });
+                const double shapes = ms(t0);
+                const auto t1 = Clock::now();
+                merge_meshes(all, each, workers);
+                best = std::min(best, shapes);
+                best_merge = std::min(best_merge, ms(t1));
+            }
+            std::printf("200 本の平行 (破線 %d、部品 %zu 個、スレッド %zu / CPU %u): 形 %.2f ms、まとめ %.2f ms\n", static_cast<int>(mode), all.pieces.size(), workers,
+                        std::thread::hardware_concurrency(), best, best_merge);
         }
-        MESSAGE("平行 " << parallel << " ms、部品 " << ms(t1) << " ms (" << all.pieces.size() << " 個、破線 " << static_cast<int>(mode) << ")");
         CHECK(all.nodes.back().copy == 199);
     }
 }

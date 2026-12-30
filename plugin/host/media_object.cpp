@@ -18,6 +18,7 @@
 #include "stroke/layout.hpp"
 #include "stroke/path_edit.hpp"
 #include "stroke/repeater.hpp"
+#include "stroke/share_work.hpp"
 #include "stroke/stroke_mesh.hpp"
 #include "stroke_renderer.hpp"
 #include "values.hpp"
@@ -328,6 +329,8 @@ struct Drawing {
     Bounds bounds;                     // 全部のコピーが入る範囲
 };
 
+Drawing g_drawing;  // 描く間だけ使う (g_render_mutex で守る)
+
 render::Copy gpu_copy(const CopyPlace& p) {
     render::Copy c;
     const double cosine = std::cos(p.angle) * p.scale, sine = std::sin(p.angle) * p.scale;
@@ -343,8 +346,11 @@ render::Copy gpu_copy(const CopyPlace& p) {
     return c;
 }
 
-Drawing compose(LineCache& cache, const LineSource& source, const Look& look, const Repeater& repeater, PastValues& past, double tolerance) {
-    Drawing d;
+// d は前に描いたときの物。中身は捨てるが、大きな場所は使い回す
+void compose(Drawing& d, LineCache& cache, const LineSource& source, const Look& look, const Repeater& repeater, PastValues& past, double tolerance) {
+    d.copies.clear();
+    d.separate = false;
+    d.bounds = {};
     d.style = look.style;
     const std::vector<CopyPlace> places = place_copies(repeater);
     if (places.size() == 1) {
@@ -356,7 +362,7 @@ Drawing compose(LineCache& cache, const LineSource& source, const Look& look, co
             d.bounds = {std::min(d.bounds.left, d.mesh.bounds.left), std::min(d.bounds.top, d.mesh.bounds.top), std::max(d.bounds.right, d.mesh.bounds.right),
                         std::max(d.bounds.bottom, d.mesh.bounds.bottom)};
         }
-        return d;
+        return;
     }
 
     double scale = 1, width = 1, shift = 0;
@@ -379,48 +385,68 @@ Drawing compose(LineCache& cache, const LineSource& source, const Look& look, co
         const Hull hull(lines);
         const double reach = std::max(look.half * look.wide * widest_point(lines), 0.5) + (d.mesh.pieces.empty() ? 0.0 : overhang(d.area, d.mesh.bounds));
         for (const CopyPlace& p : places) hull.add_to(d.bounds, any, reach * std::max(p.width, 0.0), p);
-        return d;
+        return;
     }
 
+    // 項目の値は、本体に聞くことがあるので、ここで順番に読む
+    struct Work {
+        Look look;
+        SourceValues source;
+        bool same = true;  // 形が今と同じなので、今の折れ線を使える
+        Bounds bounds;
+        bool any = false;
+    };
     const SourceValues now = source_values({});
     const float offset = color_offset({});
-    const ParallelLines parallel(lines, look.style.join, look.style.miter_limit, fine);
-    const Hull whole(lines);
+    std::vector<Work> work(places.size());
     for (std::size_t i = 0; i < places.size(); ++i) {
         const CopyPlace& p = places[i];
         const Values v = past.at(p.time);
-        Look own = p.time != 0.0 ? read_look(v) : look;
-        own.layout.trim.offset += p.trim;
-        own.half *= p.width;
-        own.style.width *= static_cast<float>(p.width);
+        Work& w = work[i];
+        w.look = p.time != 0.0 ? read_look(v) : look;
+        w.look.layout.trim.offset += p.trim;
+        w.look.half *= p.width;
+        w.look.style.width *= static_cast<float>(p.width);
+        w.source = p.time != 0.0 ? source_values(v) : now;
+        w.same = w.source == now && w.look.ribbon == look.ribbon;
         d.copies[i].width = 1;
         d.copies[i].shift = p.time != 0.0 ? color_offset(v) - offset : 0.0f;
-        // 前の時間の線は、形が同じなら今の折れ線を使う
+    }
+
+    // 形を作る。コピーどうしは関係しないので、手分けする
+    const ParallelLines parallel(lines, look.style.join, look.style.miter_limit, fine);
+    const Hull whole(lines);
+    std::vector<StrokeMesh> meshes(places.size());
+    const std::size_t workers = worker_count(places.size());
+    share_work(places.size(), workers, [&](std::size_t i) {
+        const CopyPlace& p = places[i];
+        Work& w = work[i];
+        const Look& own = w.look;
         std::vector<FlatContour> moved, shifted;
         const std::vector<FlatContour>* line = &lines;
-        const SourceValues then = p.time != 0.0 ? source_values(v) : now;
-        const bool same = then == now && own.ribbon == look.ribbon;
-        if (!same) {
-            const Path path = source_line(then);
+        if (!w.same) {
+            const Path path = source_line(w.source);
             moved = flatten(path, fine, (own.half * own.wide + std::abs(p.parallel)) * widest_point(path), own.ribbon);
             line = &moved;
         }
         if (p.parallel != 0.0) {
-            shifted = same ? parallel.at(p.parallel) : ParallelLines(moved, own.style.join, own.style.miter_limit, fine).at(p.parallel);
+            shifted = w.same ? parallel.at(p.parallel) : ParallelLines(moved, own.style.join, own.style.miter_limit, fine).at(p.parallel);
             line = &shifted;
         }
-        const StrokeMesh mesh = build_mesh(lay_out(*line, own.layout, own.half, fine), own.style, fine);
-        if (i == 0) {  // だいたいの大きさを、先に取っておく
-            d.mesh.nodes.reserve(mesh.nodes.size() * places.size() * 5 / 4);
-            d.mesh.pieces.reserve(mesh.pieces.size() * places.size() * 5 / 4);
-        }
+        meshes[i] = build_mesh(lay_out(*line, own.layout, own.half, fine), own.style, fine);
         const double reach = std::max(own.half * own.wide * widest_point(*line), 0.5);
-        const double over = mesh.pieces.empty() ? 0.0 : overhang(line_bounds(*line, reach), mesh.bounds);
-        if (line == &lines) whole.add_to(d.bounds, any, reach + over, p);
-        else Hull(*line).add_to(d.bounds, any, reach + over, p);
-        append_mesh(d.mesh, mesh, static_cast<std::uint32_t>(i));
+        const double over = meshes[i].pieces.empty() ? 0.0 : overhang(line_bounds(*line, reach), meshes[i].bounds);
+        if (line == &lines) whole.add_to(w.bounds, w.any, reach + over, p);
+        else Hull(*line).add_to(w.bounds, w.any, reach + over, p);
+    });
+    merge_meshes(d.mesh, meshes, workers);
+    for (const Work& w : work) {
+        if (!w.any) continue;
+        d.bounds = any ? Bounds{std::min(d.bounds.left, w.bounds.left), std::min(d.bounds.top, w.bounds.top), std::max(d.bounds.right, w.bounds.right),
+                                std::max(d.bounds.bottom, w.bounds.bottom)}
+                       : w.bounds;
+        any = true;
     }
-    return d;
 }
 
 bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
@@ -438,7 +464,8 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
     const std::lock_guard lock(g_render_mutex);
     inst.log = log_item.value;
     PastValues past(*video);
-    const Drawing drawing = compose(inst.cache, source, look, repeater_params(), past, tolerance);
+    Drawing& drawing = g_drawing;
+    compose(drawing, inst.cache, source, look, repeater_params(), past, tolerance);
     const StrokeMesh& mesh = drawing.mesh;
     const Bounds& bounds = drawing.bounds;
     Canvas canvas = fit_canvas(bounds, kMargin, kMaxCanvas);
