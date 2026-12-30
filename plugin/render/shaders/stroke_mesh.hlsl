@@ -4,19 +4,23 @@
 // 縁の帯は中身の外にだけ出るので、角の内側・自分との交差・半透明でも濃くならない。
 // コピーどうしは番号が違うので、ふつうに重なって透ける。
 // 縁の帯は、画素の中の点 (MSAA) ごとに濃さを調べて平均する。点の数 (8) の段より細かい、なめらかな縁になる。
+// 色は、線の上の位置 (または画面の X・Y) から表を引く。位置は画素ごとに計算する (docs/s2-width-color-trim.md)。
 // 出力は乗算済みα・リニア。本体の画像の値へ直すのは stroke_resolve.hlsl
 
 #define STROKE_FN
 #define STROKE_PRECISE precise
 #include "stroke_expand.hlsl"
+#include "stroke_color.hlsl"
 
 cbuffer Draw : register(b0) {
-    float4 color;      // rgb = リニアの色、a = 不透明度
     float2 origin;     // 描く範囲の左上から見た、オブジェクトの原点 (px)
     float2 tile_size;  // 描く範囲の大きさ (px)
     Look look;
+    ColorLook color;
+    uint4 ramp_total;  // 表の全体の合計
     uint samples;      // MSAA の点の数
-    uint3 unused;
+    float opacity;
+    float2 unused;
     float4 sample_at[8];  // 画素の真ん中から見た、点の場所 (px)
 };
 
@@ -30,10 +34,14 @@ struct Copy {
 StructuredBuffer<Node> nodes : register(t0);
 StructuredBuffer<Piece> pieces : register(t1);
 StructuredBuffer<Copy> copies : register(t2);
+StructuredBuffer<uint4> ramp : register(t3);  // 色の表 (初めからの合計。stroke_color.hlsl)
 
 struct Varying {
     float4 position : SV_Position;
-    float strength : STRENGTH;
+    float strength : STRENGTH;              // 1px より細い所の薄さ
+    float at : COLOR_AT;                    // 色の位置
+    nointerpolation float2 limit : LIMIT;   // この部品の中での、色の位置の範囲
+    nointerpolation float opacity : OPACITY;  // コピーの不透明度
     float3 edge : EDGE;                     // 縁の帯・線の始まりの面・終わりの面の濃さ (0〜1 に切ってから掛ける)
     nointerpolation uint soft : SOFT;       // 0 = 中だけなので、濃さを調べなくてよい
 };
@@ -67,15 +75,49 @@ VertexOut vsmain(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
 
     const Copy copy = copies[instance];
     const float strength = lerp(a.strength, b.strength, c.forward);
-    o.v.strength = strength * copy.opacity;
+    o.v.strength = strength;
+    o.v.opacity = copy.opacity;
+    // 色の位置。画面の X・Y が基準なら、コピーを動かす前の場所で決める
+    const float2 ends = color_at(piece, a, b);
+    o.v.at = color.basis == COLOR_ALONG ? lerp(ends.x, ends.y, c.forward) : ((color.basis == COLOR_X ? c.p.x : c.p.y) - color.from) * color.scale;
+    o.v.limit = color.basis == COLOR_ALONG ? float2(min(ends.x, ends.y), max(ends.x, ends.y)) : float2(0.0, 1.0);
     const float2 q = float2(copy.turn.x * c.p.x + copy.turn.y * c.p.y, copy.turn.z * c.p.x + copy.turn.w * c.p.y) + copy.move + origin;
-    const float depth = (float(instance) + (c.edge * strength * 254.0 + 1.0) / 256.0) / 65536.0;
+    // 帯は、一番濃い所でも中身より必ず小さくする。同じ深さになると、下を通る線の帯の色が上の線に混ざる
+    const float level = c.edge * strength * ((piece.kind & PIECE_SOFT) != 0u ? 250.0 : 254.0);
+    const float depth = (float(instance) + (level + 1.0) / 256.0) / 65536.0;
     o.v.position = float4(q.x / tile_size.x * 2.0 - 1.0, 1.0 - q.y / tile_size.y * 2.0, depth, 1.0);
     return o;
 }
 
+// 表の中の 1 か所までの合計を、整数の部分と、段の中の端数に分けたもの
+struct RampSum {
+    uint4 whole;
+    float4 rest;
+};
+
+RampSum ramp_sum(float u) {
+    const RampSpot s = ramp_spot(u, color);
+    const uint4 before = ramp[s.cell];
+    const float4 cell = float4(ramp[s.cell + 1u] - before);
+    RampSum r;
+    r.whole = s.turns * ramp_total + (s.back ? 0u - before : before);
+    r.rest = cell * (s.back ? -s.part : s.part);
+    return r;
+}
+
+// 画素の幅の中の平均の色 (乗算済みα)。C++ の ramp_color() と同じ計算
+float4 ramp_color(float at, float width) {
+    const float2 range = ramp_range(at, width, color);
+    const float wide = range.y - range.x, unit = 1.0 / (float(color.cells) * 524288.0);  // kRampOne
+    if (wide >= 1.0) return float4(ramp_total) * unit;
+    const RampSum a = ramp_sum(range.x), b = ramp_sum(range.y);
+    // 端数の誤差で 0.9999999 になった不透明の色は、1.0 に戻す。半精度の画像へ切り捨てで書く GPU だと、0.9995 に下がってしまう
+    return min((float4(b.whole - a.whole) + b.rest - a.rest) * (unit / wide * 1.000001), 1.0);
+}
+
 float4 psmain(Varying v) : SV_Target {
-    float a = color.a * v.strength;
+    const float4 c = ramp_color(clamp(v.at, v.limit.x, v.limit.y), length(float2(ddx(v.at), ddy(v.at))));
+    float cover = v.strength;
     if (v.soft != 0u) {
         const float3 dx = ddx(v.edge), dy = ddy(v.edge);
         float sum = 0.0, count = 0.0;
@@ -87,7 +129,12 @@ float4 psmain(Varying v) : SV_Target {
             sum += f.x * f.y * f.z;
             count += 1.0;
         }
-        a *= sum / max(count, 1.0);
+        cover *= sum / max(count, 1.0);
     }
-    return float4(color.rgb * a, a);
+    float3 rgb = c.rgb * color.glow;
+    // 1.0 を超える明るさは、画素を少ししか覆わない所では抑える。そのまま薄めても 1.0 を超えたままで、
+    // 画面では縁の段がはっきり見えてしまうため。平均の取り方は stroke_resolve.hlsl と同じ
+    const float peak = max(rgb.r, max(rgb.g, rgb.b)) / max(c.a, 1e-6);
+    if (peak > 1.0) rgb /= cover + (1.0 - cover) * peak;
+    return float4(rgb, c.a) * (cover * opacity * v.opacity);
 }

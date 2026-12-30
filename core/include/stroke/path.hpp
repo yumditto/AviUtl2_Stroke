@@ -26,6 +26,7 @@ struct FlatPoint {
     Vec3 in, out;
     double s = 0;        // 線の初めからの長さ (px)
     double width = 1;    // 点ごとの太さの倍率
+    double at_in = 0, at_out = 0;  // 色の位置 (0〜1)。閉じ目では、入る側と出る側で違う。lay_out() が入れる
     bool round = false;  // 曲線の中の折り返し (カスプ)。「角」の設定に関係なく丸くつなぐ
 };
 

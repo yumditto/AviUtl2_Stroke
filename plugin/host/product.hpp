@@ -3,7 +3,7 @@
 namespace stroke::host {
 
 inline constexpr wchar_t kProductName[] = L"LuminousStroke";
-inline constexpr wchar_t kVersionText[] = L"LuminousStroke v0.1.0 (S1)";
+inline constexpr wchar_t kVersionText[] = L"LuminousStroke v0.2.0 (S2)";
 // メディアオブジェクトの名前。プロジェクトに保存される名前なので、配った後は変えない
 inline constexpr wchar_t kMediaObjectName[] = L"ストローク";
 

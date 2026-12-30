@@ -37,6 +37,7 @@ struct Point {
     Dir in, out;
     double s = 0;
     double half = 0;  // 太さの半分 (0 もある)
+    double at_in = 0, at_out = 0;  // 色の位置
     double slope_in = 0, slope_out = 0;
     bool round = false;
     bool corner = false;  // 角として、すき間を埋める
@@ -51,6 +52,7 @@ Point between(const Point& a, const Point& b, double t) {
     m.in = m.out = n > 1e-6 ? Dir{d.x / n, d.y / n} : a.out;
     m.s = a.s + (b.s - a.s) * t;
     m.half = a.half + (b.half - a.half) * t;
+    m.at_in = m.at_out = a.at_out + (b.at_in - a.at_out) * t;
     return m;
 }
 
@@ -70,7 +72,8 @@ public:
             n.x = static_cast<float>(p.p.x);
             n.y = static_cast<float>(p.p.y);
             n.z = static_cast<float>(p.p.z);
-            n.s = static_cast<float>(p.s);
+            n.at_in = static_cast<float>(p.at_in);
+            n.at_out = static_cast<float>(p.at_out);
             n.in_x = static_cast<float>(p.in.x);
             n.in_y = static_cast<float>(p.in.y);
             n.out_x = static_cast<float>(p.out.x);
@@ -125,6 +128,8 @@ private:
             p.in = flat_direction(f.in, f.out);
             p.out = flat_direction(f.out, f.in);
             p.s = f.s;
+            p.at_in = f.at_in;
+            p.at_out = f.at_out;
             p.half = half_width * std::max(f.width, 0.0);
             p.round = f.round;
             // 太さが 1px を切る所に点を足す。そこから先は太さを変えず、薄くしていく

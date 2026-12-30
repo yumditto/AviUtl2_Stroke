@@ -4,6 +4,7 @@ add_executable(stroke_host_test
   fake_host.cpp
   image_io.cpp
   main.cpp
+  style_scenes.cpp
 )
 target_link_libraries(stroke_host_test PRIVATE aviutl2_sdk stroke::core stroke_render windowscodecs ole32)
 # 正解の形を作る部品 (mesh_probe.hpp) を、core の単体テストと共用する
@@ -22,5 +23,6 @@ if(NOT CMAKE_CROSSCOMPILING)
   if(STROKE_PRECOMPILE_SHADERS STREQUAL "ON")
     list(APPEND _args --built-in)
   endif()
-  add_test(NAME stroke_host_test COMMAND stroke_host_test ${_args})
+  add_test(NAME stroke_host_test_shape COMMAND stroke_host_test --part shape ${_args})
+  add_test(NAME stroke_host_test_style COMMAND stroke_host_test --part style ${_args})
 endif()
