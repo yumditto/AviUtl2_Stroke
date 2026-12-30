@@ -6,9 +6,11 @@
 #include <d3d11_1.h>
 #include <wrl/client.h>
 
+#include <map>
 #include <string>
 #include <vector>
 
+#include "../host/anchors.hpp"
 #include "stroke/path_data.hpp"
 
 namespace stroke::host_test {
@@ -29,8 +31,21 @@ Picture read_back(ID3D11Device* device, ID3D11DeviceContext* ctx, ID3D11Texture2
 struct Anchor {
     int index = 0;
     float x = 0, y = 0, z = 0;  // プラグインが渡した座標
+    int flag = 0;
     void (*callback)(ANCHOR_SECTION*) = nullptr;
     std::vector<char> param;    // set_anchor_move_point_param() で渡されたデータの写し
+};
+
+// 動かせない印: 線・色つきの点
+struct AnchorLine {
+    float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    bool colored = false;  // 指定色の破線。false なら既定色の線
+    PIXEL_RGBA color{};
+};
+struct AnchorDot {
+    float x = 0, y = 0;
+    int flag = 0;
+    PIXEL_RGBA color{};
 };
 
 struct Frame {
@@ -38,13 +53,21 @@ struct Frame {
     Picture picture;              // 描いた画像 (画像が無ければ空)
     OBJECT_IMAGE_PARAM param{};   // 描いた後の座標
     std::vector<Anchor> anchors;
-    int lines = 0;                // アンカーの線の数
+    std::vector<AnchorLine> lines;
+    std::vector<AnchorDot> dots;
+    std::vector<VECTOR_XYZ> targets;  // 吸着先
     // 画像の左上の、オブジェクトの原点から見た座標
     float left() const { return param.x - param.cx - static_cast<float>(picture.width) * 0.5f; }
     float top() const { return param.y - param.cy - static_cast<float>(picture.height) * 0.5f; }
     // アンカーがプレビューに出る場所。本体はアンカーにも座標と中心座標を効かせる (2026/12/29 に実機で確認。docs/s0-foundation.md)
     float anchor_x(const Anchor& a) const { return param.x - param.cx + a.x; }
     float anchor_y(const Anchor& a) const { return param.y - param.cy + a.y; }
+
+    // 番号で探す。無ければ nullptr
+    const Anchor* find(int index) const;
+    const Anchor* find(host::Grab kind, int i = 0) const { return find(static_cast<int>(kind) * host::kGrabStep + i); }
+    int count(host::Grab kind) const;  // その種類の印の数
+    int points() const { return count(host::Grab::Point); }
 };
 
 class FakeHost {
@@ -66,9 +89,21 @@ public:
     void set_data(const wchar_t* name, void* data, int size);
 
     Frame render(bool with_anchor = true);
-    // start で i 番目のアンカーをつかみ、マウスを (x, y) まで動かす。x, y はオブジェクトの原点から見た場所。
+    // start で index 番のアンカーをつかみ、マウスを (x, y) まで動かす。x, y はオブジェクトの原点から見た場所。
     // 本体が渡す座標は「つかんだ座標 + マウスの動き」で、ドラッグ中に中心座標が変わっても、つかんだときのまま (2026/12/29 に実機で確認)
-    void drag(const Frame& start, std::size_t i, float x, float y);
+    // 同じ start で続けて呼ぶと、1 回のドラッグの続きになる。番号のアンカーが無ければ false
+    bool drag(const Frame& start, int index, float x, float y);
+    bool drag(const Frame& start, host::Grab kind, int i, float x, float y) { return drag(start, static_cast<int>(kind) * host::kGrabStep + i, x, y); }
+    // ドラッグ中に押しているキー
+    void hold(bool shift, bool alt);
+    // ダイアログのボタンを押す。ボタンが無ければ false
+    bool press(const wchar_t* name);
+    int writes = 0;  // ボタンの処理が、値を書き換えた回数
+
+    // オブジェクトが持つ保存データ (形1〜形8)
+    PathData& data(int slot) { return data_[slot]; }
+    // 項目を全部、初めの値に戻す
+    void reset();
 
     // 本体の状態 (EDIT_HANDLE::EDIT_STATE_…)。ファイル出力中のまね
     int edit_state = EDIT_HANDLE::EDIT_STATE_EDIT;
@@ -83,8 +118,11 @@ public:
     std::vector<std::wstring> warnings;
 
 private:
-    void* find(const wchar_t* name) const;
+    void* find(const wchar_t* name, const wchar_t* type = nullptr) const;
+    void use_own_data();
 
+    std::vector<std::vector<char>> placed_;  // 登録したときの項目 (置いた直後の値)
+    PathData data_[8];
     HMODULE module_ = nullptr;
     FILTER_PLUGIN_TABLE* table_ = nullptr;
     void* userdata_ = nullptr;

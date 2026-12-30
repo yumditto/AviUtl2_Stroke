@@ -1,5 +1,5 @@
 #pragma once
-// プレビューの上のアンカー。SDK のアンカーの関数は変わりやすい (11/28 と 12/12 に引数が変わった) ので、呼ぶのはこのファイルだけにする
+// プレビューの上のアンカー (docs/s3-path-edit.md)。SDK のアンカーの関数は変わりやすい (11/28 と 12/12 に引数が変わった) ので、呼ぶのはこのファイルだけにする
 #include "aviutl2_sdk.hpp"
 
 #include "stroke/path_data.hpp"
@@ -11,7 +11,30 @@ struct ImageCenter {
     float x = 0, y = 0;
 };
 
-// 点をつかめるようにして、つないだ線を出す。path は今の描画に使った形。動かした結果は item の保存データに書く
-void show_path_anchors(ANCHOR_HANDLE* anchor, const PathData& path, ImageCenter center, FILTER_ITEM_DATA<PathData>& item);
+// つかめる印の種類。アンカーの番号 = 種類 × 1000 + 点の番号 (形が変わっても、同じ印は同じ番号になる)
+enum class Grab : int {
+    Point = 0,      // 点
+    In = 1,         // 入るハンドル
+    Out = 2,        // 出るハンドル
+    Insert = 3,     // 点と点の間。引っ張ると点が増える
+    Extend = 4,     // 線の端の先。引っ張ると線が伸びる
+    Width = 5,      // 点の太さ (右の縁)
+    WidthLeft = 6,  // 点の太さ (左の縁)
+    Twist = 7,      // 点のねじれ
+};
+inline constexpr int kGrabStep = 1000;
+
+struct EditView {
+    const PathData& path;    // 直す形。flags に「閉じる」が入っている
+    int slot = 0;            // 形の番号 (0〜7)
+    int origin = 0;          // その形の中身がある所 (editable_slot())
+    ImageCenter center;
+    double half_width = 0;   // 選んだ点での、倍率 100% のときの太さの半分 (px)
+    bool ribbon = false;     // 平らなペン (ねじれの印を出す)
+    double unit = 1;         // 印どうしの間隔の倍率。大きいシーンほど、プレビューでは小さく見える
+};
+
+// 点・ハンドルなどをつかめるようにする。動かした結果は、その形の保存データに書く
+void show_path_anchors(ANCHOR_HANDLE* anchor, const EditView& view);
 
 }  // namespace stroke::host

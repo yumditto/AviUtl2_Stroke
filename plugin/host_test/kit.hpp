@@ -97,7 +97,7 @@ inline void check_mesh(const char* name, const Frame& f, const Path& path, const
     const Picture& p = f.picture;
     check(f.ok && !p.pixels.empty(), "%s: 描けていない", name);
     if (p.pixels.empty()) return;
-    const StrokeMesh mesh = build_mesh(lay_out(flatten(path, 0.02, style.width * 0.5), layout, style.width * 0.5, 0.02), style, 0.02);
+    const StrokeMesh mesh = build_mesh(lay_out(flatten(path, 0.02, style.width * 0.5, style.pen == Pen::Flat), layout, style.width * 0.5, 0.02), style, 0.02);
     test::Grid g;
     g.step = step;
     g.left = f.left();
@@ -148,12 +148,12 @@ inline void check_mesh(const char* name, const Frame& f, const Path& path, const
 
 // 両端のアンカーが、線の端の真ん中に出ているか
 inline void check_anchors(const char* name, const Frame& f, const Line& l) {
-    check(f.anchors.size() == 2, "%s: アンカーが %zu 個", name, f.anchors.size());
-    if (f.anchors.size() != 2) return;
+    check(f.points() == 2, "%s: 点が %d 個", name, f.points());
+    if (f.points() != 2) return;
     const float x[2] = {l.x0, l.x1}, y[2] = {l.y0, l.y1};
-    for (std::size_t i = 0; i < 2; ++i) {
-        const float ax = f.anchor_x(f.anchors[i]), ay = f.anchor_y(f.anchors[i]);
-        check(std::hypot(ax - x[i], ay - y[i]) < 0.01f, "%s: 点 %zu が (%.1f, %.1f) に出ている (線の端は (%.1f, %.1f))", name, i + 1, ax, ay, x[i],
+    for (int i = 0; i < 2; ++i) {
+        const float ax = f.anchor_x(*f.find(i)), ay = f.anchor_y(*f.find(i));
+        check(std::hypot(ax - x[i], ay - y[i]) < 0.01f, "%s: 点 %d が (%.1f, %.1f) に出ている (線の端は (%.1f, %.1f))", name, i + 1, ax, ay, x[i],
               y[i]);
     }
 }
@@ -182,14 +182,33 @@ inline Image compose(const Frame& f, int width, int height) {
     for (int y = 0; y < f.picture.height; ++y) {
         for (int x = 0; x < f.picture.width; ++x) put(left + x, top + y, f.picture.at(x, y));
     }
-    for (const Anchor& a : f.anchors) {
-        const int cx = static_cast<int>(std::lround(f.anchor_x(a))) + width / 2, cy = static_cast<int>(std::lround(f.anchor_y(a))) + height / 2;
-        for (int i = -5; i <= 5; ++i) {
-            for (const int e : {-5, 5}) {
-                put(cx + i, cy + e, {1.0f, 0.55f, 0.1f, 1.0f});
-                put(cx + e, cy + i, {1.0f, 0.55f, 0.1f, 1.0f});
+    // 印の見た目は本物と同じではない (大きさと場所だけの目安)
+    const auto to_x = [&](float x) { return f.param.x - f.param.cx + x + static_cast<float>(width) * 0.5f; };
+    const auto to_y = [&](float y) { return f.param.y - f.param.cy + y + static_cast<float>(height) * 0.5f; };
+    const auto ink = [](const PIXEL_RGBA& c) { return Pixel{c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, 1.0f}; };
+    const Pixel plain{0.25f, 0.55f, 1.0f, 1.0f};
+    for (const AnchorLine& l : f.lines) {
+        const float dx = l.x1 - l.x0, dy = l.y1 - l.y0;
+        const int n = std::max(1, static_cast<int>(std::hypot(dx, dy) * 2.0f));
+        for (int i = 0; i <= n; ++i) {
+            if (l.colored && i % 12 >= 7) continue;
+            const float t = static_cast<float>(i) / static_cast<float>(n);
+            put(static_cast<int>(std::lround(to_x(l.x0 + dx * t))), static_cast<int>(std::lround(to_y(l.y0 + dy * t))), l.colored ? ink(l.color) : plain);
+        }
+    }
+    const auto disc = [&](float x, float y, float inner, float outer, const Pixel& c) {
+        const int r = static_cast<int>(outer) + 1, cx = static_cast<int>(std::lround(to_x(x))), cy = static_cast<int>(std::lround(to_y(y)));
+        for (int j = -r; j <= r; ++j) {
+            for (int i = -r; i <= r; ++i) {
+                const float d = std::hypot(static_cast<float>(i), static_cast<float>(j));
+                if (d >= inner && d <= outer) put(cx + i, cy + j, c);
             }
         }
+    };
+    for (const Anchor& a : f.anchors) disc(a.x, a.y, 0, (a.flag & ANCHOR_HANDLE::FLAG_SMALL_POINT) != 0 ? 3.5f : 6.0f, plain);
+    for (const AnchorDot& d : f.dots) {
+        const bool small = (d.flag & ANCHOR_HANDLE::FLAG_SMALL_POINT) != 0;
+        disc(d.x, d.y, small ? 3.5f : 6.5f, small ? 5.5f : 9.0f, ink(d.color));
     }
     return out;
 }
@@ -364,5 +383,7 @@ inline void save(const Frame& f, const wchar_t* name, int width = 640, int heigh
 
 // S2 の場面 (太さ・色・トリム)。style_scenes.cpp
 void style_scenes(FakeHost& host);
+// S3 の場面 (パスの編集)。path_scenes.cpp
+void path_scenes(FakeHost& host);
 
 }  // namespace stroke::host_test

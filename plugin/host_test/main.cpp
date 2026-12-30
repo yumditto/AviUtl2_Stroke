@@ -1,7 +1,7 @@
 // 仮の本体で stroke.aux2 を動かすテスト
 //
-//   stroke_host_test.exe [--part shape|style] [--out DIR] [--plugin FILE] [--built-in]
-//     --part     shape = 線の形 (S1) まで、style = 太さ・色・トリム (S2)。無ければ全部
+//   stroke_host_test.exe [--part shape|style|path] [--out DIR] [--plugin FILE] [--built-in]
+//     --part     shape = 線の形 (S1) まで、style = 太さ・色・トリム (S2)、path = パスの編集 (S3)。無ければ全部
 //     --out      描いた絵 (PNG) を書く所
 //     --plugin   読み込む .aux2 (既定: この exe の隣の stroke.aux2)
 //     --built-in シェーダがビルド時に作ったものでなければ失敗にする (CI の Windows 用)
@@ -47,8 +47,8 @@ int main() {
         std::printf("動かせません: %s\n", error.c_str());
         return 2;
     }
-    if (part == L"style") {
-        style_scenes(host);
+    if (part == L"style" || part == L"path") {
+        part == L"style" ? style_scenes(host) : path_scenes(host);
         host.unload();
         std::printf("%d 個の確認のうち %d 個が NG\n", g_checks, g_failures);
         return g_failures ? 1 : 0;
@@ -61,12 +61,16 @@ int main() {
     check((table->flag & (FILTER_PLUGIN_TABLE::FLAG_VIDEO | FILTER_PLUGIN_TABLE::FLAG_INPUT | FILTER_PLUGIN_TABLE::FLAG_USERDATA)) == table->flag &&
               (table->flag & FILTER_PLUGIN_TABLE::FLAG_INPUT) != 0,
           "フラグが違う");
-    std::set<std::wstring> names;
+    std::set<std::wstring> names, groups;
     for (void** p = table->items; *p; ++p) {
         const auto* head = static_cast<const LPCWSTR*>(*p);
-        if (std::wcscmp(head[0], L"group") == 0) continue;
-        if (std::wcscmp(head[0], L"hiderule") == 0) {  // 隠す項目と条件の項目の名前が、どちらもあるか
-            check(names.count(head[1]) == 1 && names.count(head[2]) == 1, "隠す条件の項目の名前が違う");
+        if (std::wcscmp(head[0], L"group") == 0) {
+            check(groups.insert(head[1]).second, "同じ名前のグループがある");
+            continue;
+        }
+        if (std::wcscmp(head[0], L"hiderule") == 0) {  // 隠す項目 (かグループ) と条件の項目の名前が、どちらもあるか
+            check(names.count(head[1]) + groups.count(head[1]) >= 1 && names.count(head[2]) == 1, "隠す条件の項目の名前が違う");
+            check(!host.item<LPCWSTR>(head[1]) || std::wcscmp(host.item<LPCWSTR>(head[1])[0], L"button") != 0, "ボタンに隠す条件が付いている");
             continue;
         }
         check(names.insert(head[1]).second, "同じ名前の項目がある");
@@ -128,7 +132,6 @@ int main() {
     }
     check_mesh("置いた直後", f, to_path(PathData{}), StrokeStyle{}, 0.25f);
     check_anchors("置いた直後", f, {-200, 60, 200, -60, 20});
-    check(f.anchors.size() == 2 && f.lines == 1, "アンカーが %zu 個、線が %d 本", f.anchors.size(), f.lines);
     check(f.picture.width % 2 == 0 && f.picture.height % 2 == 0, "画像の大きさが奇数");
     save(f, L"01_placed.png");
     check(same(f.picture, host.render().picture), "同じ値で 2 回描くと違う絵になる");
@@ -138,7 +141,7 @@ int main() {
     f = host.render();
     check_line("動かす前", f, {-200, 0, 200, 0, 20});
     check_anchors("動かす前", f, {-200, 0, 200, 0, 20});
-    for (int step = 1; step <= 10 && f.anchors.size() == 2; ++step) {  // 1 回のドラッグの途中。毎回、画像の大きさと中心が変わる
+    for (int step = 1; step <= 10 && f.points() == 2; ++step) {  // 1 回のドラッグの途中。毎回、画像の大きさと中心が変わる
         const float t = static_cast<float>(step) / 10.0f;
         const Line now{-200, 0, 200.0f - 80.0f * t, -110.0f * t, 20};
         host.drag(f, 1, now.x1, now.y1);
@@ -147,7 +150,7 @@ int main() {
         check_anchors("ドラッグの途中", dragged, now);
     }
     f = host.render();  // 離して、もう片方をつかみ直す
-    if (f.anchors.size() == 2) host.drag(f, 0, -231.5f, 73.25f);
+    if (f.points() == 2) host.drag(f, 0, -231.5f, 73.25f);
     check(data.points[1].x == 120.0f && data.points[1].y == -110.0f, "点 2 が保存データに書かれていない");
     check(data.points[0].x == -231.5f && data.points[0].y == 73.25f && data.selected == 0, "点 1 が保存データに書かれていない");
     const Line moved{-231.5f, 73.25f, 120, -110, 20};
@@ -251,7 +254,7 @@ int main() {
     save(f, L"05_eight.png");
     check_mesh("半透明の 8 の字", f, shape_now(), style_now(), 0.25f, 0.5f);
     check(std::all_of(f.picture.pixels.begin(), f.picture.pixels.end(), [](const Pixel& p) { return p.a <= 0.501f; }), "交差した所が濃い");
-    check(f.anchors.empty() && f.lines == 0, "図形なのにアンカーが出る");
+    check(f.anchors.empty() && f.lines.empty() && f.dots.empty(), "図形なのにアンカーが出る");
     opacity->value = 100;
 
     // 円のつなぎ目: 切り落としの端・ベベルの角でも、切れ目が出ない
@@ -439,7 +442,7 @@ int main() {
     data.count = 1;
     f = host.render();
     check_line("点が 1 個", f, {moved.x0, moved.y0, moved.x0, moved.y0, 20});
-    check(f.anchors.size() == 1, "点が 1 個のときのアンカーが %zu 個", f.anchors.size());
+    check(f.points() == 1, "点が 1 個のときのアンカーが %d 個", f.points());
     data.count = 0;
     f = host.render();
     check(f.ok && f.anchors.empty(), "点が 0 個のとき");
@@ -529,6 +532,7 @@ int main() {
     if (part.empty()) {
         host.set_data(L"形1", &(data = kPlaced), sizeof(data));
         style_scenes(host);
+        path_scenes(host);
     }
     host.unload();
     std::printf("%d 個の確認のうち %d 個が NG (1 回の描画と読み戻し %.2f ms、WARP)\n", g_checks, g_failures, ms);

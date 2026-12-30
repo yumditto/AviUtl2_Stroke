@@ -1,30 +1,36 @@
 #pragma once
 // 効果 1 つごとに持つもの (FLAG_USERDATA)
+#include <algorithm>
+#include <cstring>
 #include <string>
 #include <vector>
 
 #include "stroke/gradient.hpp"
 #include "stroke/path.hpp"
-#include "stroke/path_data.hpp"
-#include "stroke/shapes.hpp"
 
 namespace stroke::host {
 
-// 折れ線を作り直すかどうかを決める値。同じなら同じ折れ線になる
+// 折れ線を作り直すかどうかを決める値。これと形が同じなら、同じ折れ線になる
 struct LineKey {
-    bool is_shape = false;
-    ShapeParams shape;     // 図形のとき
-    float tolerance = 0;
-    float radius = 0;
+    double tolerance = 0;
+    double radius = 0;
+    bool ribbon = false;  // 平らなペン
     bool operator==(const LineKey&) const = default;
 };
 
 struct LineCache {
     bool valid = false;
     LineKey key;
-    PathData data;  // パスのとき
+    Path path;
     std::vector<FlatContour> lines;
 };
+
+inline bool same_path(const Path& a, const Path& b) {
+    return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const Contour& x, const Contour& y) {
+        return x.closed == y.closed && x.points.size() == y.points.size() &&
+               std::memcmp(x.points.data(), y.points.data(), x.points.size() * sizeof(PathPoint)) == 0;
+    });
+}
 
 // 色の表。色の並びが同じなら作り直さない
 struct RampCache {
