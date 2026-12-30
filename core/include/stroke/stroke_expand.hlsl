@@ -14,7 +14,9 @@ struct Node {
     float strength;             // 濃さ (0〜1)
     float slope_in, slope_out;  // 長さ 1px あたりの radius の増え方。ペン「丸」の縁の向きに使う
     float at_out;               // 色の位置。出る側 (閉じ目でだけ、入る側と違う)
-    float unused_a, unused_b, unused_c;
+    float at_beyond;            // 線の端の、丸や四角の中での、色の位置の増え方 (1px あたり)
+    float fade;                 // 濃さに掛ける値
+    float copy;                 // コピーの番号 (コピーごとに形が違うとき。同じ形を並べるときは 0)
 };
 
 // 部品 (32 バイト)。1 つが三角形 4 枚まで。形は kind と、どの点の何番目かだけで決まる
@@ -60,6 +62,27 @@ STROKE_FN float2 node_direction(Node n, uint ref, uint pen) {
     const float2 t = leaving ? float2(n.out_x, n.out_y) : float2(n.in_x, n.in_y);
     const float slope = (ref & REF_NORMAL) != 0u ? 0.0f : (leaving ? n.slope_out : n.slope_in);
     return edge_direction(t, slope, (ref & REF_MINUS) != 0u ? -1.0f : 1.0f, pen);
+}
+
+// コピーの太さの倍率と拡大率に合わせた点。1px より細くなる所は、画面で 1px の太さのまま薄くする
+STROKE_FN Node copied_node(Node n, float width, float scale) {
+    const float before = n.radius, shown = n.radius * n.strength * width * scale;
+    n.radius = max(shown, 0.5f) / max(scale, 1e-6f);
+    n.strength = min(shown * 2.0f, 1.0f);
+    const float k = n.radius / before;
+    n.slope_in = n.slope_in * k;
+    n.slope_out = n.slope_out * k;
+    return n;
+}
+
+// 太さを変えたコピーの扇形。縁へ向かう向きが変わった分だけ、回る角度を直す
+STROKE_FN Piece copied_piece(Piece p, Node a, uint pen) {
+    if ((p.kind & 255u) == PIECE_ARC) {
+        const float2 d = node_direction(a, (p.kind >> 8u) & 255u, pen), e = node_direction(a, (p.kind >> 16u) & 255u, pen);
+        const float turn = atan2(d.x * e.y - d.y * e.x, d.x * e.x + d.y * e.y) - p.sweep;
+        p.sweep = p.sweep + turn - 6.28318530718f * floor(turn / 6.28318530718f + 0.5f);
+    }
+    return p;
 }
 
 // 点から direction へ radius 離れた所
@@ -193,6 +216,14 @@ STROKE_FN Corner expand_piece(Piece p, Node a, Node b, uint corner, Look look) {
 STROKE_FN float2 color_at(Piece p, Node a, Node b) {
     const bool body = (p.kind & 255u) == PIECE_BODY;
     return float2(body ? a.at_out : a.at_in, body ? b.at_in : a.at_in);
+}
+
+// 頂点の色の位置。端の丸や四角の中では、線の向きに沿って変わる
+STROKE_FN float color_place(Piece p, Node a, Node b, Corner c) {
+    const float2 ends = color_at(p, a, b);
+    float at = ends.x + (ends.y - ends.x) * c.forward;
+    if ((p.kind & 255u) != PIECE_BODY) at = at + a.at_beyond * ((c.p.x - a.x) * a.in_x + (c.p.y - a.y) * a.in_y);
+    return at;
 }
 
 // 端の面からどれだけ内側か (負なら外側で、描かない)。端が丸くないのに、ペン「丸」の縁が端の先へ出るときに使う

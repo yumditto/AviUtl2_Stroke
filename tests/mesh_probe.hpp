@@ -41,7 +41,8 @@ inline std::vector<Triangle> triangles(const StrokeMesh& mesh, const StrokeStyle
         const expand::Piece& p = mesh.pieces[i];
         for (unsigned k = 0; k < expand::kVerticesPerPiece; k += 3) {
             Triangle t;
-            const float a = mesh.nodes[p.node].strength, b = (p.kind & 255u) == expand::kBody ? mesh.nodes[p.next].strength : a;
+            const float fade = mesh.nodes[p.node].fade, a = mesh.nodes[p.node].strength * fade;
+            const float b = (p.kind & 255u) == expand::kBody ? mesh.nodes[p.next].strength * fade : a;
             for (unsigned j = 0; j < 3; ++j) {
                 const expand::Corner c = mesh_corner(mesh, style, i, k + j);
                 t.v[j] = c.p;

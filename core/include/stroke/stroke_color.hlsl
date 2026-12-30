@@ -56,3 +56,29 @@ STROKE_FN float2 ramp_range(float at, float width, ColorLook look) {
     }
     return float2(a * repeat - look.offset, b * repeat - look.offset);
 }
+
+// リニアの色 (1.0 まで)
+struct Tint {
+    float r, g, b;
+};
+
+STROKE_FN float srgb_from(float v) { return v <= 0.0031308f ? max(v, 0.0f) * 12.92f : 1.055f * pow(max(v, 1e-8f), 1.0f / 2.4f) - 0.055f; }
+STROKE_FN float linear_from(float v) { return v <= 0.04045f ? max(v, 0.0f) / 12.92f : pow((max(v, 0.0f) + 0.055f) / 1.055f, 2.4f); }
+
+// 色相を回す。turn = 1 で 1 周。彩度と明るさは HSL (「色相」の項目と同じ決まり)
+STROKE_FN Tint turned_hue(Tint c, float turn) {
+    const float r = srgb_from(c.r), g = srgb_from(c.g), b = srgb_from(c.b);
+    const float hi = max(r, max(g, b)), lo = min(r, min(g, b)), d = hi - lo;
+    Tint t = c;
+    if (d > 1e-5f) {
+        float h = hi == r ? (g - b) / d : (hi == g ? (b - r) / d + 2.0f : (r - g) / d + 4.0f);
+        h = h / 6.0f + turn;
+        h = (h - floor(h)) * 6.0f;
+        // 赤・緑・青の山は、0・2・4 の所にある
+        const float x = abs(h - 3.0f) - 1.0f, y = 2.0f - abs(h - 2.0f), z = 2.0f - abs(h - 4.0f);
+        t.r = linear_from(lo + d * clamp(x, 0.0f, 1.0f));
+        t.g = linear_from(lo + d * clamp(y, 0.0f, 1.0f));
+        t.b = linear_from(lo + d * clamp(z, 0.0f, 1.0f));
+    }
+    return t;
+}

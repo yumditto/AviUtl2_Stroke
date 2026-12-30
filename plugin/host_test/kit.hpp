@@ -14,6 +14,7 @@
 #include "stroke/color.hpp"
 #include "stroke/gradient.hpp"
 #include "stroke/layout.hpp"
+#include "stroke/repeater.hpp"
 #include "stroke/shapes.hpp"
 #include "stroke/stroke_mesh.hpp"
 #include "stroke_renderer.hpp"
@@ -385,5 +386,9 @@ inline void save(const Frame& f, const wchar_t* name, int width = 640, int heigh
 void style_scenes(FakeHost& host);
 // S3 の場面 (パスの編集)。path_scenes.cpp
 void path_scenes(FakeHost& host);
+// S4 の場面 (破線・リピーター)。repeat_scenes.cpp
+void repeat_scenes(FakeHost& host);
+// S4 の場面 (無茶な値・タイル・重さ)。repeat_limits.cpp
+void repeat_limits(FakeHost& host);
 
 }  // namespace stroke::host_test

@@ -6,6 +6,7 @@
 #include <d3d11_1.h>
 #include <wrl/client.h>
 
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -107,6 +108,12 @@ public:
 
     // 本体の状態 (EDIT_HANDLE::EDIT_STATE_…)。ファイル出力中のまね
     int edit_state = EDIT_HANDLE::EDIT_STATE_EDIT;
+
+    // 今のフレームと、トラックバーの動き (名前, フレーム) → 値。入っている項目だけが「動く設定」になる
+    int frame = 0;
+    std::map<std::wstring, std::function<double(double)>> moves;
+    int asked = 0;         // 前の時間の値を聞かれた回数
+    bool no_past = false;  // 前の時間の値を返さない本体のまね
 
     // 本体のモーションブラー・シーンチェンジが、別の時間を参照して描かせているときのまね
     bool reference_frame = false;

@@ -18,6 +18,7 @@ inline float2 operator-(float2 a, float2 b) { return {a.x - b.x, a.y - b.y}; }
 inline float2 operator*(float2 a, float k) { return {a.x * k, a.y * k}; }
 
 using std::abs;
+using std::atan2;
 using std::clamp;
 using std::cos;
 using std::max;

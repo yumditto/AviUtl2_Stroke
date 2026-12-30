@@ -5,6 +5,8 @@ add_executable(stroke_host_test
   image_io.cpp
   main.cpp
   path_scenes.cpp
+  repeat_scenes.cpp
+  repeat_limits.cpp
   style_scenes.cpp
 )
 target_link_libraries(stroke_host_test PRIVATE aviutl2_sdk stroke::core stroke_render windowscodecs ole32)
@@ -27,4 +29,6 @@ if(NOT CMAKE_CROSSCOMPILING)
   add_test(NAME stroke_host_test_shape COMMAND stroke_host_test --part shape ${_args})
   add_test(NAME stroke_host_test_style COMMAND stroke_host_test --part style ${_args})
   add_test(NAME stroke_host_test_path COMMAND stroke_host_test --part path ${_args})
+  add_test(NAME stroke_host_test_repeat COMMAND stroke_host_test --part repeat ${_args})
+  add_test(NAME stroke_host_test_limits COMMAND stroke_host_test --part limits ${_args})
 endif()

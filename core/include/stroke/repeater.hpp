@@ -1,0 +1,78 @@
+#pragma once
+// リピーター: 同じ線を、少しずつ変えながら何本も並べる (docs/s4-dash-repeater.md)
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <vector>
+
+#include "stroke/canvas.hpp"
+#include "stroke/path.hpp"
+#include "stroke/stroke_mesh.hpp"
+
+namespace stroke {
+
+inline constexpr int kMaxRepeat = 1000;
+
+// どの値も「1 本ごとに変わる量」。倍率は、手前の 1 本に対する割合 (1 = 同じ)
+struct Repeater {
+    int count = 1;                 // 全部の本数 (元の線も数える)
+    bool mirror = false;           // 元の線を真ん中にして、両側へ並べる
+    double x = 0, y = 0;           // px
+    double rotation = 0;           // 度。オブジェクトの原点のまわり
+    double scale = 1;
+    double growth = 1;             // 動かす幅 (X・Y・回転・平行) を、1 本ごとに何倍にするか
+    double parallel = 0;           // 線に垂直な方へずらす量 (px)
+    double width = 1, opacity = 1;
+    double hue = 0;                // 度
+    double trim = 0;               // トリムのオフセット (1 = 線 1 本分)
+    double time = 0;               // 秒。正なら、前の時間の値で描く (遅れて付いてくる)
+    double random = 0;             // 1 なら、順番に増える代わりに、同じ範囲の中でばらばらになる
+    std::uint32_t seed = 0;
+};
+
+// コピー 1 つ分の置き方
+struct CopyPlace {
+    double x = 0, y = 0;
+    double angle = 0;  // ラジアン
+    double scale = 1, width = 1, opacity = 1;
+    double hue = 0;    // 度
+    double parallel = 0, trim = 0, time = 0;
+};
+
+// 描く順番 (後のものほど上)。元の線が一番上になる
+std::vector<CopyPlace> place_copies(const Repeater& repeater);
+
+// 線を、線に垂直な方へずらす。太い所や角の内側にできる折り返しは取り除くので、線が分かれたり、無くなったりする。
+// distance は、閉じた線では外側が正、開いた線では進む向きの左が正
+class ParallelLines {
+public:
+    ParallelLines(const std::vector<FlatContour>& lines, Join join, double miter_limit, double tolerance);
+    std::vector<FlatContour> at(double distance) const;
+
+private:
+    struct Source {
+        const FlatContour* line;
+        bool simple;     // 自分と交わらない閉じた線
+        double outward;  // 左が外側なら 1、右が外側なら -1
+    };
+    std::vector<Source> sources_;
+    Join join_;
+    double miter_limit_, tolerance_;
+};
+
+// 点の並びを囲む形。コピーを回したり動かしたりした後の範囲を、点の数が多くても速く出す
+class Hull {
+public:
+    explicit Hull(const std::vector<FlatContour>& lines);
+    // 芯から reach 離れた所までの範囲を、置き方に合わせて動かしたもの。area に足す
+    void add_to(Bounds& area, bool& any, double reach, const CopyPlace& place) const;
+
+private:
+    std::vector<Vec3> points_;
+};
+
+// コピーごとの部品を 1 つの並びにまとめ、点にコピーの番号 (meshes の何番目か) を付ける。
+// all の中身は捨てるが、場所は使い回す (大きな場所を毎回取り直すと遅い)。workers = 使うスレッドの数
+void merge_meshes(StrokeMesh& all, std::span<const StrokeMesh> meshes, std::size_t workers = 1);
+
+}  // namespace stroke
