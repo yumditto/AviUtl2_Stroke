@@ -2,7 +2,9 @@
 // プレビューの上のアンカー (docs/s3-path-edit.md)。SDK のアンカーの関数は変わりやすい (11/28 と 12/12 に引数が変わった) ので、呼ぶのはこのファイルだけにする
 #include "aviutl2_sdk.hpp"
 
+#include "stroke/path.hpp"
 #include "stroke/path_data.hpp"
+#include "stroke/width.hpp"
 
 namespace stroke::host {
 
@@ -29,12 +31,14 @@ struct EditView {
     int slot = 0;            // 形の番号 (0〜7)
     int origin = 0;          // その形の中身がある所 (editable_slot())
     ImageCenter center;
-    double half_width = 0;   // 選んだ点での、倍率 100% のときの太さの半分 (px)
-    bool ribbon = false;     // 平らなペン (ねじれの印を出す)
+    double half_width = 0;   // 「太さ」の半分 (px)
+    const WidthCurve& width; // 太さのモード
+    Ribbon ribbon;           // 平らなペンなら、ねじれの印も出す
     double unit = 1;         // 印どうしの間隔の倍率。大きいシーンほど、プレビューでは小さく見える
+    bool snap = true;        // 吸着先を出す
 };
 
-// 点・ハンドルなどをつかめるようにする。動かした結果は、その形の保存データに書く
-void show_path_anchors(ANCHOR_HANDLE* anchor, const EditView& view);
+// 点・ハンドルなどをつかめるようにする。動かした結果は、その形の保存データに書く。つかめる印の数を返す
+int show_path_anchors(ANCHOR_HANDLE* anchor, const EditView& view);
 
 }  // namespace stroke::host

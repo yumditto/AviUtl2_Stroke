@@ -21,8 +21,9 @@ constexpr double kWidthGap = 36;    // 線の縁から太さの印まで
 constexpr double kTwistGap = 80;    // 線の縁からねじれの印まで
 constexpr double kExtendGap = 60;   // 線の端から、伸ばす印まで
 constexpr double kInsertRoom = 60;  // これより短い区間には、点を足す印を出さない
-constexpr double kApart = 16;       // ほかの印にこれより近ければ、点を足す印を出さない
-constexpr std::uint32_t kShowAllHandles = 4;   // 点がこの数までなら、全部のハンドルを出す
+constexpr double kApart = 16;       // ほかの印にこれより近ければ、後から置く印を出さない
+constexpr double kNudge = 2.5;      // 点をこれより小さく動かしたときは、選ぶだけで場所を変えない
+constexpr std::uint32_t kShowAllMarks = 8;     // 点がこの数までなら、全部の点に、ハンドルと太さ・ねじれの印を出す
 constexpr std::uint32_t kShowAllInserts = 16;  // 点がこの数までなら、全部の区間に、点を足す印を出す
 constexpr std::size_t kMaxOutline = 1500;      // 形をなぞる線の数の上限
 
@@ -43,6 +44,8 @@ struct DragStart {
     bool line_end = false;             // 伸ばす印: 線の終わりか (false なら初め)
     float normal_x = 0, normal_y = 0;  // 太さとねじれの、0 度の向き
     float half_width = 1, gap = 0;     // 太さの印: 点からの距離 = half_width × 倍率 + gap
+    float twist = 0;                   // トラックバーの分のねじれ (度)
+    float nudge = 0;
 };
 
 bool down(int key) { return (GetKeyState(key) & 0x8000) != 0; }
@@ -83,6 +86,11 @@ void drag_to(PathData& path, const DragStart& s, float from_x, float from_y, flo
     const PathPoint p = path.points[s.point];
     switch (s.grab) {
         case Grab::Point:
+            // 本体はクリックを知らせないので、ほんの少し動かすだけで選べるようにする。一度動き出した後は、どこへでも動かせる
+            if (std::hypot(x - from_x, y - from_y) < s.nudge && std::hypot(p.x - from_x, p.y - from_y) < 0.01f) {
+                path.selected = s.point;
+                return;
+            }
             if (straight) straighten(from_x, from_y, x, y);
             move_point(path, s.point, x, y);
             return;
@@ -120,7 +128,7 @@ void drag_to(PathData& path, const DragStart& s, float from_x, float from_y, flo
             if (std::hypot(dx, dy) < 1.0f) return;
             float angle = std::atan2(s.normal_x * dy - s.normal_y * dx, s.normal_x * dx + s.normal_y * dy) * 180.0f / std::numbers::pi_v<float>;
             if (straight) angle = std::round(angle / 15.0f) * 15.0f;
-            turn_point_twist(path, s.point, angle);
+            turn_point_twist(path, s.point, angle - s.twist);
             return;
         }
     }
@@ -135,8 +143,9 @@ void on_drag(ANCHOR_SECTION* a) {
         PathData* path = editable_slot(s.slot, s.origin);
         if (!path) return;
         path->flags = s.closed;
-        drag_to(*path, s, a->origin_x + s.center.x, a->origin_y + s.center.y, a->x + s.center.x, a->y + s.center.y);
         auto* inst = static_cast<Instance*>(a->userdata);
+        if (inst) inst->straight = down(VK_SHIFT);
+        drag_to(*path, s, a->origin_x + s.center.x, a->origin_y + s.center.y, a->x + s.center.x, a->y + s.center.y);
         if (inst && inst->log) log_drag(*a, s, *inst);
     } catch (...) {
         // 本体へ例外を漏らさない
@@ -151,13 +160,18 @@ public:
         start_.origin = view.origin;
         start_.count = path_.count;
         start_.closed = path_.flags;
+        start_.gap = f(kWidthGap * view.unit);
+        start_.nudge = f(kNudge * view.unit);
         selected_ = std::min(path_.selected, path_.count - 1);
     }
 
     void draw() {
         outline();
-        selected_marks();
+        edge_marks(selected_);
         for (std::uint32_t i = 0; i < path_.count; ++i) handles(i);
+        for (std::uint32_t i = 0; i < path_.count && path_.count <= kShowAllMarks; ++i) {
+            if (i != selected_) edge_marks(i);
+        }
         extend_marks();
         insert_marks();
         for (std::uint32_t i = 0; i < path_.count; ++i) grab(Grab::Point, i, position(path_.points[i]), ANCHOR_HANDLE::FLAG_SNAP);
@@ -165,8 +179,9 @@ public:
             const Vec3 p = shifted(position(path_.points[selected_]));
             anchor_.set_anchor_point_color(f(p.x), f(p.y), f(p.z), 0, kSelectedColor);
         }
-        targets();
+        if (view_.snap) targets();
     }
+    int marks() const { return static_cast<int>(used_.size()); }
 
 private:
     static float f(double v) { return static_cast<float>(v); }
@@ -205,7 +220,7 @@ private:
 
     // 触った点と、その前後か。点が少なければ全部
     bool near_selected(std::uint32_t i) const {
-        return path_.count <= kShowAllHandles || i == selected_ || previous_point(path_, selected_) == i || next_point(path_, selected_) == i;
+        return path_.count <= kShowAllMarks || i == selected_ || previous_point(path_, selected_) == i || next_point(path_, selected_) == i;
     }
 
     void handles(std::uint32_t i) {
@@ -219,27 +234,28 @@ private:
         }
     }
 
-    // 選んだ点の太さとねじれ
-    void selected_marks() {
-        const PathPoint& p = path_.points[selected_];
-        const Vec3 along = direction_at(path_, selected_);
-        const double flat = std::hypot(along.x, along.y);
+    // 点の太さとねじれ。選んだ点のものは必ず出し、ほかの点のものは、ほかの印に近ければ出さない
+    void edge_marks(std::uint32_t i) {
+        const PathPoint& p = path_.points[i];
+        const Vec3 along = direction_at(path_, i);
+        const double flat = std::hypot(along.x, along.y), place = place_of(path_, i);
         const Vec3 normal = flat > 1e-6 ? Vec3{-along.y / flat, along.x / flat, 0} : Vec3{0, 1, 0};
         start_.normal_x = f(normal.x);
         start_.normal_y = f(normal.y);
-        start_.half_width = f(std::max(view_.half_width, 2.0));  // とても細い線でも、少し動かしただけで何十倍にならないように
-        start_.gap = f(kWidthGap * view_.unit);
+        start_.half_width = f(std::max(view_.half_width * width_at(view_.width, place), 2.0));  // とても細い線でも、少し動かしただけで何十倍にならないように
+        start_.twist = f(view_.ribbon.at(place));
         const double edge = static_cast<double>(start_.half_width) * p.width;
-        for (const Grab side : {Grab::Width, Grab::WidthLeft}) {
-            const Vec3 at = position(p) + normal * ((edge + kWidthGap * view_.unit) * (side == Grab::Width ? 1.0 : -1.0));
-            line(position(p), at, &kWidthColor);
-            small_grab(side, selected_, at);
-        }
-        if (!view_.ribbon) return;
-        const double a = p.twist * std::numbers::pi / 180.0, c = std::cos(a), s = std::sin(a);
-        const Vec3 at = position(p) + Vec3{normal.x * c - normal.y * s, normal.x * s + normal.y * c, 0} * (edge + kTwistGap * view_.unit);
-        line(position(p), at, &kTwistColor);
-        small_grab(Grab::Twist, selected_, at);
+        const auto put = [&](Grab kind, const Vec3& way, double away, const PIXEL_RGBA& color) {
+            const Vec3 at = position(p) + way * (edge + away * view_.unit);
+            if (i != selected_ && crowded(at)) return;
+            line(position(p), at, &color);
+            small_grab(kind, i, at);
+        };
+        put(Grab::Width, normal, kWidthGap, kWidthColor);
+        put(Grab::WidthLeft, normal * -1.0, kWidthGap, kWidthColor);
+        if (!view_.ribbon.on) return;
+        const double a = (p.twist + view_.ribbon.at(place)) * std::numbers::pi / 180.0, c = std::cos(a), sn = std::sin(a);
+        put(Grab::Twist, {normal.x * c - normal.y * sn, normal.x * sn + normal.y * c, 0}, kTwistGap, kTwistColor);
     }
 
     bool crowded(const Vec3& at) const {
@@ -302,9 +318,11 @@ private:
 
 }  // namespace
 
-void show_path_anchors(ANCHOR_HANDLE* anchor, const EditView& view) {
-    if (!anchor || !anchor->set_anchor_move_point_param || !anchor->set_anchor_line || view.path.count == 0) return;
-    Painter(*anchor, view).draw();
+int show_path_anchors(ANCHOR_HANDLE* anchor, const EditView& view) {
+    if (!anchor || !anchor->set_anchor_move_point_param || !anchor->set_anchor_line || view.path.count == 0) return 0;
+    Painter painter(*anchor, view);
+    painter.draw();
+    return painter.marks();
 }
 
 }  // namespace stroke::host

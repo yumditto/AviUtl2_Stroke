@@ -27,11 +27,13 @@ struct Kit {
     FILTER_ITEM_SELECT* mode = host.item<FILTER_ITEM_SELECT>(L"太さ::モード");
     FILTER_ITEM_TRACK* morph = host.item<FILTER_ITEM_TRACK>(L"形");
     FILTER_ITEM_TRACK* width = host.item<FILTER_ITEM_TRACK>(L"太さ");
+    FILTER_ITEM_TRACK* twist_start = host.item<FILTER_ITEM_TRACK>(L"始点のねじれ");
+    FILTER_ITEM_TRACK* twist_end = host.item<FILTER_ITEM_TRACK>(L"終点のねじれ");
     FILTER_ITEM_TRACK* corner = host.item<FILTER_ITEM_TRACK>(L"丸み");
     FILTER_ITEM_CHECK* closed = host.item<FILTER_ITEM_CHECK>(L"閉じる");
     FILTER_ITEM_CHECK* log = host.item<FILTER_ITEM_CHECK>(L"ログ出力");
 
-    bool ok() const { return source && shape && pen && mode && morph && width && corner && closed && log; }
+    bool ok() const { return source && shape && pen && mode && morph && width && corner && closed && log && twist_start && twist_end; }
     PathData& path(int slot = 0) { return host.data(slot); }
     StrokeStyle style() const {
         StrokeStyle s;
@@ -72,8 +74,8 @@ void placed(Kit& k) {
     const Frame f = k.host.render();
     const PathData& p = k.path();
     check_marks("置いた直後", f, p);
-    check(f.count(Grab::In) == 1 && f.count(Grab::Out) == 1 && f.count(Grab::Insert) == 1 && f.count(Grab::Extend) == 2 && f.count(Grab::Width) == 1 &&
-              f.count(Grab::WidthLeft) == 1 && f.count(Grab::Twist) == 0,
+    check(f.count(Grab::In) == 1 && f.count(Grab::Out) == 1 && f.count(Grab::Insert) == 1 && f.count(Grab::Extend) == 2 && f.count(Grab::Width) == 2 &&
+              f.count(Grab::WidthLeft) == 2 && f.count(Grab::Twist) == 0,
           "置いた直後: 印の数が違う");
     check_at("出るハンドル", f, Grab::Out, 0, p.points[0].x + p.points[0].ox, p.points[0].y + p.points[0].oy);
     check_at("入るハンドル", f, Grab::In, 1, p.points[1].x + p.points[1].ix, p.points[1].y + p.points[1].iy);
@@ -162,7 +164,23 @@ void handles(Kit& k) {
     check(k.path().points[1].x == 55 && k.path().points[1].y == 0, "Shift で点が横にまっすぐ動かない");
     k.host.drag(f, Grab::Point, 1, 12, -55);  // 同じドラッグの続きで、縦の方が大きくなった
     check(k.path().points[1].x == 0 && k.path().points[1].y == -55, "Shift で点が縦にまっすぐ動かない (%.1f, %.1f)", k.path().points[1].x, k.path().points[1].y);
+    // Shift の間は、吸着先を出さない。離して動かすと戻る
+    check(k.host.render().targets.empty(), "Shift で点を動かしている間も、吸着先が出ている");
     k.host.hold(false, false);
+    k.host.drag(f, Grab::Point, 1, 40, -55);
+    check(!k.host.render().targets.empty(), "Shift を離しても、吸着先が戻らない");
+}
+
+// ほんの少し動かすと、選ぶだけ。動き出した後は、元の場所の近くへも置ける
+void nudge(Kit& k) {
+    k.host.reset();
+    const PathPoint before = k.path().points[1];
+    const Frame f = k.host.render();
+    k.host.drag(f, Grab::Point, 1, before.x + 1.5f, before.y - 1.5f);
+    check(k.path().selected == 1 && k.path().points[1].x == before.x && k.path().points[1].y == before.y, "少し動かしただけで、点の場所が変わる");
+    k.host.drag(f, Grab::Point, 1, before.x + 30, before.y);
+    k.host.drag(f, Grab::Point, 1, before.x + 1, before.y);
+    check(near_to(k.path().points[1], before.x + 1, before.y), "動き出した後に、1px だけずらした所へ置けない");
 }
 
 void add_by_drag(Kit& k) {
@@ -247,7 +265,7 @@ void ribbon(Kit& k) {
     k.width->value = 70;
     k.pen->value = static_cast<int>(Pen::Flat);
     Frame f = k.host.render();
-    check(f.count(Grab::Twist) == 1, "平らなペンで、ねじれの印が %d 個", f.count(Grab::Twist));
+    check(f.count(Grab::Twist) == 3, "平らなペンで、ねじれの印が %d 個", f.count(Grab::Twist));
     const Anchor* a = f.find(Grab::Twist, 1);
     if (!a) return;
     // 線を軸に、60 度・270 度・1 周と少し
@@ -275,6 +293,30 @@ void ribbon(Kit& k) {
     k.host.drag(f, Grab::Twist, 1, p.x + dx * std::cos(r) - dy * std::sin(r), p.y + dx * std::sin(r) + dy * std::cos(r));
     k.host.hold(false, false);
     check(std::abs(k.path().points[1].twist - 45.0f) < 0.01f, "Shift で、ねじれが 15 度ずつにならない (%.2f)", k.path().points[1].twist);
+    // トラックバーのねじれ: 始点から終点へまっすぐ変わる角度が、点のねじれに足される
+    k.path().points[1].twist = 0;
+    k.twist_end->value = 360;
+    const PathData still = k.path();
+    f = k.host.render();
+    save(f, L"79_twist_track.png", 800, 640);
+    check_mesh("トラックバーのねじれ", f, to_path(k.path()), k.style(), 0.5f, 1.0f, false, Layout(), 0, 360);
+    check_marks("トラックバーのねじれ", f, k.path());
+    check(std::memcmp(&still, &k.path(), sizeof(still)) == 0, "トラックバーのねじれで、保存データが変わる");
+    const Anchor* t = f.find(Grab::Twist, 1);
+    check(t != nullptr, "トラックバーでねじると、ねじれの印が消える");
+    if (t) {  // 印は合計の角度の向きに出て、つかんだだけでは変わらない
+        k.host.drag(f, Grab::Twist, 1, f.anchor_x(*t), f.anchor_y(*t));
+        check(std::abs(std::remainder(k.path().points[1].twist, 360.0f)) < 0.05f, "ねじれの印をつかんだだけで、点のねじれが %.2f 度になる", k.path().points[1].twist);
+    }
+    k.path().points[1].twist = 0;
+    k.twist_start->value = k.twist_end->value = 60;  // 同じ値なら、線全体が同じだけ回る
+    f = k.host.render();
+    save(f, L"79_twist_same.png", 800, 640);
+    check_mesh("線全体のねじれ", f, to_path(k.path()), k.style(), 0.5f, 1.0f, false, Layout(), 60, 60);
+    k.pen->value = static_cast<int>(Pen::Round);
+    const Frame round = k.host.render();
+    k.twist_start->value = k.twist_end->value = 0;
+    check(same(round.picture, k.host.render().picture), "丸いペンなのに、ねじれで絵が変わる");
 }
 
 void shapes_1_to_8(Kit& k) {
@@ -343,6 +385,9 @@ void convert(Kit& k) {
             check(same(before.picture, after.picture), "図形 %d (丸み %.0f) をパスにすると、絵が変わる", kind, corner);
             check(after.points() == static_cast<int>(k.path().count) && after.points() >= 2, "図形 %d: 点が %d 個", kind, after.points());
             check(k.host.warnings.empty(), "図形 %d: 警告が出る", kind);
+            // 点を動かさなくても、印が出ている
+            check(after.count(Grab::Width) >= 1 && (after.points() > 8 || after.count(Grab::Width) + after.count(Grab::WidthLeft) >= after.points()),
+                  "図形 %d: 変換した直後の太さの印が %d 個", kind, after.count(Grab::Width));
             if (kind == static_cast<int>(ShapeKind::Heart) && corner == 0) save(after, L"77_heart_path.png", 800, 640);
         }
     }
@@ -360,7 +405,9 @@ void buttons(Kit& k) {
     const Path before = to_path(k.path());
     check(k.host.press(L"点を追加"), "「点を追加」ボタンが無い");
     check(k.path().count == 3 && k.path().selected == 1 && k.host.writes == 1, "「点を追加」で点が %u 個、書き込みが %d 回", k.path().count, k.host.writes);
-    check_mesh("点を追加", k.host.render(), before, k.style(), 0.25f);
+    const Frame added = k.host.render();
+    check_mesh("点を追加", added, before, k.style(), 0.25f);
+    check(added.find(Grab::Width, 1) && added.find(Grab::In, 1) && added.find(Grab::Out, 1), "「点を追加」の直後に、足した点の印が出ない");
     k.path().selected = 2;
     k.host.press(L"点を追加");
     check(k.path().count == 4 && k.path().selected == 3, "線の終わりで「点を追加」しても伸びない");
@@ -471,6 +518,7 @@ void path_scenes(FakeHost& host) {
     placed(k);
     s_curve(k);
     handles(k);
+    nudge(k);
     add_by_drag(k);
     closed_line(k);
     ribbon(k);

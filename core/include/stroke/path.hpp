@@ -38,8 +38,15 @@ struct FlatContour {
 
 // 曲線を折れ線にする。tolerance = ずれの上限 (px)、radius = 太さの半分 (線の外側の縁でも、ずれを上限に収める)。
 // 同じ場所に重なった点は 1 つにまとめる。長さの無い線は、点が 1 つになる。
-// ribbon = 平らなペン。点ごとのねじれの分だけ、正面から見た幅が細くなる (90 度で 0)
-std::vector<FlatContour> flatten(const Path& path, double tolerance, double radius, bool ribbon = false);
+// 平らなペンのねじれ。点ごとのねじれに、線の初めから終わりへまっすぐ変わる角度を足す。
+// ねじれた分だけ、正面から見た幅が細くなる (90 度で 0)
+struct Ribbon {
+    bool on = false;            // 平らなペンか。false なら、ねじれは使わない
+    double start = 0, end = 0;  // 度
+    double at(double place) const { return start + (end - start) * place; }  // place = 線の長さに対する割合
+    bool operator==(const Ribbon&) const = default;
+};
+std::vector<FlatContour> flatten(const Path& path, double tolerance, double radius, const Ribbon& ribbon = {});
 
 // 折れ線の a と b の間の、長さ s の所の点
 FlatPoint between(const FlatPoint& a, const FlatPoint& b, double s);

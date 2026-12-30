@@ -52,13 +52,12 @@ auto start_angle_item = FILTER_ITEM_TRACK(L"開始角", 0.0, -3600.0, 3600.0, 0.
 auto sweep_angle_item = FILTER_ITEM_TRACK(L"角度", 270.0, -360.0, 360.0, 0.1);
 auto waves_item = FILTER_ITEM_TRACK(L"山の数", 3.0, 0.0, kMaxWaves, 0.01);
 
-// ボタンは値を持たないので、隠す条件を直接は付けられない (filter2.h の FILTER_ITEM_HIDE_RULE)。グループに入れて、グループごと隠す
-constexpr wchar_t kPointGroup[] = L"線の元::点", kConvertGroup[] = L"線の元::点で直す";
-auto group_point = FILTER_ITEM_GROUP(kPointGroup);
+// ボタンは隠せない。隠す条件の対象は、値を持つ項目・グループ・セパレーターだけで (filter2.h)、グループを隠してもボタンは残る
+// (12/30 に実機で確認)。いつも出したまま 1 つのグループにまとめ、合わないときに押したら、何もしないで理由をログに出す
+auto group_button = FILTER_ITEM_GROUP(L"点の操作");
 auto add_button = FILTER_ITEM_BUTTON(L"点を追加", add_clicked);
 auto remove_button = FILTER_ITEM_BUTTON(L"点を削除", remove_clicked);
 auto smooth_button = FILTER_ITEM_BUTTON(L"なめらか", smooth_clicked);
-auto group_convert = FILTER_ITEM_GROUP(kConvertGroup);
 auto convert_button = FILTER_ITEM_BUTTON(L"パスに変換", convert_clicked);
 
 using DataItem = FILTER_ITEM_DATA<PathData>;
@@ -73,8 +72,6 @@ constexpr auto kGreater = Hide::OPERATOR::GREATER;
 Hide hides[] = {
     {L"形", kSource, kEqual, static_cast<int>(Source::Shape)},
     {kClosed, kSource, kEqual, static_cast<int>(Source::Shape)},
-    {kPointGroup, kSource, kEqual, static_cast<int>(Source::Shape)},
-    {kConvertGroup, kSource, kEqual, static_cast<int>(Source::Path)},
     {L"図形", kSource, kEqual, static_cast<int>(Source::Path)},
     {L"幅", kSource, kEqual, static_cast<int>(Source::Path)},
     {L"高さ", kSource, kEqual, static_cast<int>(Source::Path)},
@@ -298,8 +295,7 @@ PathData* editable_slot(int slot, int origin) {
 void add_source_items(std::vector<void*>& items) {
     items.insert(items.end(), {&group_source, &source_item, &morph_item, &closed_item, &shape_item, &shape_width_item, &shape_height_item, &sides_item,
                                &corner_item, &inner_item, &start_angle_item, &sweep_angle_item, &waves_item,  //
-                               &group_point, &add_button, &remove_button, &smooth_button,                     //
-                               &group_convert, &convert_button});
+                               &group_button, &add_button, &remove_button, &smooth_button, &convert_button});
 }
 
 void add_source_data(std::vector<void*>& items) {

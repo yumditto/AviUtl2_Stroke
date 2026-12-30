@@ -93,10 +93,12 @@ private:
 };
 
 // 点ごとの太さとねじれを、曲線の点に入れる。太さやねじれが変わる所では、縁のずれが上限に収まるように点を足す
-void apply_point_widths(std::vector<FlatPoint>& pts, const PointWidths& widths, bool ribbon, double tolerance, double half_width) {
+void apply_point_widths(std::vector<FlatPoint>& pts, const PointWidths& widths, const Ribbon& ribbon, double tolerance, double half_width) {
+    const double length = pts.back().s;
+    const auto twist = [&](double s) { return widths.twist(s) + ribbon.at(length > 0.0 ? s / length : 0.0); };
     const auto at = [&](double s) {
         const double w = std::max(widths.width(s), 0.0);
-        return ribbon ? w * std::abs(std::cos(widths.twist(s) * std::numbers::pi / 180.0)) : w;
+        return ribbon.on ? w * std::abs(std::cos(twist(s) * std::numbers::pi / 180.0)) : w;
     };
     std::vector<FlatPoint> out;
     out.reserve(pts.size());
@@ -118,7 +120,7 @@ void apply_point_widths(std::vector<FlatPoint>& pts, const PointWidths& widths, 
             self(self, m, wm, s1, w1, depth + 1);
         };
         // 何度も回るねじれを飛ばさないように、初めから区切っておく
-        const double turn = ribbon ? std::abs(widths.twist(b.s) - widths.twist(a.s)) : 0.0;
+        const double turn = ribbon.on ? std::abs(twist(b.s) - twist(a.s)) : 0.0;
         const int count = std::clamp(static_cast<int>(std::ceil(turn / 45.0)), 1, 256);
         double s0 = a.s, w0 = a.width;
         for (int k = 1; k <= count; ++k) {
@@ -182,7 +184,7 @@ Path to_path(const PathData& data) {
     return path;
 }
 
-std::vector<FlatContour> flatten(const Path& path, double tolerance, double radius, bool ribbon) {
+std::vector<FlatContour> flatten(const Path& path, double tolerance, double radius, const Ribbon& ribbon) {
     std::vector<FlatContour> out;
     for (const Contour& contour : path) {
         const std::size_t n = contour.points.size();
@@ -198,7 +200,7 @@ std::vector<FlatContour> flatten(const Path& path, double tolerance, double radi
         const PointWidths widths(contour, at, pts.back().s);
         double widest = 1.0;
         for (const PathPoint& p : contour.points) widest = std::max(widest, static_cast<double>(p.width));
-        if (widths.constant() && (!ribbon || contour.points[0].twist == 0.0f)) {
+        if (widths.constant() && (!ribbon.on || (contour.points[0].twist == 0.0f && ribbon.start == 0.0 && ribbon.end == 0.0))) {
             for (FlatPoint& p : pts) p.width = contour.points[0].width;
         } else {
             apply_point_widths(pts, widths, ribbon, std::max(tolerance, 1e-3), std::max(radius, 0.0) / widest);

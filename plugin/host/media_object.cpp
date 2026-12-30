@@ -44,6 +44,8 @@ auto join_item = FILTER_ITEM_SELECT(L"角", static_cast<int>(Join::Round), join_
 auto miter_limit_item = FILTER_ITEM_TRACK(L"角の限界", 4.0, 1.0, 20.0, 0.01);
 FILTER_ITEM_SELECT::ITEM pen_list[] = {{L"丸", static_cast<int>(Pen::Round)}, {L"平", static_cast<int>(Pen::Flat)}, {nullptr, 0}};
 auto pen_item = FILTER_ITEM_SELECT(L"ペン", static_cast<int>(Pen::Round), pen_list);
+auto twist_start_item = FILTER_ITEM_TRACK(L"始点のねじれ", 0.0, -3600.0, 3600.0, 0.1, nullptr, 0.1);
+auto twist_end_item = FILTER_ITEM_TRACK(L"終点のねじれ", 0.0, -3600.0, 3600.0, 0.1, nullptr, 0.1);
 auto opacity_item = FILTER_ITEM_TRACK(L"不透明度", 100.0, 0.0, 100.0, 0.1);
 
 // ここから下は「グループ::名前」。画面には :: の後ろだけが出る
@@ -111,6 +113,8 @@ using Hide = FILTER_ITEM_HIDE_RULE;
 constexpr auto kEqual = Hide::OPERATOR::EQUAL;
 constexpr auto kOther = Hide::OPERATOR::NOT_EQUAL;
 Hide hides[] = {
+    {L"始点のねじれ", L"ペン", kOther, static_cast<int>(Pen::Flat)},
+    {L"終点のねじれ", L"ペン", kOther, static_cast<int>(Pen::Flat)},
     {L"角の限界", L"角", kOther, static_cast<int>(Join::Miter)},
     {L"太さ::始点", L"太さ::モード", kEqual, static_cast<int>(WidthMode::Constant)},
     {L"太さ::始点", L"太さ::モード", kEqual, static_cast<int>(WidthMode::Profile)},
@@ -128,7 +132,7 @@ void** item_table() {
         std::vector<void*> v;
         add_source_items(v);
         v.insert(v.end(), {
-            &group_line, &width_item, &pen_item, &start_cap_item, &end_cap_item, &join_item, &miter_limit_item, &opacity_item,          //
+            &group_line, &width_item, &pen_item, &twist_start_item, &twist_end_item, &start_cap_item, &end_cap_item, &join_item, &miter_limit_item, &opacity_item,          //
             &group_width, &width_mode_item, &width_start_item, &width_middle_item, &width_middle_at_item, &width_end_item,              //
             &width_profile_item, &width_along_item,                                                                                     //
             &group_color, &color_item, &color_even_item, &color_basis_item, &color_offset_item, &color_repeat_item, &color_mirror_item, //
@@ -251,7 +255,7 @@ void log_colors(Instance& inst, const Gradient& g) {
 }
 
 // 折れ線は、形か細かさが変わったときだけ作り直す。太さを動かしても、2 倍か半分になるまでは同じものを使う
-const std::vector<FlatContour>& flat_lines(LineCache& cache, const Path& path, double tolerance, float width, bool ribbon) {
+const std::vector<FlatContour>& flat_lines(LineCache& cache, const Path& path, double tolerance, float width, const Ribbon& ribbon) {
     float widest = 1.0f;
     for (const Contour& c : path) {
         for (const PathPoint& p : c.points) widest = std::max(widest, p.width);
@@ -275,11 +279,12 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
     const StrokeStyle style = stroke_style();
     const Layout layout = layout_params();
     const Gradient gradient = gradient_params();
+    const Ribbon ribbon = style.pen == Pen::Flat ? Ribbon{true, twist_start_item.value, twist_end_item.value} : Ribbon{};
 
     const std::lock_guard lock(g_render_mutex);
     inst.log = log_item.value;
     const double half = std::max(static_cast<double>(style.width), 0.0) * 0.5, wide = widest(layout.width);
-    const std::vector<FlatContour>& lines = flat_lines(inst.cache, source.line, tolerance, static_cast<float>(style.width * wide), style.pen == Pen::Flat);
+    const std::vector<FlatContour>& lines = flat_lines(inst.cache, source.line, tolerance, static_cast<float>(style.width * wide), ribbon);
     const StrokeMesh mesh = build_mesh(lay_out(lines, layout, half, tolerance), style, tolerance);
 
     // 画像の範囲は、トリムする前の線の全体。トリムを動かしても、後ろに付けた効果の基準 (画像の中心と大きさ) が揺れない
@@ -324,18 +329,18 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
     const bool ok = g_renderer.draw(target, params, report, error);
 
     // 壊れたデータ・新しい版のデータは書き換えない (つかめるようにしない)
+    int marks = 0;
     if (source.editable && video->anchor && source.path.count > 0) {
-        const std::uint32_t selected = std::min(source.path.selected, source.path.count - 1);
-        double at_point = 1.0;  // 太さのモードの、選んだ点での倍率
-        if (layout.width.mode != WidthMode::Constant) at_point = width_at(layout.width, place_of(source.path, selected));
         const EditView view{source.path,
                             source.slot,
                             source.origin,
                             {static_cast<float>(center_x), static_cast<float>(center_y)},
-                            half * at_point,
-                            style.pen == Pen::Flat,
-                            std::clamp(video->scene->height / 1080.0, 0.25, 8.0)};
-        show_path_anchors(video->anchor, view);
+                            half,
+                            layout.width,
+                            ribbon,
+                            std::clamp(video->scene->height / 1080.0, 0.25, 8.0),
+                            !inst.straight};
+        marks = show_path_anchors(video->anchor, view);
     }
 
     std::wstring warning = source.warning;
@@ -350,15 +355,16 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
     if (inst.log) {
         const render::ShaderCodeStatus shaders = render::shader_code_status();
         const std::wstring now = format(
-            L"描画 %ls 太さ=%.1f(%ls) ペン=%ls 端=%ls/%ls 角=%ls(%.2f) トリム=%.2f-%.2f%+.2f 不透明度=%.1f 品質=%ls%ls 画像=%dx%d 実際=%ux%u %ls(%d) 中心=(%d, %d) "
-            L"参照=%d アンカー=%d 折れ線の点=%zu 部品=%zu MSAA=%d倍×%d タイル=%d/%d メモリ=%.0fMB シェーダ=ビルド時%d個・実行時%d個",
+            L"描画 %ls 太さ=%.1f(%ls) ペン=%ls(ねじれ %.1f→%.1f) 端=%ls/%ls 角=%ls(%.2f) トリム=%.2f-%.2f%+.2f 不透明度=%.1f 品質=%ls%ls 画像=%dx%d 実際=%ux%u %ls(%d) 中心=(%d, %d) "
+            L"参照=%d アンカー=%d 印=%d 選んだ点=%u/%u 折れ線の点=%zu 部品=%zu MSAA=%d倍×%d タイル=%d/%d メモリ=%.0fMB シェーダ=ビルド時%d個・実行時%d個",
             source.label.c_str(), style.width,
-            width_mode_list[static_cast<int>(layout.width.mode)].name, pen_list[static_cast<int>(style.pen)].name,
+            width_mode_list[static_cast<int>(layout.width.mode)].name, pen_list[static_cast<int>(style.pen)].name, ribbon.start, ribbon.end,
             cap_list[static_cast<int>(style.start)].name, cap_list[static_cast<int>(style.end)].name, join_list[static_cast<int>(style.join)].name,
             style.miter_limit, trim_start_item.value, trim_end_item.value, trim_offset_item.value, opacity_item.value,
             quality_list[std::clamp(quality_item.value, 0, 2)].name, best ? L"(最高)" : L"(プレビュー)", canvas.width, canvas.height, desc.Width, desc.Height,
             format_name(desc.Format), static_cast<int>(desc.Format), center_x, center_y, video->scene->is_reference_frame() ? 1 : 0,
-            video->anchor ? 1 : 0, mesh.nodes.size(), mesh.pieces.size(), report.samples, params.scale * params.scale, report.drawn_tiles,
+            video->anchor ? 1 : 0, marks, source.is_shape ? 0 : std::min(source.path.selected + 1, source.path.count),
+            source.is_shape ? 0 : source.path.count, mesh.nodes.size(), mesh.pieces.size(), report.samples, params.scale * params.scale, report.drawn_tiles,
             report.tiles, static_cast<double>(report.memory) / 1048576.0, shaders.loaded, shaders.compiled);
         log_colors(inst, gradient);
         if (now != inst.last_line) {  // 何も変わっていなければ出さない

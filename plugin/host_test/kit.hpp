@@ -93,11 +93,11 @@ inline void check_line(const char* name, const Frame& f, const Line& l, bool bes
 // core の計算 (単体テストで正解の形と比べてある) から作った形と比べる。1 画素を (1 / step)² に分けて数える。
 // 正解は部品の形から数える (1px より細い所は薄い)。opacity = 不透明度
 inline void check_mesh(const char* name, const Frame& f, const Path& path, const StrokeStyle& style, float step, float opacity = 1.0f, bool best = false,
-                const Layout& layout = Layout()) {
+                const Layout& layout = Layout(), double twist_start = 0, double twist_end = 0) {
     const Picture& p = f.picture;
     check(f.ok && !p.pixels.empty(), "%s: 描けていない", name);
     if (p.pixels.empty()) return;
-    const StrokeMesh mesh = build_mesh(lay_out(flatten(path, 0.02, style.width * 0.5, style.pen == Pen::Flat), layout, style.width * 0.5, 0.02), style, 0.02);
+    const StrokeMesh mesh = build_mesh(lay_out(flatten(path, 0.02, style.width * 0.5, {style.pen == Pen::Flat, twist_start, twist_end}), layout, style.width * 0.5, 0.02), style, 0.02);
     test::Grid g;
     g.step = step;
     g.left = f.left();

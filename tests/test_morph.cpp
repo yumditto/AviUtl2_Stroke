@@ -147,7 +147,7 @@ TEST_CASE("閉じた線の太さは、閉じ目でもなめらか") {
 
 TEST_CASE("平らなペンのねじれ: 正面から見た幅が cos になる") {
     const Path line{{{pt(0, 0, 1, 0), pt(400, 0, 1, 180)}, false}};
-    const std::vector<FlatContour> round = flatten(line, 0.05, 40), flat = flatten(line, 0.05, 40, true);
+    const std::vector<FlatContour> round = flatten(line, 0.05, 40), flat = flatten(line, 0.05, 40, {true});
     for (const FlatPoint& p : round[0].points) CHECK(p.width == 1);  // 丸いペンでは変わらない
     double thinnest = 1;
     for (const FlatPoint& p : flat[0].points) {
@@ -157,9 +157,16 @@ TEST_CASE("平らなペンのねじれ: 正面から見た幅が cos になる")
     CHECK(thinnest < 0.01);
     CHECK(flat[0].points.size() > 20);
     // 何周も回っても、飛ばさない
-    const std::vector<FlatContour> many = flatten({{{pt(0, 0, 1, 0), pt(400, 0, 1, 3600)}, false}}, 0.05, 40, true);
+    const std::vector<FlatContour> many = flatten({{{pt(0, 0, 1, 0), pt(400, 0, 1, 3600)}, false}}, 0.05, 40, {true});
     CHECK(many[0].points.size() > 200);
     // 全部の点が同じだけねじれている
-    const std::vector<FlatContour> same = flatten({{{pt(0, 0, 1, 60), pt(400, 0, 1, 60)}, false}}, 0.05, 40, true);
+    const std::vector<FlatContour> same = flatten({{{pt(0, 0, 1, 60), pt(400, 0, 1, 60)}, false}}, 0.05, 40, {true});
     for (const FlatPoint& p : same[0].points) CHECK(p.width == doctest::Approx(0.5));
+    // 線全体のねじれは、点ごとのねじれに足される
+    const Path still{{{pt(0, 0, 1, 0), pt(150, 0, 1, 0), pt(400, 0, 1, 0)}, false}};
+    const std::vector<FlatContour> ramp = flatten(still, 0.05, 40, {true, 0, 180});
+    CHECK(ramp[0].points.size() > 20);
+    for (const FlatPoint& p : ramp[0].points) CHECK(p.width == doctest::Approx(std::abs(std::cos(std::numbers::pi * p.s / 400))).epsilon(1e-6));
+    const std::vector<FlatContour> level = flatten({{{pt(0, 0, 1, 20), pt(400, 0, 1, 20)}, false}}, 0.05, 40, {true, 40, 40});
+    for (const FlatPoint& p : level[0].points) CHECK(p.width == doctest::Approx(0.5));
 }
