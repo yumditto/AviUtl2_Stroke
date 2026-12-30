@@ -18,7 +18,7 @@
 
 ## 実機の確認待ち
 
-[s5-check.md](s5-check.md) の A〜E。S4 で残した「平行」200 本の時間も、E3 に入れた。
+[PR 6](https://github.com/yumditto/AviUtl2_Stroke/pull/6)。[s5-check.md](s5-check.md) の A〜E。S4 で残した「平行」200 本の時間も、E3 に入れた。
 
 ## 次の 1 手
 
