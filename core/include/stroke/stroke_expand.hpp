@@ -1,0 +1,57 @@
+#pragma once
+// stroke_expand.hlsl を C++ として読むためのもの。HLSL の型と関数のうち、使っているものだけを用意する
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+
+namespace stroke::expand {
+
+using uint = std::uint32_t;
+
+struct float2 {
+    float x = 0, y = 0;
+    constexpr float2() = default;
+    constexpr float2(float x_, float y_) : x(x_), y(y_) {}
+};
+inline float2 operator+(float2 a, float2 b) { return {a.x + b.x, a.y + b.y}; }
+inline float2 operator-(float2 a, float2 b) { return {a.x - b.x, a.y - b.y}; }
+inline float2 operator*(float2 a, float k) { return {a.x * k, a.y * k}; }
+
+using std::abs;
+using std::clamp;
+using std::cos;
+using std::max;
+using std::min;
+using std::sin;
+using std::sqrt;
+
+#define STROKE_FN inline
+#define STROKE_PRECISE
+#include "stroke/stroke_expand.hlsl"
+#undef STROKE_FN
+#undef STROKE_PRECISE
+
+static_assert(sizeof(Node) == 48);
+static_assert(sizeof(Piece) == 32);
+
+// HLSL の #define を、C++ の中で使いやすい名前にする
+inline constexpr uint kBody = PIECE_BODY, kArc = PIECE_ARC, kMiter = PIECE_MITER, kBevel = PIECE_BEVEL, kSquare = PIECE_SQUARE;
+inline constexpr uint kOut = REF_OUT, kMinus = REF_MINUS, kNormal = REF_NORMAL;
+inline constexpr uint kSoft = PIECE_SOFT, kSecond = PIECE_SECOND, kHardClip = PIECE_HARD_CLIP;
+#undef PIECE_BODY
+#undef PIECE_ARC
+#undef PIECE_MITER
+#undef PIECE_BEVEL
+#undef PIECE_SQUARE
+#undef PIECE_SOFT
+#undef PIECE_SECOND
+#undef PIECE_HARD_CLIP
+#undef REF_OUT
+#undef REF_MINUS
+#undef REF_NORMAL
+#undef PEN_ROUND
+#undef PEN_FLAT
+
+inline constexpr uint kVerticesPerPiece = 12;
+
+}  // namespace stroke::expand

@@ -1,0 +1,195 @@
+// 「部品」を三角形に広げる計算。C++ (core のテストと、描く範囲の計算) と HLSL (頂点シェーダ) の両方で、このファイルをそのまま使う。
+// 形を直すときはここだけを直せばよく、GPU の無い Linux のテストで、GPU と同じ形を確かめられる (docs/s1-renderer.md)
+//
+// 両方で通る書き方だけを使う: float2・uint・ふつうの関数。.xy などの並べ替え・テンプレート・標準ライブラリは使わない。
+// 関数の頭には STROKE_FN、少しの違いも困る値には STROKE_PRECISE を付ける (隣どうしの頂点が 1 ビットも違わないように)
+
+// 折れ線の点 (48 バイト)。太さの半分は 0.5px 以上にしてあり、細い線は strength で薄くする
+struct Node {
+    float x, y, z;
+    float s;                    // 線の初めからの長さ (px)
+    float in_x, in_y;           // 入る向き (長さ 1)
+    float out_x, out_y;         // 出る向き
+    float radius;               // 太さの半分 (px)
+    float strength;             // 濃さ (0〜1)
+    float slope_in, slope_out;  // 長さ 1px あたりの radius の増え方。ペン「丸」の縁の向きに使う
+};
+
+// 部品 (32 バイト)。1 つが三角形 4 枚まで。形は kind と、どの点の何番目かだけで決まる
+struct Piece {
+    uint kind;                  // 下から 8 ビットずつ、PIECE_…・始まりの向き・終わりの向き (REF_…)・PIECE_SOFT など
+    uint node;                  // 点の番号
+    uint next;                  // PIECE_BODY: 次の点の番号
+    float sweep;                // PIECE_ARC: 回る角度 (ラジアン。符号つき)。PIECE_SQUARE: 0 なら切り落とし
+    uint first, count;          // PIECE_ARC: 何番目の刻みから・全部でいくつか
+    uint clip_start, clip_end;  // 線の始まり・終わりの面で切るとき、その点の番号 + 1 (0 = 切らない)
+};
+
+#define PIECE_BODY 0u    // 点から次の点まで
+#define PIECE_ARC 1u     // 点を中心にした扇形 (丸い角・丸い端)
+#define PIECE_MITER 2u   // とがった角。限界を超えたら、斜めに落とすか、先だけを切る
+#define PIECE_BEVEL 3u   // 斜めに落とした角
+#define PIECE_SQUARE 4u  // 四角い端。切り落としの端 (縁の帯の分だけ伸ばし、端の面で消す) にも使う
+
+// 縁の帯。部品の縁に沿って、濃さが 1 → 0 に変わる細い帯を足す (docs/s1-renderer.md)。中身と帯は別の部品にする
+#define PIECE_SOFT 0x01000000u    // 帯 (無ければ中身)
+#define PIECE_SECOND 0x02000000u  // 帯の後ろ半分 (扇の外側の 2〜4 番目)
+#define PIECE_HARD_CLIP 0x04000000u  // 端の面で、帯なしで切る (四角い端で、はみ出した所を除く)
+
+// 点から縁へ向かう向きの選び方
+#define REF_OUT 1u      // 出る向きを使う (無ければ入る向き)
+#define REF_MINUS 2u    // 進む向きに対して左の縁 (無ければ右)
+#define REF_NORMAL 4u   // ペンに関係なく、線に垂直な向き
+
+#define PEN_ROUND 0u  // 円を動かした形
+#define PEN_FLAT 1u   // 線に垂直な幅
+
+// 進む向き t の線の、縁へ向かう向き (長さ 1)。side = 1 (右) か -1 (左)
+STROKE_FN float2 edge_direction(float2 t, float slope, float side, uint pen) {
+    // ペン「丸」は、太さが変わる所で円に接する点が前後へずれる。変わり方が急 (1 以上) なら、大きい円が小さい円を飲み込む
+    STROKE_PRECISE float tilt = pen == PEN_ROUND ? clamp(slope, -1.0f, 1.0f) : 0.0f;
+    STROKE_PRECISE float across = sqrt(max(1.0f - tilt * tilt, 0.0f)) * side;
+    STROKE_PRECISE float2 d = float2(-t.y * across - t.x * tilt, t.x * across - t.y * tilt);
+    return d;
+}
+
+STROKE_FN float2 node_direction(Node n, uint ref, uint pen) {
+    const bool leaving = (ref & REF_OUT) != 0u;
+    const float2 t = leaving ? float2(n.out_x, n.out_y) : float2(n.in_x, n.in_y);
+    const float slope = (ref & REF_NORMAL) != 0u ? 0.0f : (leaving ? n.slope_out : n.slope_in);
+    return edge_direction(t, slope, (ref & REF_MINUS) != 0u ? -1.0f : 1.0f, pen);
+}
+
+// 点から direction へ radius 離れた所
+STROKE_FN float2 along_edge(Node n, float2 direction, float radius) {
+    STROKE_PRECISE float2 p = float2(n.x + direction.x * radius, n.y + direction.y * radius);
+    return p;
+}
+
+STROKE_FN float2 rotated(float2 v, float angle) {
+    const float c = cos(angle), s = sin(angle);
+    return float2(v.x * c - v.y * s, v.x * s + v.y * c);
+}
+
+// 縁の線に垂直な向き。ペン「丸」では縁へ向かう向きと同じ。「平」では、太さが変わる分だけ傾く
+STROKE_FN float2 edge_normal(Node n, uint ref, uint pen) {
+    const bool leaving = (ref & REF_OUT) != 0u;
+    const float slope = leaving ? n.slope_out : n.slope_in;
+    const float tilt = pen == PEN_ROUND ? slope : slope / sqrt(1.0f + slope * slope);
+    return edge_direction(leaving ? float2(n.out_x, n.out_y) : float2(n.in_x, n.in_y), tilt, (ref & REF_MINUS) != 0u ? -1.0f : 1.0f, PEN_ROUND);
+}
+
+// とがった角の先の、点から見た場所。2 つの縁の線が交わる所
+STROKE_FN float2 miter_tip(Node n, uint from, uint to, uint pen, float radius) {
+    const float2 a = edge_normal(n, from, pen), b = edge_normal(n, to, pen);
+    const float2 da = node_direction(n, from, pen), db = node_direction(n, to, pen);
+    // 点から縁の線までの距離
+    const float ha = (a.x * da.x + a.y * da.y) * radius, hb = (b.x * db.x + b.y * db.y) * radius;
+    const float cosine = a.x * b.x + a.y * b.y, sine = a.x * b.y - a.y * b.x;
+    const float t = abs(sine) > 1e-6f ? (hb - ha * cosine) / sine : 0.0f;
+    return float2(a.x * ha - a.y * t, a.y * ha + a.x * t);
+}
+
+// 線の見た目の設定
+struct Look {
+    uint pen;           // PEN_…
+    uint clip_miter;    // 1 = 限界を超えた角の先だけを切る。0 = 斜めに落とした角にする
+    float miter_limit;  // 太さの半分に対する、角の先までの距離の上限
+    float soft;         // 縁の帯の幅の半分 (px)
+};
+
+// とがった角の、縁から先へ向かう線の上の点。限界を超えたら、点から limit だけ離れた所まで
+STROKE_FN float2 miter_corner(Node n, uint from, uint to, uint near_edge, Look look, float radius) {
+    // 限界を超えるかどうかは、帯の内と外で同じになるように、線の縁で決める
+    const float2 line_tip = miter_tip(n, from, to, look.pen, n.radius);
+    const bool over = sqrt(line_tip.x * line_tip.x + line_tip.y * line_tip.y) > look.miter_limit * n.radius;
+    const float2 tip = miter_tip(n, from, to, look.pen, radius);
+    const float2 d = node_direction(n, near_edge, look.pen);
+    const float2 edge = float2(d.x * radius, d.y * radius);
+    const float reach = sqrt(tip.x * tip.x + tip.y * tip.y), limit = look.miter_limit * n.radius + radius - n.radius;
+    const float near_side = (edge.x * tip.x + edge.y * tip.y) / max(reach, 1e-6f);
+    float k = 1.0f;
+    if (over) k = look.clip_miter != 0u ? clamp((limit - near_side) / max(reach - near_side, 1e-6f), 0.0f, 1.0f) : 0.0f;
+    return float2(n.x + edge.x + (tip.x - edge.x) * k, n.y + edge.y + (tip.y - edge.y) * k);
+}
+
+// 部品の外側の線の、at 番目 (0〜4) の点。offset = 縁から外へずらす量 (px)
+STROKE_FN float2 outline_point(Piece p, Node a, Node b, uint at, Look look, float offset) {
+    const uint kind = p.kind & 255u, from = (p.kind >> 8u) & 255u, to = (p.kind >> 16u) & 255u;
+    const float radius = a.radius + offset;
+    float2 result = float2(b.x, b.y);
+    if (kind == PIECE_BODY) {
+        // 右の縁 → 次の点 → 左の縁
+        if (at == 0u) {
+            result = along_edge(a, node_direction(a, REF_OUT, look.pen), radius);
+        } else if (at == 1u) {
+            result = along_edge(b, node_direction(b, 0u, look.pen), b.radius + offset);
+        } else if (at == 3u) {
+            result = along_edge(b, node_direction(b, REF_MINUS, look.pen), b.radius + offset);
+        } else if (at == 4u) {
+            result = along_edge(a, node_direction(a, REF_OUT | REF_MINUS, look.pen), radius);
+        }
+    } else if (kind == PIECE_ARC) {
+        const uint index = min(p.first + at, p.count);
+        if (index == p.count) {
+            result = along_edge(a, node_direction(a, to, look.pen), radius);
+        } else if (index == 0u) {
+            result = along_edge(a, node_direction(a, from, look.pen), radius);
+        } else {
+            result = along_edge(a, rotated(node_direction(a, from, look.pen), p.sweep * (float(index) / float(p.count))), radius);
+        }
+    } else if (kind == PIECE_SQUARE) {
+        // 向きは端の右と左。端の外へ向かう向きは、縁の向きを回して出す
+        const float2 r = node_direction(a, from, look.pen), l = node_direction(a, to, look.pen);
+        const float ahead = (at == 1u || at == 2u) ? (p.sweep > 0.0f ? radius : look.soft) : 0.0f;
+        result = along_edge(a, at <= 1u ? r : l, radius) + float2((r.y - l.y) * 0.5f, (l.x - r.x) * 0.5f) * ahead;
+    } else {
+        // 角。始まりの縁 → 先 → 終わりの縁
+        if (at == 0u) {
+            result = along_edge(a, node_direction(a, from, look.pen), radius);
+        } else if (at >= 3u || kind == PIECE_BEVEL) {
+            result = along_edge(a, node_direction(a, to, look.pen), radius);
+        } else {
+            result = miter_corner(a, from, to, at == 1u ? from : to, look, radius);
+        }
+    }
+    return result;
+}
+
+struct Corner {
+    float2 p;       // 場所
+    float edge;     // 縁の濃さ (1 = 中、0 = 帯の外側)
+    float forward;  // 1 = 次の点 (Piece::next) の側にある
+};
+
+// 部品 p の corner 番目 (0〜11) の頂点。使わない三角形は 1 点につぶれる。a = 点 p.node、b = 点 p.next
+STROKE_FN Corner expand_piece(Piece p, Node a, Node b, uint corner, Look look) {
+    const bool body = (p.kind & 255u) == PIECE_BODY;
+    Corner c;
+    c.p = float2(a.x, a.y);
+    c.edge = 1.0f;
+    c.forward = 0.0f;
+    uint at = 0u;
+    if ((p.kind & PIECE_SOFT) == 0u) {
+        // 中身: a の点を中心にした扇 (三角形 4 枚)。帯の分だけ細くする
+        at = corner / 3u + max(corner % 3u, 1u) - 1u;
+        if (corner % 3u != 0u) c.p = outline_point(p, a, b, at, look, -look.soft);
+        if (corner % 3u == 0u) at = 0u;
+    } else {
+        // 帯: 外側の線に沿った四角形 2 枚。本体は右の縁と左の縁、ほかは順番に
+        const uint quad = corner / 6u, k = corner % 6u;
+        const bool outer = k == 1u || k == 2u || k == 4u, ahead = k == 2u || k == 4u || k == 5u;
+        at = (body ? quad * 3u : quad + ((p.kind & PIECE_SECOND) != 0u ? 2u : 0u)) + (ahead ? 1u : 0u);
+        c.p = outline_point(p, a, b, at, look, outer ? look.soft : -look.soft);
+        c.edge = outer ? 0.0f : 1.0f;
+    }
+    if (body && at >= 1u && at <= 3u) c.forward = 1.0f;
+    return c;
+}
+
+// 端の面からどれだけ内側か (負なら外側で、描かない)。端が丸くないのに、ペン「丸」の縁が端の先へ出るときに使う
+STROKE_FN float inside_end(Node end, float2 p, bool is_start) {
+    const float d = is_start ? (p.x - end.x) * end.out_x + (p.y - end.y) * end.out_y
+                             : (end.x - p.x) * end.in_x + (end.y - p.y) * end.in_y;
+    return d;
+}

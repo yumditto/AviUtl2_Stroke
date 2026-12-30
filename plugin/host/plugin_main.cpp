@@ -27,4 +27,5 @@ EXTERN_C __declspec(dllexport) COMMON_PLUGIN_TABLE* GetCommonPluginTable(void) {
 
 EXTERN_C __declspec(dllexport) void RegisterPlugin(HOST_APP_TABLE* host) {
     host->register_filter_plugin(stroke::host::media_object_table());
+    stroke::host::media_object_set_edit(host->create_edit_handle());
 }

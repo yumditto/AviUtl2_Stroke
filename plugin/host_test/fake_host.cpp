@@ -67,6 +67,17 @@ void anchor_line(float, float, float, float, float, float, int) { ++g_now.frame-
 void log_line(LOG_HANDLE*, LPCWSTR message) { g_now.host->log.emplace_back(message); }
 void warn_line(LOG_HANDLE*, LPCWSTR message) { g_now.host->warnings.emplace_back(message); }
 
+template <typename F>
+F symbol(HMODULE module, const char* name) {
+    F f = nullptr;
+    const FARPROC p = GetProcAddress(module, name);
+    static_assert(sizeof(f) == sizeof(p));
+    std::memcpy(&f, &p, sizeof(f));
+    return f;
+}
+
+}  // namespace
+
 Picture read_back(ID3D11Device* device, ID3D11DeviceContext* ctx, ID3D11Texture2D* image) {
     Picture p;
     D3D11_TEXTURE2D_DESC d{};
@@ -93,17 +104,6 @@ Picture read_back(ID3D11Device* device, ID3D11DeviceContext* ctx, ID3D11Texture2
     ctx->Unmap(staging.Get(), 0);
     return p;
 }
-
-template <typename F>
-F symbol(HMODULE module, const char* name) {
-    F f = nullptr;
-    const FARPROC p = GetProcAddress(module, name);
-    static_assert(sizeof(f) == sizeof(p));
-    std::memcpy(&f, &p, sizeof(f));
-    return f;
-}
-
-}  // namespace
 
 bool FakeHost::load(const std::wstring& plugin, std::string& error) {
     g_now.host = this;
@@ -142,6 +142,9 @@ bool FakeHost::load(const std::wstring& plugin, std::string& error) {
         g_registered = t;
         ++g_registered_count;
     };
+    static EDIT_HANDLE edit{};
+    edit.get_edit_state = [] { return g_now.host->edit_state; };
+    host.create_edit_handle = [] { return &edit; };
     register_plugin(&host);
     table_ = g_registered;
     if (!table_ || g_registered_count != 1 || !table_->func_proc_video || !table_->func_create || !table_->func_destroy) {

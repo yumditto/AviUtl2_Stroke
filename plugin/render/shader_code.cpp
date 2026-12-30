@@ -1,4 +1,4 @@
-// 元: yumditto/AviUtl2_Element3D plugin/render/shader_code.cpp (024efc0)。名前だけ変えた
+// 元: yumditto/AviUtl2_Element3D plugin/render/shader_code.cpp (024efc0)。名前を変え、フォルダに無い .hlsl は埋め込みを使うようにした
 #include "shader_code.hpp"
 
 #include <windows.h>
@@ -80,8 +80,8 @@ Source decide_source() {
     if (env.empty() || env == L"0") return s;
     if (env != L"1") {
         std::error_code ec;
-        if (!std::filesystem::is_regular_file(std::filesystem::path(env) / L"stroke_line.hlsl", ec)) {
-            s.note += L"。" + std::wstring(kEnvName) + L" のフォルダに stroke_line.hlsl がありません: " + env;
+        if (!std::filesystem::is_regular_file(std::filesystem::path(env) / L"stroke_mesh.hlsl", ec)) {
+            s.note += L"。" + std::wstring(kEnvName) + L" のフォルダに stroke_mesh.hlsl がありません: " + env;
             return s;
         }
         s.folder = env;
@@ -99,9 +99,11 @@ const Source& source() {
 bool read_source(std::string_view name, std::string& out) {
     if (!source().folder.empty()) {
         std::ifstream f(source().folder / (std::string(name) + ".hlsl"), std::ios::binary);
-        if (!f) return false;
-        out.assign(std::istreambuf_iterator<char>(f), {});
-        return true;
+        if (f) {
+            out.assign(std::istreambuf_iterator<char>(f), {});
+            return true;
+        }
+        // フォルダに無いもの (core と共用の stroke_expand.hlsl) は、埋め込んであるものを使う
     }
     for (const shaders::File& file : shaders::kFiles) {
         if (file.name == name) {

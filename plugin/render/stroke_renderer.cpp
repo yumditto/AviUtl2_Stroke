@@ -1,11 +1,13 @@
 #include "stroke_renderer.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <iterator>
 #include <utility>
+#include <vector>
 
 #include "shader_code.hpp"
 
@@ -15,14 +17,33 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-// stroke_line.hlsl の cbuffer と同じ並び
-struct LineConstants {
-    float p0[2], p1[2];
-    float image_size[2];
-    float radius, strength;
+constexpr DXGI_FORMAT kColorFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
+constexpr DXGI_FORMAT kDepthFormat = DXGI_FORMAT_D32_FLOAT;
+constexpr int kBytesPerSample = 8 + 4;
+// 縁の帯の幅の半分 (描く画素で)。面積の正解に一番近くなる幅で、点が少ないほど広い (docs/s1-renderer.md)
+float best_soft(int samples) { return samples >= 8 ? 3.0f / 16.0f : samples >= 4 ? 0.25f : 0.5f; }
+
+// stroke_mesh.hlsl の cbuffer と同じ並び
+struct MeshConstants {
     float color[4];
+    float origin[2];
+    float tile_size[2];
+    expand::Look look;
+    std::uint32_t samples, unused[3];
+    float sample_at[8][4];
 };
-static_assert(sizeof(LineConstants) == 48);
+static_assert(sizeof(MeshConstants) == 192);
+
+// 画素の中の点の場所 (1/16px)。D3D11_STANDARD_MULTISAMPLE_PATTERN で決まっている並び
+constexpr int kPattern8[8][2] = {{1, -3}, {-1, 3}, {5, 1}, {-3, -5}, {-5, 5}, {-7, -1}, {3, 7}, {7, -7}};
+constexpr int kPattern4[4][2] = {{-2, -6}, {6, -2}, {-6, 2}, {2, 6}};
+
+// stroke_resolve.hlsl の cbuffer と同じ並び
+struct ResolveConstants {
+    std::uint32_t target_origin[2];
+    std::uint32_t samples, scale;
+};
+static_assert(sizeof(ResolveConstants) == 16);
 
 std::wstring hr_text(const wchar_t* what, HRESULT hr) {
     wchar_t buf[160];
@@ -46,6 +67,30 @@ private:
     ComPtr<ID3DDeviceContextState> host_;
 };
 
+// 部品が入る範囲 (描く画素)。線の無いタイルを飛ばすために使う
+struct Rect {
+    float left, top, right, bottom;
+    bool touches(float x0, float y0, float x1, float y1) const { return left < x1 && right > x0 && top < y1 && bottom > y0; }
+};
+
+std::vector<Rect> piece_rects(const DrawParams& p) {
+    std::vector<Rect> out;
+    out.reserve(p.mesh->pieces.size());
+    for (const expand::Piece& piece : p.mesh->pieces) {
+        const std::uint32_t kind = piece.kind & 255u;
+        const expand::Node& a = p.mesh->nodes[piece.node];
+        const expand::Node& b = p.mesh->nodes[kind == expand::kBody ? piece.next : piece.node];
+        float reach = std::max(a.radius, b.radius);
+        if (kind == expand::kMiter) reach *= std::max(p.style.miter_limit, 1.0f);
+        if (kind == expand::kSquare) reach *= 1.5f;
+        reach += 1.0f;
+        const float x = p.origin_x, y = p.origin_y, s = static_cast<float>(p.scale);
+        out.push_back({(std::min(a.x, b.x) - reach + x) * s, (std::min(a.y, b.y) - reach + y) * s, (std::max(a.x, b.x) + reach + x) * s,
+                       (std::max(a.y, b.y) + reach + y) * s});
+    }
+    return out;
+}
+
 }  // namespace
 
 bool Renderer::ensure(ID3D11Device* device, std::wstring& error) {
@@ -57,44 +102,151 @@ bool Renderer::ensure(ID3D11Device* device, std::wstring& error) {
         error = hr_text(L"ID3D11Device1 が使えません", hr);
         return false;
     }
-    ComPtr<ID3DBlob> vs, ps;
-    if (!load_shader("stroke_line", "vsmain", "vs_5_0", vs, error) || !load_shader("stroke_line", "psmain", "ps_5_0", ps, error)) {
+    ComPtr<ID3DBlob> mesh_vs, mesh_ps, resolve_vs, resolve_ps;
+    if (!load_shader("stroke_mesh", "vsmain", "vs_5_0", mesh_vs, error) || !load_shader("stroke_mesh", "psmain", "ps_5_0", mesh_ps, error) ||
+        !load_shader("stroke_resolve", "vsmain", "vs_5_0", resolve_vs, error) ||
+        !load_shader("stroke_resolve", "psmain", "ps_5_0", resolve_ps, error)) {
         return false;
     }
     Renderer r;
+    r.max_tile = max_tile;
+    ComPtr<ID3D11DeviceContext> context;
+    device->GetImmediateContext(&context);
+    hr = context.As(&r.context_);
     // 本体のデバイスが SINGLETHREADED で作られていれば合わせる
     const D3D_FEATURE_LEVEL level = device->GetFeatureLevel();
     const UINT flags = (device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0
                            ? static_cast<UINT>(D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED)
                            : 0u;
-    hr = device1->CreateDeviceContextState(flags, &level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device), nullptr, &r.state_);
-    if (SUCCEEDED(hr)) hr = device->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &r.vs_);
-    if (SUCCEEDED(hr)) hr = device->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &r.ps_);
+    if (SUCCEEDED(hr)) {
+        hr = device1->CreateDeviceContextState(flags, &level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device), nullptr, &r.state_);
+    }
+    if (SUCCEEDED(hr)) hr = device->CreateVertexShader(mesh_vs->GetBufferPointer(), mesh_vs->GetBufferSize(), nullptr, &r.mesh_vs_);
+    if (SUCCEEDED(hr)) hr = device->CreatePixelShader(mesh_ps->GetBufferPointer(), mesh_ps->GetBufferSize(), nullptr, &r.mesh_ps_);
+    if (SUCCEEDED(hr)) hr = device->CreateVertexShader(resolve_vs->GetBufferPointer(), resolve_vs->GetBufferSize(), nullptr, &r.resolve_vs_);
+    if (SUCCEEDED(hr)) hr = device->CreatePixelShader(resolve_ps->GetBufferPointer(), resolve_ps->GetBufferSize(), nullptr, &r.resolve_ps_);
+
     D3D11_BUFFER_DESC bd{};
-    bd.ByteWidth = sizeof(LineConstants);
     bd.Usage = D3D11_USAGE_DYNAMIC;
     bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    if (SUCCEEDED(hr)) hr = device->CreateBuffer(&bd, nullptr, &r.constants_);
+    bd.ByteWidth = sizeof(MeshConstants);
+    if (SUCCEEDED(hr)) hr = device->CreateBuffer(&bd, nullptr, &r.mesh_constants_);
+    bd.ByteWidth = sizeof(ResolveConstants);
+    if (SUCCEEDED(hr)) hr = device->CreateBuffer(&bd, nullptr, &r.resolve_constants_);
+
     D3D11_RASTERIZER_DESC rd{};
     rd.FillMode = D3D11_FILL_SOLID;
     rd.CullMode = D3D11_CULL_NONE;
     rd.DepthClipEnable = TRUE;
+    rd.MultisampleEnable = TRUE;
     if (SUCCEEDED(hr)) hr = device->CreateRasterizerState(&rd, &r.raster_);
-    D3D11_DEPTH_STENCIL_DESC dd{};  // 深度は使わない
-    dd.DepthFunc = D3D11_COMPARISON_ALWAYS;
+
+    D3D11_DEPTH_STENCIL_DESC dd{};
     dd.FrontFace = dd.BackFace = {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_COMPARISON_ALWAYS};
-    if (SUCCEEDED(hr)) hr = device->CreateDepthStencilState(&dd, &r.depth_);
+    dd.DepthFunc = D3D11_COMPARISON_ALWAYS;
+    if (SUCCEEDED(hr)) hr = device->CreateDepthStencilState(&dd, &r.no_depth_);
+    dd.DepthEnable = TRUE;
+    dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+    dd.DepthFunc = D3D11_COMPARISON_GREATER;  // stroke_mesh.hlsl の頭を見る
+    if (SUCCEEDED(hr)) hr = device->CreateDepthStencilState(&dd, &r.newer_copy_);
+
+    D3D11_BLEND_DESC blend{};
+    blend.RenderTarget[0] = {TRUE, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_BLEND_ONE,
+                             D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL};
+    if (SUCCEEDED(hr)) hr = device->CreateBlendState(&blend, &r.over_);
+    blend.RenderTarget[0] = {TRUE, D3D11_BLEND_ONE, D3D11_BLEND_ONE, D3D11_BLEND_OP_MAX, D3D11_BLEND_ONE,
+                             D3D11_BLEND_ONE, D3D11_BLEND_OP_MAX, D3D11_COLOR_WRITE_ENABLE_ALL};
+    if (SUCCEEDED(hr)) hr = device->CreateBlendState(&blend, &r.densest_);
     if (FAILED(hr)) {
         error = hr_text(L"描画の準備に失敗", hr);
         return false;
     }
+    // 時間を測れなくても、描くことはできる
+    D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+    device->CreateQuery(&q, &r.disjoint_);
+    q.Query = D3D11_QUERY_TIMESTAMP;
+    device->CreateQuery(&q, &r.begin_);
+    device->CreateQuery(&q, &r.end_);
     r.device_ = device;
     *this = std::move(r);
     return true;
 }
 
-bool Renderer::draw_line(ID3D11Texture2D* target, const LineParams& line, std::wstring& error) {
+// width × height 以上の MSAA の画像を用意する。大きすぎて作れないときは、点の数を減らす
+HRESULT Renderer::ensure_surface(int width, int height, std::wstring& note) {
+    // 線が少し動くたびに作り直さないように、128px 刻みにする
+    const int w = std::min((width + 127) / 128 * 128, max_tile), h = std::min((height + 127) / 128 * 128, max_tile);
+    if (surface_width_ >= w && surface_height_ >= h) return S_OK;
+    color_.Reset();
+    color_view_.Reset();
+    depth_.Reset();
+    const int new_width = std::max(w, surface_width_), new_height = std::max(h, surface_height_);
+    surface_width_ = surface_height_ = samples_ = 0;
+    HRESULT hr = E_FAIL;
+    for (const UINT samples : {8u, 4u, 1u}) {
+        UINT color_levels = 0, depth_levels = 0;
+        device_->CheckMultisampleQualityLevels(kColorFormat, samples, &color_levels);
+        device_->CheckMultisampleQualityLevels(kDepthFormat, samples, &depth_levels);
+        if (color_levels == 0 || depth_levels == 0) continue;
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width = static_cast<UINT>(new_width);
+        d.Height = static_cast<UINT>(new_height);
+        d.MipLevels = d.ArraySize = 1;
+        // 点の並びを、どの GPU でも同じにする
+        d.SampleDesc = {samples, samples > 1 ? static_cast<UINT>(D3D11_STANDARD_MULTISAMPLE_PATTERN) : 0u};
+        d.Usage = D3D11_USAGE_DEFAULT;
+        ComPtr<ID3D11Texture2D> color, depth;
+        d.Format = kColorFormat;
+        d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        hr = device_->CreateTexture2D(&d, nullptr, &color);
+        d.Format = kDepthFormat;
+        d.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+        if (SUCCEEDED(hr)) hr = device_->CreateTexture2D(&d, nullptr, &depth);
+        if (SUCCEEDED(hr)) hr = device_->CreateRenderTargetView(color.Get(), nullptr, &color_);
+        if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(color.Get(), nullptr, &color_view_);
+        if (SUCCEEDED(hr)) hr = device_->CreateDepthStencilView(depth.Get(), nullptr, &depth_);
+        if (SUCCEEDED(hr)) {
+            surface_width_ = new_width;
+            surface_height_ = new_height;
+            samples_ = static_cast<int>(samples);
+            return S_OK;
+        }
+        note += hr_text(L"GPU のメモリが足りないので、縁のなめらかさを下げました", hr);
+    }
+    return hr;
+}
+
+HRESULT Renderer::set_constants(ID3D11Buffer* buffer, const void* data, std::size_t size) {
+    D3D11_MAPPED_SUBRESOURCE m{};
+    const HRESULT hr = context_->Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &m);
+    if (FAILED(hr)) return hr;
+    std::memcpy(m.pData, data, size);
+    context_->Unmap(buffer, 0);
+    return S_OK;
+}
+
+HRESULT Renderer::fill(List& list, const void* data, std::size_t count, std::size_t stride) {
+    if (list.capacity < count) {
+        list = {};
+        const std::size_t capacity = std::max<std::size_t>(count + count / 2, 256);
+        D3D11_BUFFER_DESC bd{};
+        bd.ByteWidth = static_cast<UINT>(capacity * stride);
+        bd.Usage = D3D11_USAGE_DYNAMIC;
+        bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        bd.StructureByteStride = static_cast<UINT>(stride);
+        HRESULT hr = device_->CreateBuffer(&bd, nullptr, &list.buffer);
+        if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(list.buffer.Get(), nullptr, &list.view);
+        if (FAILED(hr)) return hr;
+        list.capacity = capacity;
+    }
+    return set_constants(list.buffer.Get(), data, count * stride);
+}
+
+bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawReport& report, std::wstring& error) {
+    report = {};
     if (!target) {
         error = L"描き込む画像がありません";
         return false;
@@ -104,59 +256,140 @@ bool Renderer::draw_line(ID3D11Texture2D* target, const LineParams& line, std::w
     ComPtr<ID3D11Device> device;
     target->GetDevice(&device);
     if (!ensure(device.Get(), error)) return false;
-    ComPtr<ID3D11DeviceContext> ctx;
-    device->GetImmediateContext(&ctx);
-    ComPtr<ID3D11DeviceContext1> ctx1;
-    HRESULT hr = ctx.As(&ctx1);
     ComPtr<ID3D11RenderTargetView> rtv;
-    if (SUCCEEDED(hr)) hr = device->CreateRenderTargetView(target, nullptr, &rtv);
+    HRESULT hr = device->CreateRenderTargetView(target, nullptr, &rtv);
     if (FAILED(hr)) {
         error = hr_text(L"描き込めない画像です", hr);
         return false;
     }
 
-    // 1px より細い線は、1px のまま薄くする (ちらつかないように)
-    const float width = std::isfinite(line.width) ? std::max(line.width, 0.0f) : 0.0f;
-    LineConstants c{};
-    c.p0[0] = line.x0;
-    c.p0[1] = line.y0;
-    c.p1[0] = line.x1;
-    c.p1[1] = line.y1;
-    c.image_size[0] = static_cast<float>(desc.Width);
-    c.image_size[1] = static_cast<float>(desc.Height);
-    c.radius = std::max(width, 1.0f) * 0.5f;
-    c.strength = std::min(width, 1.0f);
-    c.color[0] = line.color.r;
-    c.color[1] = line.color.g;
-    c.color[2] = line.color.b;
-    c.color[3] = 1.0f;
-    D3D11_MAPPED_SUBRESOURCE m{};
-    hr = ctx->Map(constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m);
+    const StateSwap swap(context_.Get(), state_.Get());
+    ID3D11DeviceContext1* ctx = context_.Get();
+    const float clear[4] = {};
+    const bool measure = params.measure && disjoint_ && begin_ && end_;
+    if (measure) {
+        ctx->Begin(disjoint_.Get());
+        ctx->End(begin_.Get());
+    }
+    ctx->ClearRenderTargetView(rtv.Get(), clear);
+
+    const StrokeMesh& mesh = *params.mesh;
+    const int scale = std::clamp(params.scale, 1, 2);
+    const int width = static_cast<int>(desc.Width) * scale, height = static_cast<int>(desc.Height) * scale;
+    if (!mesh.pieces.empty() && params.opacity > 0.0f) {
+        const int tile = std::max(max_tile / 128 * 128, 128);
+        hr = ensure_surface(std::min(width, tile), std::min(height, tile), report.note);
+        const Copy one;
+        const std::span<const Copy> copies = params.copies.empty() ? std::span(&one, 1) : params.copies.first(std::min(params.copies.size(), kMaxCopies));
+        if (SUCCEEDED(hr)) hr = fill(nodes_, mesh.nodes.data(), mesh.nodes.size(), sizeof(expand::Node));
+        if (SUCCEEDED(hr)) hr = fill(pieces_, mesh.pieces.data(), mesh.pieces.size(), sizeof(expand::Piece));
+        if (SUCCEEDED(hr)) hr = fill(copies_, copies.data(), copies.size(), sizeof(Copy));
+        report.samples = samples_;
+        report.memory = static_cast<std::uint64_t>(surface_width_) * static_cast<std::uint64_t>(surface_height_) *
+                        static_cast<std::uint64_t>(samples_) * kBytesPerSample;
+
+        const bool split = width > tile || height > tile;
+        const std::vector<Rect> rects = split && params.copies.empty() ? piece_rects(params) : std::vector<Rect>();
+        ctx->RSSetState(raster_.Get());
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        for (int top = 0; top < height && SUCCEEDED(hr); top += tile) {
+            for (int left = 0; left < width && SUCCEEDED(hr); left += tile) {
+                const int w = std::min(tile, width - left), h = std::min(tile, height - top);
+                ++report.tiles;
+                if (!rects.empty() && std::none_of(rects.begin(), rects.end(), [&](const Rect& r) {
+                        return r.touches(static_cast<float>(left), static_cast<float>(top), static_cast<float>(left + w), static_cast<float>(top + h));
+                    })) {
+                    continue;  // 線が無い
+                }
+                ++report.drawn_tiles;
+
+                // 1. MSAA の画像に線を描く
+                const float s = static_cast<float>(scale);
+                MeshConstants m{};
+                m.color[0] = params.color.r;
+                m.color[1] = params.color.g;
+                m.color[2] = params.color.b;
+                m.color[3] = std::min(params.opacity, 1.0f);
+                m.origin[0] = params.origin_x - static_cast<float>(left) / s;
+                m.origin[1] = params.origin_y - static_cast<float>(top) / s;
+                m.tile_size[0] = static_cast<float>(w) / s;
+                m.tile_size[1] = static_cast<float>(h) / s;
+                m.look = look_of(params.style, best_soft(samples_) / s);
+                m.samples = static_cast<std::uint32_t>(samples_);
+                for (int i = 0; samples_ > 1 && i < samples_; ++i) {
+                    const int* const at = samples_ == 8 ? kPattern8[i] : kPattern4[i];
+                    m.sample_at[i][0] = static_cast<float>(at[0]) / 16.0f;
+                    m.sample_at[i][1] = static_cast<float>(at[1]) / 16.0f;
+                }
+                hr = set_constants(mesh_constants_.Get(), &m, sizeof(m));
+                if (FAILED(hr)) break;
+                ID3D11ShaderResourceView* none = nullptr;
+                ctx->PSSetShaderResources(0, 1, &none);
+                ctx->ClearRenderTargetView(color_.Get(), clear);
+                ctx->ClearDepthStencilView(depth_.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);
+                ctx->OMSetRenderTargets(1, color_.GetAddressOf(), depth_.Get());
+                ctx->OMSetDepthStencilState(newer_copy_.Get(), 0);
+                // 1 本だけなら、縁の帯どうしが重なる所 (交差・角・曲線のつなぎ目) は濃い方を残す。
+                // コピーがあるときは、コピーどうしを重ねるので、そこだけわずかに濃くなる
+                ctx->OMSetBlendState((copies.size() > 1 ? over_ : densest_).Get(), nullptr, 0xFFFFFFFFu);
+                const D3D11_VIEWPORT area{0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h), 0.0f, 1.0f};
+                ctx->RSSetViewports(1, &area);
+                ID3D11ShaderResourceView* const lists[3] = {nodes_.view.Get(), pieces_.view.Get(), copies_.view.Get()};
+                ctx->VSSetShader(mesh_vs_.Get(), nullptr, 0);
+                ctx->VSSetShaderResources(0, 3, lists);
+                ctx->VSSetConstantBuffers(0, 1, mesh_constants_.GetAddressOf());
+                ctx->PSSetShader(mesh_ps_.Get(), nullptr, 0);
+                ctx->PSSetConstantBuffers(0, 1, mesh_constants_.GetAddressOf());
+                ctx->DrawInstanced(static_cast<UINT>(mesh.pieces.size() * expand::kVerticesPerPiece), static_cast<UINT>(copies.size()), 0, 0);
+
+                // 2. 画素ごとに平均して、本体の画像へ写す
+                const ResolveConstants r{{static_cast<std::uint32_t>(left / scale), static_cast<std::uint32_t>(top / scale)},
+                                         static_cast<std::uint32_t>(samples_), static_cast<std::uint32_t>(scale)};
+                hr = set_constants(resolve_constants_.Get(), &r, sizeof(r));
+                if (FAILED(hr)) break;
+                ctx->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
+                ctx->OMSetDepthStencilState(no_depth_.Get(), 0);
+                ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+                const D3D11_VIEWPORT place{static_cast<float>(left / scale), static_cast<float>(top / scale), static_cast<float>(w / scale),
+                                           static_cast<float>(h / scale), 0.0f, 1.0f};
+                ctx->RSSetViewports(1, &place);
+                ctx->VSSetShader(resolve_vs_.Get(), nullptr, 0);
+                ctx->PSSetShader(resolve_ps_.Get(), nullptr, 0);
+                ctx->PSSetConstantBuffers(0, 1, resolve_constants_.GetAddressOf());
+                ctx->PSSetShaderResources(0, 1, color_view_.GetAddressOf());
+                ctx->Draw(3, 0);
+            }
+        }
+    }
+    if (measure) {
+        ctx->End(end_.Get());
+        ctx->End(disjoint_.Get());
+        // 「ログ出力」のときだけなので、終わるまで待つ (長くても 0.5 秒)
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock{};
+        const auto start = std::chrono::steady_clock::now();
+        HRESULT done = S_FALSE;
+        while ((done = ctx->GetData(disjoint_.Get(), &clock, sizeof(clock), 0)) == S_FALSE &&
+               std::chrono::steady_clock::now() - start < std::chrono::milliseconds(500)) {
+            Sleep(0);
+        }
+        report.wait_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        UINT64 t0 = 0, t1 = 0;
+        if (done == S_OK && !clock.Disjoint && clock.Frequency > 0 && ctx->GetData(begin_.Get(), &t0, sizeof(t0), 0) == S_OK &&
+            ctx->GetData(end_.Get(), &t1, sizeof(t1), 0) == S_OK && t1 >= t0) {
+            report.gpu_ms = static_cast<double>(t1 - t0) * 1000.0 / static_cast<double>(clock.Frequency);
+        }
+    }
     if (FAILED(hr)) {
-        error = hr_text(L"値を GPU に渡せません", hr);
+        error = hr_text(L"線を描けません", hr);
         return false;
     }
-    std::memcpy(m.pData, &c, sizeof(c));
-    ctx->Unmap(constants_.Get(), 0);
-
-    const StateSwap swap(ctx1.Get(), state_.Get());
-    const float clear[4] = {};
-    ctx->ClearRenderTargetView(rtv.Get(), clear);
-    if (c.strength <= 0.0f) return true;
-    const D3D11_VIEWPORT vp{0.0f, 0.0f, c.image_size[0], c.image_size[1], 0.0f, 1.0f};
-    ctx->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
-    ctx->OMSetDepthStencilState(depth_.Get(), 0);
-    ctx->RSSetViewports(1, &vp);
-    ctx->RSSetState(raster_.Get());
-    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-    ctx->VSSetShader(vs_.Get(), nullptr, 0);
-    ctx->VSSetConstantBuffers(0, 1, constants_.GetAddressOf());
-    ctx->PSSetShader(ps_.Get(), nullptr, 0);
-    ctx->PSSetConstantBuffers(0, 1, constants_.GetAddressOf());
-    ctx->Draw(4, 0);  // 1 枚だけなので、混ぜる設定は要らない (書いた値がそのまま残る)
     return true;
 }
 
-void Renderer::reset() { *this = Renderer{}; }
+void Renderer::reset() {
+    const int tile = max_tile;
+    *this = Renderer{};
+    max_tile = tile;
+}
 
 }  // namespace stroke::render

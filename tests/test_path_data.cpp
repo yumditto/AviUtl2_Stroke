@@ -9,12 +9,19 @@
 
 using namespace stroke;
 
-TEST_CASE("初めの形は (-200, 0)〜(200, 0) の 2 点") {
+TEST_CASE("初めの形は、2 点のゆるい S 字") {
     const PathData p;
     CHECK(p.version == 1);
     CHECK(p.count == 2);
     CHECK(p.points[0].x == -200.0f);
+    CHECK(p.points[0].y == 60.0f);
+    CHECK(p.points[0].ox == 150.0f);
+    CHECK(p.points[0].oy == -260.0f);
     CHECK(p.points[1].x == 200.0f);
+    CHECK(p.points[1].y == -60.0f);
+    CHECK(p.points[1].ix == -150.0f);
+    CHECK(p.points[1].iy == 260.0f);
+    CHECK(p.points[0].width == 1.0f);
     CHECK(p.points[1].width == 1.0f);
     CHECK(p.points[255].width == 1.0f);
     CHECK(check_path_data(&p, sizeof(p)) == PathProblem::None);

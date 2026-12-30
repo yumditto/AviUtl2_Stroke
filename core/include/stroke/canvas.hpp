@@ -16,13 +16,7 @@ struct Canvas {
     int center_y() const { return top + height / 2; }
 };
 
-// 太さ radius の丸いペンで (x0, y0)〜(x1, y1) を引いたときの範囲
-Bounds segment_bounds(float x0, float y0, float x1, float y1, float radius);
-
 // 範囲が入るキャンバス。margin は縁のにじみの分。1 辺が max_size を超えるときは、原点を中心にした max_size の範囲で切る
 Canvas fit_canvas(const Bounds& bounds, float margin, int max_size);
-
-// 原点が必ず真ん中に来るキャンバス (線の無い側にも同じだけ広がる)
-Canvas fit_canvas_centered(const Bounds& bounds, float margin, int max_size);
 
 }  // namespace stroke

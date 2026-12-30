@@ -16,11 +16,9 @@ inline float linear_to_srgb(float v) {
     return v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f;
 }
 
-// 選んだ色 (0〜255) を、明るさを掛けて本体の画像の値 (sRGB) にする
-inline Rgb display_color(unsigned char r, unsigned char g, unsigned char b, float brightness) {
-    const auto one = [brightness](unsigned char v) {
-        return linear_to_srgb(srgb_to_linear(static_cast<float>(v) / 255.0f) * brightness);
-    };
+// 選んだ色 (0〜255) をリニアにする
+inline Rgb linear_color(unsigned char r, unsigned char g, unsigned char b) {
+    const auto one = [](unsigned char v) { return srgb_to_linear(static_cast<float>(v) / 255.0f); };
     return {one(r), one(g), one(b)};
 }
 

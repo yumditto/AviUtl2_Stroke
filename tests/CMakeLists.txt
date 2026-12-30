@@ -7,6 +7,8 @@ add_executable(stroke_core_tests
   test_canvas.cpp
   test_color.cpp
   test_path_data.cpp
+  test_shapes.cpp
+  test_stroke_mesh.cpp
 )
 target_link_libraries(stroke_core_tests PRIVATE stroke::core stroke_doctest)
 stroke_configure_target(stroke_core_tests)

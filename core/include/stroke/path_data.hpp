@@ -23,7 +23,8 @@ struct PathData {                      // 16 + 48 × 256 = 12,304 バイト
     std::uint32_t count = 2;
     std::uint32_t flags = 0;           // 1 = 閉じる
     std::uint32_t selected = 0;        // 最後に触った点
-    PathPoint points[kMaxPathPoints] = {{-200, 0, 0}, {200, 0, 0}};
+    // 初めの形 = ゆるい S 字 (12/29 ゆむさん)
+    PathPoint points[kMaxPathPoints] = {{-200, 60, 0, 0, 0, 0, 150, -260, 0}, {200, -60, 0, -150, 260, 0, 0, 0, 0}};
 };
 static_assert(sizeof(PathPoint) == 48);
 static_assert(sizeof(PathData) == 16 + 48 * 256);
