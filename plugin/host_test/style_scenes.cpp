@@ -262,15 +262,17 @@ void style_scenes(FakeHost& host) {
         it.morph->value = 100;
         check(same(host.render().picture, a.picture), "「色2を使う」がオフなのに、色2 が出る");
         it.second_use->value = true;
-        check(same(host.render().picture, b.picture), "割合 100% が、色2 だけの絵と違う");
+        check(same(host.render().picture, b.picture), "割合 100 が、色2 だけの絵と違う");
         it.morph->value = 0;
-        check(same(host.render().picture, a.picture), "割合 0% が、色だけの絵と違う");
+        check(same(host.render().picture, a.picture), "割合 0 が、色だけの絵と違う");
         it.morph->value = 50;
         const Frame f = host.render();
         check_colors("色2 の途中", f, it, along, 1 / 500.0, 0.006f);
         set_colors(it.color, {{0xff3050, 0}, {0xffc020, 40}, {0x20c0ff, 60}, {0x6030ff, 100}});
         it.second_use->value = false;
-        check(same(host.render().picture, f.picture), "割合 50% の位置が、真ん中の位置でない");
+        // 位置は計算で出すので、最後の桁は違ってよい (8 ビットの半段より小さい差まで)
+        const float d = apart(host.render().picture, f.picture);
+        check(d < 0.002f, "割合 50 の位置が、真ん中の位置でない (差 %.5f)", d);
         it.morph->value = 0;
     }
     // 透明を含む
