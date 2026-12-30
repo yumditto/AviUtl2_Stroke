@@ -7,6 +7,8 @@
 
 #include "stroke/path.hpp"
 #include "stroke/path_data.hpp"
+#include "stroke/shapes.hpp"
+#include "values.hpp"
 
 namespace stroke::host {
 
@@ -25,6 +27,16 @@ struct LineSource {
     PathData path;                // その形の中身。flags には「閉じる」が入っている
 };
 LineSource read_line_source();
+
+// 線の形を決めるトラックバーの値。リピーターの「時間」で、コピーごとに読む。同じなら、同じ線になる
+struct SourceValues {
+    bool is_shape = false;
+    ShapeParams shape;
+    double morph = 0;  // 0〜7
+    bool operator==(const SourceValues&) const = default;
+};
+SourceValues source_values(const Values& v);
+Path source_line(const SourceValues& values);
 
 // 汎用データの項目。アンカーのコールバックの中では、value が指すデータを書き換えてよい
 FILTER_ITEM_DATA<PathData>& slot_item(int slot);

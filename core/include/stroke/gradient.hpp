@@ -9,6 +9,7 @@
 namespace stroke {
 
 namespace expand {
+using std::pow;
 #define STROKE_FN inline
 #include "stroke/stroke_color.hlsl"
 #undef STROKE_FN
@@ -63,5 +64,8 @@ Ramp make_ramp(const Gradient& gradient);
 
 // 線の位置 at を中心に、幅 width (どちらも 0〜1) の間の平均。画素シェーダと同じ計算 (明るさは掛けない)
 Rgba ramp_color(const Ramp& ramp, const expand::ColorLook& look, float at, float width);
+
+// 色相を degrees 度回した色 (乗算済みα・リニア)。画素シェーダと同じ計算
+Rgba turned_hue(const Rgba& color, float degrees);
 
 }  // namespace stroke

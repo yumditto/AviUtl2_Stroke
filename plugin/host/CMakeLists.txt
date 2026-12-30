@@ -4,7 +4,9 @@ add_library(stroke SHARED
   log.cpp
   media_object.cpp
   plugin_main.cpp
+  repeat_items.cpp
   source_items.cpp
+  values.cpp
 )
 set_target_properties(stroke PROPERTIES PREFIX "" SUFFIX ".aux2")
 target_link_libraries(stroke PRIVATE aviutl2_sdk stroke::core stroke_render)

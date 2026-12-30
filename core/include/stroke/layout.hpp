@@ -1,8 +1,9 @@
 #pragma once
-// 折れ線から「見えている所」を切り出し、太さと色の位置を付ける (docs/s2-width-color-trim.md)
+// 折れ線から「見えている所」を切り出し、太さと色の位置を付ける (docs/s2-width-color-trim.md)。破線の粒にも分ける
 #include <vector>
 
 #include "stroke/canvas.hpp"
+#include "stroke/dash.hpp"
 #include "stroke/path.hpp"
 #include "stroke/width.hpp"
 
@@ -16,13 +17,14 @@ struct Trim {
 };
 
 // 位置 0〜1 の決め方。番号はプロジェクトに保存されるので、変えない
-enum class Along : int { Whole = 0, Visible = 1 };  // パス全体・見えている範囲
+enum class Along : int { Whole = 0, Visible = 1, Dash = 2 };  // パス全体・見えている範囲・破線ごと (破線でなければ、パス全体と同じ)
 
 struct Layout {
     Trim trim;
     WidthCurve width;
     Along width_along = Along::Whole;
     Along color_along = Along::Whole;
+    Dash dash;
 };
 
 // 見えている線の並び。FlatPoint::width に太さの倍率が掛かり、at_in・at_out に色の位置が入る。

@@ -104,21 +104,24 @@ const wchar_t* problem_text(PathProblem p) {
     return L"";
 }
 
-ShapeParams shape_params() {
+ShapeParams shape_params(const Values& v = {}) {
     ShapeParams s;
     s.kind = static_cast<ShapeKind>(std::clamp(shape_item.value, 0, kShapeKindCount - 1));
-    s.width = static_cast<float>(shape_width_item.value);
-    s.height = static_cast<float>(shape_height_item.value);
-    s.sides = static_cast<int>(std::lround(sides_item.value));
-    s.corner = static_cast<float>(corner_item.value);
-    s.inner = static_cast<float>(inner_item.value);
-    s.start_angle = static_cast<float>(start_angle_item.value);
-    s.sweep_angle = static_cast<float>(sweep_angle_item.value);
-    s.waves = static_cast<float>(waves_item.value);
+    s.width = static_cast<float>(v(shape_width_item));
+    s.height = static_cast<float>(v(shape_height_item));
+    s.sides = static_cast<int>(std::lround(v(sides_item)));
+    s.corner = static_cast<float>(v(corner_item));
+    s.inner = static_cast<float>(v(inner_item));
+    s.start_angle = static_cast<float>(v(start_angle_item));
+    s.sweep_angle = static_cast<float>(v(sweep_angle_item));
+    s.waves = static_cast<float>(v(waves_item));
     return s;
 }
 
-double morph_value() { return std::isfinite(morph_item.value) ? std::clamp(morph_item.value, 1.0, static_cast<double>(kShapeSlots)) - 1.0 : 0.0; }
+double morph_value(const Values& v = {}) {
+    const double value = v(morph_item);
+    return std::isfinite(value) ? std::clamp(value, 1.0, static_cast<double>(kShapeSlots)) - 1.0 : 0.0;
+}
 int nearest_slot() { return static_cast<int>(std::lround(morph_value())); }
 
 // 形の中身。まだ作っていない形 (点が 0 個) は、手前にある形と同じ
@@ -235,18 +238,15 @@ void convert_clicked(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, L
     });
 }
 
-}  // namespace
-
-LineSource read_line_source() {
+LineSource read_source(const SourceValues& values) {
     LineSource s;
-    s.is_shape = source_item.value == static_cast<int>(Source::Shape);
+    s.is_shape = values.is_shape;
     if (s.is_shape) {
-        const ShapeParams shape = shape_params();
-        s.line = {make_shape(shape)};
-        s.label = shape_list[static_cast<int>(shape.kind)].name;
+        s.line = {make_shape(values.shape)};
+        s.label = shape_list[static_cast<int>(values.shape.kind)].name;
         return s;
     }
-    const double value = morph_value();
+    const double value = values.morph;
     const std::uint32_t flags = closed_item.value ? kPathClosed : 0;
     const auto read = [&](int slot) {
         Found f = found_now(slot);
@@ -260,7 +260,7 @@ LineSource read_line_source() {
     const double t = value - from;
     const Found a = read(from);
     s.line = to_path(a.data);
-    s.slot = nearest_slot();
+    s.slot = static_cast<int>(std::lround(value));
     s.origin = a.origin;
     s.path = a.data;
     s.editable = a.problem == PathProblem::None;
@@ -276,6 +276,20 @@ LineSource read_line_source() {
     s.label = t > 0.0 ? format(L"パス 形%.2f(直すのは形%d)", value + 1.0, s.slot + 1) : format(L"パス 形%d", from + 1);
     return s;
 }
+
+}  // namespace
+
+SourceValues source_values(const Values& v) {
+    SourceValues s;
+    s.is_shape = source_item.value == static_cast<int>(Source::Shape);
+    if (s.is_shape) s.shape = shape_params(v);
+    else s.morph = morph_value(v);
+    return s;
+}
+
+LineSource read_line_source() { return read_source(source_values({})); }
+
+Path source_line(const SourceValues& values) { return read_source(values).line; }
 
 DataItem& slot_item(int slot) { return slots[std::clamp(slot, 0, kShapeSlots - 1)]; }
 

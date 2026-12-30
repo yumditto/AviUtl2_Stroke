@@ -2,7 +2,8 @@
 //
 // 深度には「コピーの番号 + 濃さ」を入れ、大きいものだけ通す。同じコピーの中では、中身は先に描いた 1 枚だけが残り、
 // 縁の帯は中身の外にだけ出るので、角の内側・自分との交差・半透明でも濃くならない。
-// コピーどうしは番号が違うので、ふつうに重なって透ける。
+// コピーどうしは番号が違うので、ふつうに重なって透ける。同じ形のコピーは 1 回でまとめて描き (instance)、
+// 形が違うコピーは、点に番号を付けて 1 つの並びにしておく (Node::copy)。
 // 縁の帯は、画素の中の点 (MSAA) ごとに濃さを調べて平均する。点の数 (8) の段より細かい、なめらかな縁になる。
 // 色は、線の上の位置 (または画面の X・Y) から表を引く。位置は画素ごとに計算する (docs/s2-width-color-trim.md)。
 // 出力は乗算済みα・リニア。本体の画像の値へ直すのは stroke_resolve.hlsl
@@ -20,7 +21,8 @@ cbuffer Draw : register(b0) {
     uint4 ramp_total;  // 表の全体の合計
     uint samples;      // MSAA の点の数
     float opacity;
-    float2 unused;
+    uint first_copy;   // 0 番目の instance の、コピーの番号
+    uint first_piece;  // 0 番目の頂点の、部品の番号
     float4 sample_at[8];  // 画素の真ん中から見た、点の場所 (px)
 };
 
@@ -28,6 +30,10 @@ struct Copy {
     float4 turn;        // 回転と拡大 (x' = turn.x * x + turn.y * y、y' = turn.z * x + turn.w * y)
     float2 move;
     float opacity;
+    float width;        // 太さの倍率
+    float scale;        // turn の拡大率
+    float hue;          // 色相をずらす量 (1 = 1 周)
+    float shift;        // 色の位置をずらす量 (ColorLook::offset に足す)
     float unused;
 };
 
@@ -41,7 +47,7 @@ struct Varying {
     float strength : STRENGTH;              // 1px より細い所の薄さ
     float at : COLOR_AT;                    // 色の位置
     nointerpolation float2 limit : LIMIT;   // この部品の中での、色の位置の範囲
-    nointerpolation float opacity : OPACITY;  // コピーの不透明度
+    nointerpolation float3 copy : COPY;     // コピーの不透明度・色相・色の位置
     float3 edge : EDGE;                     // 縁の帯・線の始まりの面・終わりの面の濃さ (0〜1 に切ってから掛ける)
     nointerpolation uint soft : SOFT;       // 0 = 中だけなので、濃さを調べなくてよい
 };
@@ -52,10 +58,19 @@ struct VertexOut {
 };
 
 VertexOut vsmain(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
-    const Piece piece = pieces[vertex / 12u];
-    const Node a = nodes[piece.node];
-    const Node b = nodes[(piece.kind & 255u) == PIECE_BODY ? piece.next : piece.node];
-    const Corner c = expand_piece(piece, a, b, vertex % 12u, look);
+    Piece piece = pieces[vertex / 12u + first_piece];
+    Node a = nodes[piece.node];
+    Node b = nodes[(piece.kind & 255u) == PIECE_BODY ? piece.next : piece.node];
+    const uint number = instance + first_copy + uint(a.copy);
+    const Copy copy = copies[number];
+    Look own = look;
+    if (copy.width != 1.0 || copy.scale != 1.0) {
+        a = copied_node(a, copy.width, copy.scale);
+        b = copied_node(b, copy.width, copy.scale);
+        if (copy.width != 1.0) piece = copied_piece(piece, a, look.pen);
+        own.soft /= max(copy.scale, 1e-6);  // 帯の幅は、画面で同じにする
+    }
+    const Corner c = expand_piece(piece, a, b, vertex % 12u, own);
 
     VertexOut o;
     o.v.edge = float3(c.edge, 1.0, 1.0);
@@ -63,29 +78,29 @@ VertexOut vsmain(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     const bool hard = (piece.kind & PIECE_HARD_CLIP) != 0u;
     if (piece.clip_start != 0u) {
         const float d = inside_end(nodes[piece.clip_start - 1u], c.p, true);
-        o.inside.x = hard ? d : d + look.soft;
-        o.v.edge.y = hard ? 1.0 : 0.5 + d / (2.0 * look.soft);
+        o.inside.x = hard ? d : d + own.soft;
+        o.v.edge.y = hard ? 1.0 : 0.5 + d / (2.0 * own.soft);
     }
     if (piece.clip_end != 0u) {
         const float d = inside_end(nodes[piece.clip_end - 1u], c.p, false);
-        o.inside.y = hard ? d : d + look.soft;
-        o.v.edge.z = hard ? 1.0 : 0.5 + d / (2.0 * look.soft);
+        o.inside.y = hard ? d : d + own.soft;
+        o.v.edge.z = hard ? 1.0 : 0.5 + d / (2.0 * own.soft);
     }
     o.v.soft = (piece.kind & PIECE_SOFT) != 0u || (!hard && (piece.clip_start | piece.clip_end) != 0u) ? 1u : 0u;
 
-    const Copy copy = copies[instance];
-    const float strength = lerp(a.strength, b.strength, c.forward);
+    const float strength = lerp(a.strength * a.fade, b.strength * b.fade, c.forward);
     o.v.strength = strength;
-    o.v.opacity = copy.opacity;
+    o.v.copy = float3(copy.opacity, copy.hue, copy.shift);
     // 色の位置。画面の X・Y が基準なら、コピーを動かす前の場所で決める
     const float2 ends = color_at(piece, a, b);
-    o.v.at = color.basis == COLOR_ALONG ? lerp(ends.x, ends.y, c.forward) : ((color.basis == COLOR_X ? c.p.x : c.p.y) - color.from) * color.scale;
-    o.v.limit = color.basis == COLOR_ALONG ? float2(min(ends.x, ends.y), max(ends.x, ends.y)) : float2(0.0, 1.0);
+    o.v.at = color.basis == COLOR_ALONG ? color_place(piece, a, b, c) : ((color.basis == COLOR_X ? c.p.x : c.p.y) - color.from) * color.scale;
+    o.v.limit = color.basis == COLOR_ALONG && a.at_beyond == 0.0 ? float2(min(ends.x, ends.y), max(ends.x, ends.y)) : float2(0.0, 1.0);
     const float2 q = float2(copy.turn.x * c.p.x + copy.turn.y * c.p.y, copy.turn.z * c.p.x + copy.turn.w * c.p.y) + copy.move + origin;
     // 帯は、一番濃い所でも中身より必ず小さくする。同じ深さになると、下を通る線の帯の色が上の線に混ざる
     const float level = c.edge * strength * ((piece.kind & PIECE_SOFT) != 0u ? 250.0 : 254.0);
-    const float depth = (float(instance) + (level + 1.0) / 256.0) / 65536.0;
+    const float depth = (float(number) + (level + 1.0) / 256.0) / 65536.0;
     o.v.position = float4(q.x / tile_size.x * 2.0 - 1.0, 1.0 - q.y / tile_size.y * 2.0, depth, 1.0);
+    if (copy.opacity < 0.0001) o.v.position = float4(0.0, 0.0, 0.0, 1.0);  // 見えないコピーは、1 点につぶして画素を塗らない
     return o;
 }
 
@@ -106,8 +121,8 @@ RampSum ramp_sum(float u) {
 }
 
 // 画素の幅の中の平均の色 (乗算済みα)。C++ の ramp_color() と同じ計算
-float4 ramp_color(float at, float width) {
-    const float2 range = ramp_range(at, width, color);
+float4 ramp_color(float at, float width, float shift) {
+    const float2 range = ramp_range(at, width, color) - shift;
     const float wide = range.y - range.x, unit = 1.0 / (float(color.cells) * 524288.0);  // kRampOne
     if (wide >= 1.0) return float4(ramp_total) * unit;
     const RampSum a = ramp_sum(range.x), b = ramp_sum(range.y);
@@ -116,7 +131,15 @@ float4 ramp_color(float at, float width) {
 }
 
 float4 psmain(Varying v) : SV_Target {
-    const float4 c = ramp_color(clamp(v.at, v.limit.x, v.limit.y), length(float2(ddx(v.at), ddy(v.at))));
+    float4 c = ramp_color(clamp(v.at, v.limit.x, v.limit.y), length(float2(ddx(v.at), ddy(v.at))), v.copy.z);
+    if (v.copy.y != 0.0 && c.a > 0.0) {
+        Tint t;
+        t.r = c.r / c.a;
+        t.g = c.g / c.a;
+        t.b = c.b / c.a;
+        t = turned_hue(t, v.copy.y);
+        c.rgb = float3(t.r, t.g, t.b) * c.a;
+    }
     float cover = v.strength;
     if (v.soft != 0u) {
         const float3 dx = ddx(v.edge), dy = ddy(v.edge);
@@ -136,5 +159,5 @@ float4 psmain(Varying v) : SV_Target {
     // 画面では縁の段がはっきり見えてしまうため。平均の取り方は stroke_resolve.hlsl と同じ
     const float peak = max(rgb.r, max(rgb.g, rgb.b)) / max(c.a, 1e-6);
     if (peak > 1.0) rgb /= cover + (1.0 - cover) * peak;
-    return float4(rgb, c.a) * (cover * opacity * v.opacity);
+    return float4(rgb, c.a) * (cover * opacity * v.copy.x);
 }

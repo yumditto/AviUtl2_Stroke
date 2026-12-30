@@ -2,12 +2,15 @@
 add_library(stroke_core STATIC
   src/bezier.cpp
   src/canvas.cpp
+  src/dash.cpp
   src/gradient.cpp
   src/layout.cpp
   src/morph.cpp
+  src/parallel.cpp
   src/path.cpp
   src/path_data.cpp
   src/path_edit.cpp
+  src/repeater.cpp
   src/shapes.cpp
   src/stroke_mesh.cpp
   src/width.cpp

@@ -20,6 +20,7 @@ struct StrokeStyle {
     Join join = Join::Round;
     float miter_limit = 4;    // 角の先までの距離の上限 (太さの半分に対する倍率。1 以上)
     bool clip_miter = false;  // 限界を超えた角の先だけを切る (偽なら、斜めに落とした角にする)
+    float spread = 1;         // この形を太くして描くコピーがあるとき、その倍率の一番大きい値 (1 以上)
 };
 
 struct StrokeMesh {

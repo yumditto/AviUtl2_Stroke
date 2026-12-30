@@ -32,7 +32,7 @@ struct MeshConstants {
     std::uint32_t ramp_total[4];
     std::uint32_t samples;
     float opacity;
-    float unused[2];
+    std::uint32_t first_copy, first_piece;
     float sample_at[8][4];
 };
 static_assert(sizeof(MeshConstants) == 224);
@@ -94,6 +94,63 @@ std::vector<Rect> piece_rects(const DrawParams& p) {
     }
     return out;
 }
+
+// コピー 1 つが入る範囲と、その部品 (形が違うコピーのとき)
+struct CopyArea {
+    Rect rect;
+    std::uint32_t first = 0, count = 0;
+};
+
+std::vector<CopyArea> copy_areas(const DrawParams& p, std::span<const Copy> copies) {
+    struct Local {
+        float left = 1e30f, top = 1e30f, right = -1e30f, bottom = -1e30f, radius = 0;
+        std::uint32_t first = 0, count = 0;
+    };
+    std::vector<Local> locals(p.separate ? copies.size() : 1);
+    for (std::size_t i = 0; i < p.mesh->pieces.size(); ++i) {
+        const expand::Piece& piece = p.mesh->pieces[i];
+        const std::uint32_t kind = piece.kind & 255u;
+        const expand::Node& a = p.mesh->nodes[piece.node];
+        Local& l = locals[p.separate ? static_cast<std::size_t>(a.copy) : 0];
+        if (l.count++ == 0) l.first = static_cast<std::uint32_t>(i);
+        const float reach = a.radius * (kind == expand::kMiter ? std::max(p.style.miter_limit, 1.0f) : kind == expand::kSquare ? 1.5f : 1.0f);
+        l.radius = std::max(l.radius, reach);
+        l.left = std::min(l.left, a.x);
+        l.right = std::max(l.right, a.x);
+        l.top = std::min(l.top, a.y);
+        l.bottom = std::max(l.bottom, a.y);
+        if (kind != expand::kBody) continue;
+        const expand::Node& b = p.mesh->nodes[piece.next];
+        l.radius = std::max(l.radius, b.radius);
+        l.left = std::min(l.left, b.x);
+        l.right = std::max(l.right, b.x);
+        l.top = std::min(l.top, b.y);
+        l.bottom = std::max(l.bottom, b.y);
+    }
+    std::vector<CopyArea> out;
+    for (std::size_t i = 0; i < copies.size(); ++i) {
+        const Local& l = locals[p.separate ? i : 0];
+        const Copy& c = copies[i];
+        if (l.count == 0) {
+            out.push_back({{1, 1, -1, -1}, 0, 0});
+            continue;
+        }
+        Rect r{1e30f, 1e30f, -1e30f, -1e30f};
+        for (const float x : {l.left, l.right}) {
+            for (const float y : {l.top, l.bottom}) {
+                const float u = c.turn[0] * x + c.turn[1] * y, v = c.turn[2] * x + c.turn[3] * y;
+                r = {std::min(r.left, u), std::min(r.top, v), std::max(r.right, u), std::max(r.bottom, v)};
+            }
+        }
+        const float reach = l.radius * std::max(c.width, 1.0f) * std::max(c.scale, 0.0f) + 2.0f, s = static_cast<float>(p.scale);
+        const float x = c.move[0] + p.origin_x, y = c.move[1] + p.origin_y;
+        out.push_back({{(r.left - reach + x) * s, (r.top - reach + y) * s, (r.right + reach + x) * s, (r.bottom + reach + y) * s}, l.first, l.count});
+    }
+    return out;
+}
+
+// 1 回の命令で描くコピーの数。1 回の仕事が長すぎると Windows が GPU を止めるので、分けて送る (docs/PROJECT.md 8.3)
+constexpr std::size_t kCopiesPerDraw = 100;
 
 }  // namespace
 
@@ -299,6 +356,7 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
 
         const bool split = width > tile || height > tile;
         const std::vector<Rect> rects = split && params.copies.empty() ? piece_rects(params) : std::vector<Rect>();
+        const std::vector<CopyArea> areas = copies.size() > 1 && (split || params.separate) ? copy_areas(params, copies) : std::vector<CopyArea>();
         ctx->RSSetState(raster_.Get());
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         for (int top = 0; top < height && SUCCEEDED(hr); top += tile) {
@@ -309,6 +367,16 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                         return r.touches(static_cast<float>(left), static_cast<float>(top), static_cast<float>(left + w), static_cast<float>(top + h));
                     })) {
                     continue;  // 線が無い
+                }
+                // このタイルに入るコピーの、最初と最後
+                std::size_t begin = 0, end = copies.size();
+                if (split && !areas.empty()) {
+                    const auto here = [&](const CopyArea& a) {
+                        return a.rect.touches(static_cast<float>(left), static_cast<float>(top), static_cast<float>(left + w), static_cast<float>(top + h));
+                    };
+                    begin = static_cast<std::size_t>(std::find_if(areas.begin(), areas.end(), here) - areas.begin());
+                    end = static_cast<std::size_t>(areas.rend() - std::find_if(areas.rbegin(), areas.rend(), here));
+                    if (begin >= end) continue;
                 }
                 ++report.drawn_tiles;
 
@@ -329,8 +397,6 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                     m.sample_at[i][0] = static_cast<float>(at[0]) / 16.0f;
                     m.sample_at[i][1] = static_cast<float>(at[1]) / 16.0f;
                 }
-                hr = set_constants(mesh_constants_.Get(), &m, sizeof(m));
-                if (FAILED(hr)) break;
                 ID3D11ShaderResourceView* none = nullptr;
                 ctx->PSSetShaderResources(0, 1, &none);
                 ctx->ClearRenderTargetView(color_.Get(), clear);
@@ -338,7 +404,7 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                 ctx->OMSetRenderTargets(1, color_.GetAddressOf(), depth_.Get());
                 ctx->OMSetDepthStencilState(newer_copy_.Get(), 0);
                 // 1 本だけなら、縁の帯どうしが重なる所 (交差・角・曲線のつなぎ目) は濃い方を残す。
-                // コピーがあるときは、コピーどうしを重ねるので、そこだけわずかに濃くなる
+                // コピーがあるときは、コピーどうしを重ねるので、そこだけわずかに濃くなる (docs/s4-dash-repeater.md)
                 ctx->OMSetBlendState((copies.size() > 1 ? over_ : densest_).Get(), nullptr, 0xFFFFFFFFu);
                 const D3D11_VIEWPORT area{0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h), 0.0f, 1.0f};
                 ctx->RSSetViewports(1, &area);
@@ -349,7 +415,26 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                 ctx->PSSetShader(mesh_ps_.Get(), nullptr, 0);
                 ctx->PSSetConstantBuffers(0, 1, mesh_constants_.GetAddressOf());
                 ctx->PSSetShaderResources(3, 1, ramp_.view.GetAddressOf());
-                ctx->DrawInstanced(static_cast<UINT>(mesh.pieces.size() * expand::kVerticesPerPiece), static_cast<UINT>(copies.size()), 0, 0);
+                for (std::size_t from = begin; from < end && SUCCEEDED(hr); from += kCopiesPerDraw) {
+                    const std::size_t to = std::min(from + kCopiesPerDraw, end);
+                    std::size_t first = 0, count = mesh.pieces.size();
+                    if (params.separate && !areas.empty()) {
+                        count = 0;
+                        for (std::size_t i = from; i < to; ++i) {
+                            if (areas[i].count == 0) continue;
+                            if (count == 0) first = areas[i].first;
+                            count = areas[i].first + areas[i].count - first;
+                        }
+                    }
+                    if (count == 0) continue;
+                    m.first_copy = params.separate ? 0 : static_cast<std::uint32_t>(from);
+                    m.first_piece = static_cast<std::uint32_t>(first);
+                    hr = set_constants(mesh_constants_.Get(), &m, sizeof(m));
+                    if (FAILED(hr)) break;
+                    ctx->DrawInstanced(static_cast<UINT>(count * expand::kVerticesPerPiece), params.separate ? 1u : static_cast<UINT>(to - from), 0, 0);
+                    if (end - begin > kCopiesPerDraw) ctx->Flush();
+                }
+                if (FAILED(hr)) break;
 
                 // 2. 画素ごとに平均して、本体の画像へ写す
                 const ResolveConstants r{{static_cast<std::uint32_t>(left / scale), static_cast<std::uint32_t>(top / scale)},

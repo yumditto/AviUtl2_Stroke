@@ -38,6 +38,7 @@ struct Point {
     double s = 0;
     double half = 0;  // 太さの半分 (0 もある)
     double at_in = 0, at_out = 0;  // 色の位置
+    double at_beyond = 0, fade = 1;
     double slope_in = 0, slope_out = 0;
     bool round = false;
     bool corner = false;  // 角として、すき間を埋める
@@ -53,6 +54,7 @@ Point between(const Point& a, const Point& b, double t) {
     m.s = a.s + (b.s - a.s) * t;
     m.half = a.half + (b.half - a.half) * t;
     m.at_in = m.at_out = a.at_out + (b.at_in - a.at_out) * t;
+    m.fade = a.fade;
     return m;
 }
 
@@ -60,7 +62,14 @@ double tilt_angle(double slope) { return std::asin(std::clamp(slope, -1.0, 1.0))
 
 class MeshBuilder {
 public:
-    MeshBuilder(const StrokeStyle& style, double tolerance) : style_(style), tolerance_(std::max(tolerance, 1e-3)) {}
+    MeshBuilder(const StrokeStyle& style, double tolerance)
+        : style_(style), tolerance_(std::max(tolerance, 1e-3)), spread_(std::max(static_cast<double>(style.spread), 1.0)) {}
+
+    // だいたいの数で、先に場所を取っておく
+    void reserve(std::size_t points, std::size_t lines) {
+        mesh.nodes.reserve(points + lines * 2);
+        pieces_.reserve(points + lines * 12);
+    }
 
     void add(const FlatContour& line) {
         std::vector<Point> pts = prepare(line);
@@ -82,6 +91,8 @@ public:
             n.strength = static_cast<float>(std::min(p.half * 2.0, 1.0));
             n.slope_in = static_cast<float>(p.slope_in);
             n.slope_out = static_cast<float>(p.slope_out);
+            n.at_beyond = static_cast<float>(p.at_beyond);
+            n.fade = static_cast<float>(p.fade);
             mesh.nodes.push_back(n);
         }
         const std::size_t first_piece = pieces_.size();
@@ -106,8 +117,8 @@ public:
         // 線の終わりの方を先に描く (先に描いたものが手前に残る)。1px より細くて薄い所は、濃い所を隠さないように後へ回す
         std::reverse(pieces_.begin(), pieces_.end());
         const auto strength = [&](const Piece& p) {
-            const float a = mesh.nodes[p.node].strength;
-            return (p.kind & 255u) == expand::kBody ? std::min(a, mesh.nodes[p.next].strength) : a;
+            const float a = mesh.nodes[p.node].strength, fade = mesh.nodes[p.node].fade;
+            return ((p.kind & 255u) == expand::kBody ? std::min(a, mesh.nodes[p.next].strength) : a) * fade;
         };
         std::stable_sort(pieces_.begin(), pieces_.end(), [&](const Piece& a, const Piece& b) { return strength(a) > strength(b); });
         mesh.pieces = std::move(pieces_);
@@ -121,6 +132,7 @@ public:
 private:
     std::vector<Point> prepare(const FlatContour& line) const {
         std::vector<Point> pts;
+        pts.reserve(line.points.size() + 2);
         const double half_width = std::isfinite(style_.width) ? std::max(static_cast<double>(style_.width), 0.0) * 0.5 : 0.0;
         for (const FlatPoint& f : line.points) {
             Point p;
@@ -130,6 +142,8 @@ private:
             p.s = f.s;
             p.at_in = f.at_in;
             p.at_out = f.at_out;
+            p.at_beyond = f.at_beyond;
+            p.fade = f.fade;
             p.half = half_width * std::max(f.width, 0.0);
             p.round = f.round;
             // 太さが 1px を切る所に点を足す。そこから先は太さを変えず、薄くしていく
@@ -159,7 +173,7 @@ private:
         const double turn = std::atan2(cross(p.in, p.out), dot(p.in, p.out));
         const double tilt = style_.pen == Pen::Round ? tilt_angle(p.slope_in) - tilt_angle(p.slope_out) : 0.0;
         const double bend = std::abs(turn) + std::abs(tilt);
-        if (!p.round && bend < 0.1 && p.radius() * bend * bend / 8.0 <= tolerance_ * 0.5) {
+        if (!p.round && bend < 0.1 && p.radius() * spread_ * bend * bend / 8.0 <= tolerance_ * 0.5) {
             const Dir d{p.in.x + p.out.x, p.in.y + p.out.y};
             const double length = std::hypot(d.x, d.y);
             p.in = p.out = {d.x / length, d.y / length};
@@ -175,7 +189,7 @@ private:
     void arc(uint node, double radius, uint from, uint to, double sweep) {
         if (std::abs(sweep) < 1e-6) return;
         // 端の円は小さくて形が目に付くので、線の曲がりより細かくする
-        const double step = 2.0 * std::acos(std::clamp(1.0 - tolerance_ * 0.25 / radius, 0.0, 1.0));
+        const double step = 2.0 * std::acos(std::clamp(1.0 - tolerance_ * 0.25 / (radius * spread_), 0.0, 1.0));
         const uint count = static_cast<uint>(std::clamp(std::ceil(std::abs(sweep) / step), 1.0, 4096.0));
         for (uint first = 0; first < count; first += 4) {
             Piece p{};
@@ -241,7 +255,7 @@ private:
             const bool body = (p.kind & 255u) == expand::kBody, square = (p.kind & 255u) == expand::kSquare && p.sweep > 0.0f;
             if (square) continue;
             const Point &a = pts[p.node - base], &b = body ? pts[p.next - base] : a;
-            const double reach = std::max(a.radius(), b.radius()), from_start = a.s - pts.front().s, from_end = pts.back().s - b.s;
+            const double reach = std::max(a.radius(), b.radius()) * spread_, from_start = a.s - pts.front().s, from_end = pts.back().s - b.s;
             if ((past_start && from_start <= reach) || (style_.start == Cap::Butt && from_start <= 0.5)) {
                 p.clip_start = base + 1;
                 if (style_.start == Cap::Square) p.kind |= expand::kHardClip;
@@ -292,7 +306,7 @@ private:
     }
 
     StrokeStyle style_;
-    double tolerance_;
+    double tolerance_, spread_;
     std::vector<Piece> pieces_;
 };
 
@@ -300,6 +314,9 @@ private:
 
 StrokeMesh build_mesh(const std::vector<FlatContour>& lines, const StrokeStyle& style, double tolerance) {
     MeshBuilder builder(style, tolerance);
+    std::size_t points = 0;
+    for (const FlatContour& line : lines) points += line.points.size();
+    builder.reserve(points, lines.size());
     for (const FlatContour& line : lines) builder.add(line);
     return builder.finish(style);
 }

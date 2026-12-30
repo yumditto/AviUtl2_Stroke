@@ -18,14 +18,18 @@ namespace stroke::render {
 // D3D11 がどの GPU でも保証する画像の 1 辺の上限 (16384)
 inline constexpr int kMaxTextureSize = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
 
-// 同じ線をずらして重ねるときの 1 つ分 (リピーターは S4)。後のものほど上に重なる。stroke_mesh.hlsl と同じ並び
+// 同じ線をずらして重ねるときの 1 つ分 (リピーター)。後のものほど上に重なる。stroke_mesh.hlsl と同じ並び
 struct Copy {
     float turn[4] = {1, 0, 0, 1};  // x' = turn[0] x + turn[1] y、y' = turn[2] x + turn[3] y
     float move[2] = {0, 0};
     float opacity = 1;
+    float width = 1;  // 太さの倍率。1 より大きいときは、部品を作るときの StrokeStyle::spread に入れておく
+    float scale = 1;  // turn の拡大率
+    float hue = 0;    // 色相をずらす量 (1 = 1 周)
+    float shift = 0;  // 色の位置をずらす量 (ColorLook::offset に足す)
     float unused = 0;
 };
-static_assert(sizeof(Copy) == 32);
+static_assert(sizeof(Copy) == 48);
 inline constexpr std::size_t kMaxCopies = 65535;  // 深度で見分けられる数
 
 struct DrawParams {
@@ -36,6 +40,7 @@ struct DrawParams {
     float opacity = 1;
     float origin_x = 0, origin_y = 0;  // 画像の左上から見た、オブジェクトの原点 (px)
     std::span<const Copy> copies;  // 空なら、そのまま 1 つ
+    bool separate = false;         // コピーごとに形が違う (点に番号が付いていて、番号の順に並んでいる。append_mesh())
     int scale = 1;                 // 縦横に何倍で描いて縮めるか (1 か 2)
     bool measure = false;          // GPU の時間を測る (終わるまで待つ)
 };

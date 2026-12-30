@@ -10,14 +10,17 @@
 #include "instance.hpp"
 #include "log.hpp"
 #include "product.hpp"
+#include "repeat_items.hpp"
 #include "shader_code.hpp"
 #include "source_items.hpp"
 #include "stroke/canvas.hpp"
 #include "stroke/gradient.hpp"
 #include "stroke/layout.hpp"
 #include "stroke/path_edit.hpp"
+#include "stroke/repeater.hpp"
 #include "stroke/stroke_mesh.hpp"
 #include "stroke_renderer.hpp"
+#include "values.hpp"
 
 namespace stroke::host {
 
@@ -65,7 +68,7 @@ FILTER_ITEM_SELECT::ITEM width_profile_list[] = {{L"涙", static_cast<int>(Width
                                                  {L"先太", static_cast<int>(WidthProfile::Swell)},   {L"脈", static_cast<int>(WidthProfile::Pulse)},
                                                  {nullptr, 0}};
 auto width_profile_item = FILTER_ITEM_SELECT(L"太さ::プロファイル", static_cast<int>(WidthProfile::Tear), width_profile_list);
-FILTER_ITEM_SELECT::ITEM along_list[] = {{L"パス全体", static_cast<int>(Along::Whole)}, {L"見えている範囲", static_cast<int>(Along::Visible)}, {nullptr, 0}};
+FILTER_ITEM_SELECT::ITEM along_list[] = {{L"パス全体", static_cast<int>(Along::Whole)}, {L"見えている範囲", static_cast<int>(Along::Visible)}, {L"破線ごと", static_cast<int>(Along::Dash)}, {nullptr, 0}};
 auto width_along_item = FILTER_ITEM_SELECT(L"太さ::範囲", static_cast<int>(Along::Whole), along_list);
 
 auto group_color = FILTER_ITEM_GROUP(L"色");
@@ -74,10 +77,11 @@ auto color_item = ColorList(L"色", FILTER_ITEM_COLOR_LIST_FLAG::USE_POSITION | 
                             PIXEL_RGBA::FROM_CODE(0xffffff));
 // オンなら、リストの位置を使わず、色の数で等間隔に並べる。色を足すたびに位置を直さなくてよい
 auto color_even_item = FILTER_ITEM_CHECK(L"色::等間隔", true);
-// 番号 2 は「破線ごと」(S4)、5 は「奥行き Z」(S6) のために空けておく
-enum class Basis : int { Whole = 0, Visible = 1, ScreenX = 3, ScreenY = 4 };
+// 番号 5 は「奥行き Z」(S6) のために空けておく
+enum class Basis : int { Whole = 0, Visible = 1, Dash = 2, ScreenX = 3, ScreenY = 4 };
 FILTER_ITEM_SELECT::ITEM basis_list[] = {{L"パス全体", static_cast<int>(Basis::Whole)},
                                          {L"見えている範囲", static_cast<int>(Basis::Visible)},
+                                         {L"破線ごと", static_cast<int>(Basis::Dash)},
                                          {L"画面のX", static_cast<int>(Basis::ScreenX)},
                                          {L"画面のY", static_cast<int>(Basis::ScreenY)},
                                          {nullptr, 0}};
@@ -138,11 +142,13 @@ void** item_table() {
             &group_color, &color_item, &color_even_item, &color_basis_item, &color_offset_item, &color_repeat_item, &color_mirror_item, //
             &color_loop_item, &color_blend_item, &color_mix_item, &color_hue_item, &color_glow_item,                                    //
             &group_trim, &trim_start_item, &trim_end_item, &trim_offset_item, &trim_loop_item,                                          //
-            &group_draw, &quality_item, &log_item,
         });
+        add_repeat_items(v);
+        v.insert(v.end(), {&group_draw, &quality_item, &log_item});
         add_source_data(v);
         // 隠す条件は最後に置く (昔の本体に、これより後ろの項目の値が渡らない不具合があった)
         add_source_hides(v);
+        add_repeat_hides(v);
         for (Hide& h : hides) v.push_back(&h);
         v.push_back(nullptr);
         return v;
@@ -169,30 +175,33 @@ bool use_best_quality() {
     return g_edit && g_edit->get_edit_state && g_edit->get_edit_state() == EDIT_HANDLE::EDIT_STATE_SAVE;
 }
 
-StrokeStyle stroke_style() {
+StrokeStyle stroke_style(const Values& v) {
     StrokeStyle s;
-    s.width = static_cast<float>(width_item.value);
+    s.width = static_cast<float>(v(width_item));
     s.pen = static_cast<Pen>(std::clamp(pen_item.value, 0, 1));
     s.start = static_cast<Cap>(std::clamp(start_cap_item.value, 0, 2));
     s.end = static_cast<Cap>(std::clamp(end_cap_item.value, 0, 2));
     s.join = static_cast<Join>(std::clamp(join_item.value, 0, 2));
-    s.miter_limit = static_cast<float>(miter_limit_item.value);
+    s.miter_limit = static_cast<float>(miter_limit_item.value);  // 頂点シェーダに 1 つだけ渡すので、「時間」でずらさない
     return s;
 }
 
-Layout layout_params() {
+Layout layout_params(const Values& v) {
     Layout l;
-    l.trim = {trim_start_item.value / 100.0, trim_end_item.value / 100.0, trim_offset_item.value / 100.0, trim_loop_item.value};
+    l.trim = {v(trim_start_item) / 100.0, v(trim_end_item) / 100.0, v(trim_offset_item) / 100.0, trim_loop_item.value};
     l.width.mode = static_cast<WidthMode>(std::clamp(width_mode_item.value, 0, kWidthModeCount - 1));
-    l.width.start = width_start_item.value / 100.0;
-    l.width.middle = width_middle_item.value / 100.0;
-    l.width.end = width_end_item.value / 100.0;
-    l.width.middle_at = width_middle_at_item.value / 100.0;
+    l.width.start = v(width_start_item) / 100.0;
+    l.width.middle = v(width_middle_item) / 100.0;
+    l.width.end = v(width_end_item) / 100.0;
+    l.width.middle_at = v(width_middle_at_item) / 100.0;
     l.width.profile = static_cast<WidthProfile>(std::clamp(width_profile_item.value, 0, kWidthProfileCount - 1));
-    l.width_along = static_cast<Along>(std::clamp(width_along_item.value, 0, 1));
-    l.color_along = color_basis_item.value == static_cast<int>(Basis::Visible) ? Along::Visible : Along::Whole;
+    l.width_along = static_cast<Along>(std::clamp(width_along_item.value, 0, 2));
+    const auto basis = static_cast<Basis>(color_basis_item.value);
+    l.color_along = basis == Basis::Visible ? Along::Visible : basis == Basis::Dash ? Along::Dash : Along::Whole;
     return l;
 }
+
+Ribbon ribbon_params(const Values& v, Pen pen) { return pen == Pen::Flat ? Ribbon{true, v(twist_start_item), v(twist_end_item)} : Ribbon{}; }
 
 Gradient gradient_params() {
     Gradient g;
@@ -220,6 +229,8 @@ const Ramp& color_ramp(RampCache& cache, const Gradient& key) {
     return cache.ramp;
 }
 
+float color_offset(const Values& v) { return static_cast<float>(std::remainder(v(color_offset_item) / 100.0, 1.0) * (color_mirror_item.value ? 2.0 : 1.0)); }
+
 // 色の置き方。area = 線の全体が入る範囲 (画面の X・Y が基準のとき、その端から端まで)
 expand::ColorLook color_look(const Bounds& area) {
     expand::ColorLook c{expand::kColorAlong, 0, 0, 1, 0, 0, static_cast<expand::uint>(kRampCells), 1};
@@ -233,7 +244,7 @@ expand::ColorLook color_look(const Bounds& area) {
     const double turns = color_mirror_item.value ? 2.0 : 1.0;
     c.mirror = color_mirror_item.value ? 1 : 0;
     c.repeat = static_cast<float>(color_repeat_item.value * turns);
-    c.offset = static_cast<float>(std::remainder(color_offset_item.value / 100.0, 1.0) * turns);
+    c.offset = color_offset({});
     c.glow = static_cast<float>(1.0 + std::max(color_glow_item.value, 0.0));
     return c;
 }
@@ -254,13 +265,25 @@ void log_colors(Instance& inst, const Gradient& g) {
     log_info(line);
 }
 
-// 折れ線は、形か細かさが変わったときだけ作り直す。太さを動かしても、2 倍か半分になるまでは同じものを使う
-const std::vector<FlatContour>& flat_lines(LineCache& cache, const Path& path, double tolerance, float width, const Ribbon& ribbon) {
+double widest_point(const Path& path) {
     float widest = 1.0f;
     for (const Contour& c : path) {
         for (const PathPoint& p : c.points) widest = std::max(widest, p.width);
     }
-    const LineKey key{tolerance, std::exp2(std::ceil(std::log2(std::max(width * widest * 0.5f, 1.0f)))), ribbon};
+    return widest;
+}
+double widest_point(const std::vector<FlatContour>& lines) {
+    double widest = 0;
+    for (const FlatContour& line : lines) {
+        for (const FlatPoint& p : line.points) widest = std::max(widest, p.width);
+    }
+    return widest;
+}
+
+// 折れ線は、形か細かさが変わったときだけ作り直す。太さを動かしても、2 倍か半分になるまでは同じものを使う。
+// reach = 線の芯から、描く所までの距離 (px。点ごとの太さは入れない)
+const std::vector<FlatContour>& flat_lines(LineCache& cache, const Path& path, double tolerance, double reach, const Ribbon& ribbon) {
+    const LineKey key{tolerance, std::exp2(std::ceil(std::log2(std::max(reach * widest_point(path), 1.0)))), ribbon};
     if (!cache.valid || !(cache.key == key) || !same_path(cache.path, path)) {
         cache.valid = false;
         cache.lines = flatten(path, key.tolerance, key.radius, key.ribbon);
@@ -271,33 +294,153 @@ const std::vector<FlatContour>& flat_lines(LineCache& cache, const Path& path, d
     return cache.lines;
 }
 
+// 今の値で描く線。リピーターの「時間」では、これがコピーごとに変わる
+struct Look {
+    StrokeStyle style;
+    Layout layout;
+    Ribbon ribbon;
+    double half = 0;  // 太さの半分 (px)
+    double wide = 1;  // 太さのモードの、一番太い所の倍率
+};
+Look read_look(const Values& v) {
+    Look l;
+    l.style = stroke_style(v);
+    l.layout = layout_params(v);
+    l.layout.dash = dash_params(v, l.style);
+    l.ribbon = ribbon_params(v, l.style.pen);
+    l.half = std::max(static_cast<double>(l.style.width), 0.0) * 0.5;
+    l.wide = widest(l.layout.width);
+    return l;
+}
+
+// 部品が、線のまわり reach より外へどれだけはみ出すか (とがった角と四角い端)
+double overhang(const Bounds& area, const Bounds& mesh) {
+    return std::max({area.left - mesh.left, area.top - mesh.top, mesh.right - area.right, mesh.bottom - area.bottom, 0.0f});
+}
+
+// 描くもの全部
+struct Drawing {
+    StrokeMesh mesh;
+    StrokeStyle style;
+    std::vector<render::Copy> copies;  // 1 本だけなら空
+    bool separate = false;             // コピーごとに形が違う
+    Bounds area;                       // 元の線が入る範囲 (トリムする前。画面の X・Y が基準の色で使う)
+    Bounds bounds;                     // 全部のコピーが入る範囲
+};
+
+render::Copy gpu_copy(const CopyPlace& p) {
+    render::Copy c;
+    const double cosine = std::cos(p.angle) * p.scale, sine = std::sin(p.angle) * p.scale;
+    c.turn[0] = c.turn[3] = static_cast<float>(cosine);
+    c.turn[1] = static_cast<float>(-sine);
+    c.turn[2] = static_cast<float>(sine);
+    c.move[0] = static_cast<float>(p.x);
+    c.move[1] = static_cast<float>(p.y);
+    c.opacity = static_cast<float>(p.opacity);
+    c.width = static_cast<float>(p.width);
+    c.scale = static_cast<float>(p.scale);
+    c.hue = static_cast<float>(p.hue / 360.0);
+    return c;
+}
+
+Drawing compose(LineCache& cache, const LineSource& source, const Look& look, const Repeater& repeater, PastValues& past, double tolerance) {
+    Drawing d;
+    d.style = look.style;
+    const std::vector<CopyPlace> places = place_copies(repeater);
+    if (places.size() == 1) {
+        const std::vector<FlatContour>& lines = flat_lines(cache, source.line, tolerance, look.half * look.wide, look.ribbon);
+        d.mesh = build_mesh(lay_out(lines, look.layout, look.half, tolerance), look.style, tolerance);
+        // 画像の範囲は、トリムする前の線の全体。トリムを動かしても、後ろに付けた効果の基準 (画像の中心と大きさ) が揺れない
+        d.area = d.bounds = line_bounds(lines, std::max(look.half * look.wide * widest_point(lines), 0.5));
+        if (!d.mesh.pieces.empty()) {  // とがった角と四角い端は、はみ出すことがある
+            d.bounds = {std::min(d.bounds.left, d.mesh.bounds.left), std::min(d.bounds.top, d.mesh.bounds.top), std::max(d.bounds.right, d.mesh.bounds.right),
+                        std::max(d.bounds.bottom, d.mesh.bounds.bottom)};
+        }
+        return d;
+    }
+
+    double scale = 1, width = 1, shift = 0;
+    for (const CopyPlace& p : places) {
+        d.copies.push_back(gpu_copy(p));
+        scale = std::max(scale, p.scale);
+        width = std::max(width, p.width);
+        shift = std::max(shift, std::abs(p.parallel));
+        d.separate = d.separate || p.parallel != 0.0 || p.trim != 0.0 || p.time != 0.0;
+    }
+    // 粒の長さは端の丸みを入れて数えるので、太さが変わると芯の長さも変わる
+    d.separate = d.separate || (look.layout.dash.mode != DashMode::None && repeater.width != 1.0);
+    const double fine = tolerance / std::min(scale, 16.0);  // 大きくするコピーでも、曲線がカクカクしないように
+    const std::vector<FlatContour>& lines = flat_lines(cache, source.line, fine, look.half * look.wide * width + shift, look.ribbon);
+    d.area = line_bounds(lines, std::max(look.half * look.wide * widest_point(lines), 0.5));
+    bool any = false;
+    if (!d.separate) {
+        d.style.spread = static_cast<float>(width);
+        d.mesh = build_mesh(lay_out(lines, look.layout, look.half, fine), d.style, fine);
+        const Hull hull(lines);
+        const double reach = std::max(look.half * look.wide * widest_point(lines), 0.5) + (d.mesh.pieces.empty() ? 0.0 : overhang(d.area, d.mesh.bounds));
+        for (const CopyPlace& p : places) hull.add_to(d.bounds, any, reach * std::max(p.width, 0.0), p);
+        return d;
+    }
+
+    const SourceValues now = source_values({});
+    const float offset = color_offset({});
+    const ParallelLines parallel(lines, look.style.join, look.style.miter_limit, fine);
+    const Hull whole(lines);
+    for (std::size_t i = 0; i < places.size(); ++i) {
+        const CopyPlace& p = places[i];
+        const Values v = past.at(p.time);
+        Look own = p.time != 0.0 ? read_look(v) : look;
+        own.layout.trim.offset += p.trim;
+        own.half *= p.width;
+        own.style.width *= static_cast<float>(p.width);
+        d.copies[i].width = 1;
+        d.copies[i].shift = p.time != 0.0 ? color_offset(v) - offset : 0.0f;
+        // 前の時間の線は、形が同じなら今の折れ線を使う
+        std::vector<FlatContour> moved, shifted;
+        const std::vector<FlatContour>* line = &lines;
+        const SourceValues then = p.time != 0.0 ? source_values(v) : now;
+        const bool same = then == now && own.ribbon == look.ribbon;
+        if (!same) {
+            const Path path = source_line(then);
+            moved = flatten(path, fine, (own.half * own.wide + std::abs(p.parallel)) * widest_point(path), own.ribbon);
+            line = &moved;
+        }
+        if (p.parallel != 0.0) {
+            shifted = same ? parallel.at(p.parallel) : ParallelLines(moved, own.style.join, own.style.miter_limit, fine).at(p.parallel);
+            line = &shifted;
+        }
+        const StrokeMesh mesh = build_mesh(lay_out(*line, own.layout, own.half, fine), own.style, fine);
+        if (i == 0) {  // だいたいの大きさを、先に取っておく
+            d.mesh.nodes.reserve(mesh.nodes.size() * places.size() * 5 / 4);
+            d.mesh.pieces.reserve(mesh.pieces.size() * places.size() * 5 / 4);
+        }
+        const double reach = std::max(own.half * own.wide * widest_point(*line), 0.5);
+        const double over = mesh.pieces.empty() ? 0.0 : overhang(line_bounds(*line, reach), mesh.bounds);
+        if (line == &lines) whole.add_to(d.bounds, any, reach + over, p);
+        else Hull(*line).add_to(d.bounds, any, reach + over, p);
+        append_mesh(d.mesh, mesh, static_cast<std::uint32_t>(i));
+    }
+    return d;
+}
+
 bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
     const auto t0 = std::chrono::steady_clock::now();
     const LineSource source = read_line_source();
     const bool best = use_best_quality();
     const double tolerance = best ? 0.05 : 0.1;
-    const StrokeStyle style = stroke_style();
-    const Layout layout = layout_params();
+    const Look look = read_look({});
+    const StrokeStyle& style = look.style;
+    const Layout& layout = look.layout;
+    const Ribbon& ribbon = look.ribbon;
+    const double half = look.half;
     const Gradient gradient = gradient_params();
-    const Ribbon ribbon = style.pen == Pen::Flat ? Ribbon{true, twist_start_item.value, twist_end_item.value} : Ribbon{};
 
     const std::lock_guard lock(g_render_mutex);
     inst.log = log_item.value;
-    const double half = std::max(static_cast<double>(style.width), 0.0) * 0.5, wide = widest(layout.width);
-    const std::vector<FlatContour>& lines = flat_lines(inst.cache, source.line, tolerance, static_cast<float>(style.width * wide), ribbon);
-    const StrokeMesh mesh = build_mesh(lay_out(lines, layout, half, tolerance), style, tolerance);
-
-    // 画像の範囲は、トリムする前の線の全体。トリムを動かしても、後ろに付けた効果の基準 (画像の中心と大きさ) が揺れない
-    double thickest = 0;
-    for (const FlatContour& line : lines) {
-        for (const FlatPoint& p : line.points) thickest = std::max(thickest, p.width);
-    }
-    const Bounds area = line_bounds(lines, std::max(half * wide * thickest, 0.5));
-    Bounds bounds = area;
-    if (!mesh.pieces.empty()) {  // とがった角と四角い端は、はみ出すことがある
-        bounds = {std::min(bounds.left, mesh.bounds.left), std::min(bounds.top, mesh.bounds.top), std::max(bounds.right, mesh.bounds.right),
-                  std::max(bounds.bottom, mesh.bounds.bottom)};
-    }
+    PastValues past(*video);
+    const Drawing drawing = compose(inst.cache, source, look, repeater_params(), past, tolerance);
+    const StrokeMesh& mesh = drawing.mesh;
+    const Bounds& bounds = drawing.bounds;
     Canvas canvas = fit_canvas(bounds, kMargin, kMaxCanvas);
     if (static_cast<std::int64_t>(canvas.width) * canvas.height > static_cast<std::int64_t>(kMaxCanvasBoth) * kMaxCanvasBoth) {
         canvas = fit_canvas(bounds, kMargin, kMaxCanvasBoth);
@@ -315,9 +458,11 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
 
     render::DrawParams params;
     params.mesh = &mesh;
-    params.style = style;
+    params.style = drawing.style;
+    params.copies = drawing.copies;
+    params.separate = drawing.separate;
     params.ramp = &color_ramp(inst.ramp, gradient);
-    params.color = color_look(area);
+    params.color = color_look(drawing.area);
     params.opacity = static_cast<float>(opacity_item.value) / 100.0f;
     // 頼んだ大きさと違う画像が来ても、中心は合わせる
     params.origin_x = static_cast<float>(desc.Width) * 0.5f - static_cast<float>(center_x);
@@ -344,6 +489,7 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
     }
 
     std::wstring warning = source.warning;
+    if (past.failed()) warning += L"リピーターの「時間」で、前の時間の値を読めないので、今の値で描きます。";
     if (canvas.cropped) warning += format(L"線が大きすぎるので、中心のまわり %dx%d px だけを描きます。", canvas.width, canvas.height);
     if (!report.note.empty()) warning += report.note + L"。";
     if (!ok) warning += format(L"描けません (画像 %dx%d): ", canvas.width, canvas.height) + error;
@@ -365,7 +511,7 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
             format_name(desc.Format), static_cast<int>(desc.Format), center_x, center_y, video->scene->is_reference_frame() ? 1 : 0,
             video->anchor ? 1 : 0, marks, source.is_shape ? 0 : std::min(source.path.selected + 1, source.path.count),
             source.is_shape ? 0 : source.path.count, mesh.nodes.size(), mesh.pieces.size(), report.samples, params.scale * params.scale, report.drawn_tiles,
-            report.tiles, static_cast<double>(report.memory) / 1048576.0, shaders.loaded, shaders.compiled);
+            report.tiles, static_cast<double>(report.memory) / 1048576.0, shaders.loaded, shaders.compiled) + repeat_label();
         log_colors(inst, gradient);
         if (now != inst.last_line) {  // 何も変わっていなければ出さない
             inst.last_line = now;

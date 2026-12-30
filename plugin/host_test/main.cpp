@@ -1,7 +1,8 @@
 // 仮の本体で stroke.aux2 を動かすテスト
 //
-//   stroke_host_test.exe [--part shape|style|path] [--out DIR] [--plugin FILE] [--built-in]
-//     --part     shape = 線の形 (S1) まで、style = 太さ・色・トリム (S2)、path = パスの編集 (S3)。無ければ全部
+//   stroke_host_test.exe [--part shape|style|path|repeat|limits] [--out DIR] [--plugin FILE] [--built-in]
+//     --part     shape = 線の形 (S1) まで、style = 太さ・色・トリム (S2)、path = パスの編集 (S3)、
+//                repeat = 破線・リピーター (S4)、limits = その無茶な値と重さ。無ければ全部
 //     --out      描いた絵 (PNG) を書く所
 //     --plugin   読み込む .aux2 (既定: この exe の隣の stroke.aux2)
 //     --built-in シェーダがビルド時に作ったものでなければ失敗にする (CI の Windows 用)
@@ -47,8 +48,11 @@ int main() {
         std::printf("動かせません: %s\n", error.c_str());
         return 2;
     }
-    if (part == L"style" || part == L"path") {
-        part == L"style" ? style_scenes(host) : path_scenes(host);
+    if (part == L"style" || part == L"path" || part == L"repeat" || part == L"limits") {
+        if (part == L"style") style_scenes(host);
+        else if (part == L"path") path_scenes(host);
+        else if (part == L"repeat") repeat_scenes(host);
+        else repeat_limits(host);
         host.unload();
         std::printf("%d 個の確認のうち %d 個が NG\n", g_checks, g_failures);
         return g_failures ? 1 : 0;
@@ -533,6 +537,8 @@ int main() {
         host.set_data(L"形1", &(data = kPlaced), sizeof(data));
         style_scenes(host);
         path_scenes(host);
+        repeat_scenes(host);
+        repeat_limits(host);
     }
     host.unload();
     std::printf("%d 個の確認のうち %d 個が NG (1 回の描画と読み戻し %.2f ms、WARP)\n", g_checks, g_failures, ms);

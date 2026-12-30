@@ -5,50 +5,15 @@
 #include <iterator>
 #include <utility>
 
+#include "line_slice.hpp"
+
 namespace stroke {
+
+using namespace slicing;
 
 namespace {
 
-constexpr double kSnap = 1e-4;       // 切る所が折れ線の点にこれより近ければ、その点で切る (px)
 constexpr double kCloseEnough = 0.25;  // 閉じ目の太さの差がこれ以下なら、つながった線とみなす (px)
-
-// 線の一部。[from, to] は線の上の場所 (px)、[seen_from, seen_to] は見えている範囲の中での位置 (0〜1)
-struct Part {
-    double from = 0, to = 0;
-    double seen_from = 0, seen_to = 1;
-};
-
-// part の点。marks (小さい順、px) の場所にも点を足す
-std::vector<FlatPoint> slice(const std::vector<FlatPoint>& pts, const Part& part, const std::vector<double>& marks) {
-    std::vector<FlatPoint> out;
-    const auto last = [&] { return out.back().s; };
-    std::size_t i = 0;
-    while (i + 2 < pts.size() && pts[i + 1].s <= part.from + kSnap) ++i;
-    // 始まり。折れ線の点の上なら、その点をそのまま使う (角の向きが残る)
-    if (part.from - pts[i].s <= kSnap) out.push_back(pts[i]);
-    else if (pts[i + 1].s - part.from <= kSnap) out.push_back(pts[++i]);
-    else out.push_back(between(pts[i], pts[i + 1], part.from));
-    auto mark = std::upper_bound(marks.begin(), marks.end(), last() + kSnap);
-    const auto add_marks = [&](const FlatPoint& a, const FlatPoint& b, double until) {
-        for (; mark != marks.end() && *mark < until - kSnap; ++mark) {
-            // とても短い線では、間を空ける
-            if (*mark - last() > 0.02) out.push_back(between(a, b, *mark));
-        }
-    };
-    for (; i + 1 < pts.size(); ++i) {
-        const FlatPoint &a = pts[i], &b = pts[i + 1];
-        const bool finish = b.s >= part.to - kSnap;
-        add_marks(a, b, finish ? part.to : b.s);
-        if (!finish) {
-            if (b.s > last()) out.push_back(b);
-            continue;
-        }
-        if (std::abs(b.s - part.to) <= kSnap) out.push_back(b);
-        else if (part.to - last() > 0.0) out.push_back(between(a, b, part.to));
-        break;
-    }
-    return out;
-}
 
 std::vector<Part> visible_parts(const Trim& trim, double length, bool& whole) {
     const auto sane = [](double v, double fallback) { return std::isfinite(v) ? v : fallback; };
@@ -65,14 +30,51 @@ std::vector<Part> visible_parts(const Trim& trim, double length, bool& whole) {
         return {{from * length, to * length, 0.0, 1.0}};
     }
     a -= std::floor(a);
-    if (a < 1e-9 || a > 1.0 - 1e-9) a = 0.0;  // 1 周ちょうどのずらしで、とても短い切れ端を作らない
+    if (a * length < 1e-3 || (1.0 - a) * length < 1e-3) a = 0.0;  // 1 周ちょうどのずらしで、とても短い切れ端を作らない
     whole = size >= 1.0;
     if (a + size <= 1.0 + 1e-9) return {{a * length, std::min(a + size, 1.0) * length, 0.0, 1.0}};
     const double first = (1.0 - a) / size;
     return {{a * length, length, 0.0, first}, {0.0, (a + size - 1.0) * length, first, 1.0}};
 }
 
-// a の終わりと b の始まりが同じ場所のとき、1 本につなぐ
+}  // namespace
+
+namespace slicing {
+
+std::vector<FlatPoint> slice(const std::vector<FlatPoint>& pts, double from, double to, const std::vector<double>& marks) {
+    std::vector<FlatPoint> out;
+    const auto last = [&] { return out.back().s; };
+    // from のすぐ手前の点 (最後の 1 つ手前まで)
+    const auto past = std::partition_point(pts.begin() + 1, pts.end() - 1, [&](const FlatPoint& p) { return p.s <= from + kSnap; });
+    std::size_t i = static_cast<std::size_t>(past - pts.begin()) - 1;
+    const auto after = std::partition_point(past, pts.end(), [&](const FlatPoint& p) { return p.s < to; });
+    out.reserve(static_cast<std::size_t>(after - past) + 3 + marks.size());
+    // 始まり。折れ線の点の上なら、その点をそのまま使う (角の向きが残る)
+    if (from - pts[i].s <= kSnap) out.push_back(pts[i]);
+    else if (pts[i + 1].s - from <= kSnap) out.push_back(pts[++i]);
+    else out.push_back(between(pts[i], pts[i + 1], from));
+    auto mark = std::upper_bound(marks.begin(), marks.end(), last() + kSnap);
+    const auto add_marks = [&](const FlatPoint& a, const FlatPoint& b, double until) {
+        for (; mark != marks.end() && *mark < until - kSnap; ++mark) {
+            // とても短い線では、間を空ける
+            if (*mark - last() > 0.02) out.push_back(between(a, b, *mark));
+        }
+    };
+    for (; i + 1 < pts.size(); ++i) {
+        const FlatPoint &a = pts[i], &b = pts[i + 1];
+        const bool finish = b.s >= to - kSnap;
+        add_marks(a, b, finish ? to : b.s);
+        if (!finish) {
+            if (b.s > last()) out.push_back(b);
+            continue;
+        }
+        if (std::abs(b.s - to) <= kSnap) out.push_back(b);
+        else if (to - last() > 0.0) out.push_back(between(a, b, to));
+        break;
+    }
+    return out;
+}
+
 void join_onto(std::vector<FlatPoint>& a, const std::vector<FlatPoint>& b) {
     FlatPoint& seam = a.back();
     const FlatPoint& next = b.front();
@@ -83,7 +85,6 @@ void join_onto(std::vector<FlatPoint>& a, const std::vector<FlatPoint>& b) {
     a.insert(a.end(), b.begin() + 1, b.end());
 }
 
-// 長さを、初めの点から数え直す
 FlatContour finish(std::vector<FlatPoint> pts, bool closed) {
     double s = 0.0, before = pts.front().s;
     for (FlatPoint& p : pts) {
@@ -94,11 +95,17 @@ FlatContour finish(std::vector<FlatPoint> pts, bool closed) {
     return {std::move(pts), closed};
 }
 
-}  // namespace
+}  // namespace slicing
 
-std::vector<FlatContour> lay_out(const std::vector<FlatContour>& lines, const Layout& layout, double half_width, double tolerance) {
+std::vector<FlatContour> lay_out(const std::vector<FlatContour>& lines, const Layout& wanted, double half_width, double tolerance) {
+    Layout layout = wanted;
+    if (layout.dash.mode == DashMode::None) {  // 粒が無ければ、「破線ごと」は線全体が 1 粒
+        if (layout.width_along == Along::Dash) layout.width_along = Along::Whole;
+        if (layout.color_along == Along::Dash) layout.color_along = Along::Whole;
+    }
     std::vector<FlatContour> out;
     const std::vector<double> knots = width_knots(layout.width, half_width, tolerance);
+    const double first_width = width_at(layout.width, 0.0), last_width = width_at(layout.width, 1.0);
     for (const FlatContour& line : lines) {
         if (line.points.empty()) continue;
         const double length = line.points.back().s;
@@ -111,22 +118,35 @@ std::vector<FlatContour> lay_out(const std::vector<FlatContour>& lines, const La
             out.push_back(std::move(dot));
             continue;
         }
-        // 全部が見えていて、どちらも「パス全体」が基準なら、ずらしても絵は変わらない
-        if (whole && line.closed && layout.width_along == Along::Whole && layout.color_along == Along::Whole) parts = {{0.0, length, 0.0, 1.0}};
+        // 全部が見えていて、どちらも「見えている範囲」が基準でないなら、ずらしても絵は変わらない
+        if (whole && line.closed && layout.width_along != Along::Visible && layout.color_along != Along::Visible) parts = {{0.0, length, 0.0, 1.0}};
+
+        double fade = 1.0;
+        if (layout.dash.mode != DashMode::None) {
+            const double head = line.points.front().width * half_width, tail = line.points.back().width * half_width;
+            const DashSlots slots = dash_slots(layout.dash, length, line.closed, layout.dash.start_cap ? head * first_width : 0.0,
+                                               layout.dash.end_cap ? tail * last_width : 0.0, half_width * 2.0);
+            if (!slots.solid) {
+                // 閉じた線は、太さが合えば、閉じ目をまたいで粒をつなぐ
+                const bool level = std::abs(first_width - last_width) * head <= kCloseEnough;
+                const bool joined = line.closed && (layout.width_along != Along::Whole || level);
+                if (joined && parts.size() == 2) parts = {{parts[0].from, parts[0].to + parts[1].to, 0.0, 1.0}};
+                add_dashes(out, line, layout, slots, parts, joined && whole && (layout.width_along != Along::Visible || level), joined, knots, half_width);
+                continue;
+            }
+            fade = slots.cover;
+        }
 
         std::vector<std::vector<FlatPoint>> pieces;
         for (const Part& part : parts) {
-            const auto seen = [&](double s) { return part.seen_from + (part.seen_to - part.seen_from) * (s - part.from) / (part.to - part.from); };
             std::vector<double> marks;
-            for (const double t : knots) {
-                if (layout.width_along == Along::Whole) marks.push_back(t * length);
-                else marks.push_back(part.from + (t - part.seen_from) / (part.seen_to - part.seen_from) * (part.to - part.from));
-            }
-            std::vector<FlatPoint> pts = slice(line.points, part, marks);
+            for (const double t : knots) marks.push_back(layout.width_along == Along::Visible ? part.place(t) : t * length);
+            std::vector<FlatPoint> pts = slice(line.points, part.from, part.to, marks);
             for (FlatPoint& p : pts) {
-                const double path_at = std::clamp(p.s / length, 0.0, 1.0), seen_at = std::clamp(seen(p.s), 0.0, 1.0);
-                p.width *= width_at(layout.width, layout.width_along == Along::Whole ? path_at : seen_at);
-                p.at_in = p.at_out = layout.color_along == Along::Whole ? path_at : seen_at;
+                const double path_at = std::clamp(p.s / length, 0.0, 1.0), seen_at = std::clamp(part.seen(p.s), 0.0, 1.0);
+                p.width *= width_at(layout.width, layout.width_along == Along::Visible ? seen_at : path_at);
+                p.at_in = p.at_out = layout.color_along == Along::Visible ? seen_at : path_at;
+                p.fade = fade;
             }
             pieces.push_back(std::move(pts));
         }

@@ -145,6 +145,21 @@ bool edit_set_value(EFFECT_HANDLE effect, LPCWSTR name, LPCSTR value) {
     return true;
 }
 
+// 描画の中から、前の時間の値を聞く関数
+bool past_info(EFFECT_HANDLE effect, LPCWSTR name, TRACK_INFO* info, int size) {
+    if (effect != kEffect || size != static_cast<int>(sizeof(TRACK_INFO)) || !g_now.host->item<FILTER_ITEM_TRACK>(name)) return false;
+    *info = {};
+    if (g_now.host->moves.count(name) > 0) info->mode = L"直線移動";
+    return true;
+}
+bool past_value(EFFECT_HANDLE effect, LPCWSTR name, double frame, double* value) {
+    const auto move = g_now.host->moves.find(name);
+    if (effect != kEffect || g_now.host->no_past || move == g_now.host->moves.end()) return false;
+    ++g_now.host->asked;
+    *value = move->second(frame);
+    return true;
+}
+
 void log_line(LOG_HANDLE*, LPCWSTR message) { g_now.host->log.emplace_back(message); }
 void warn_line(LOG_HANDLE*, LPCWSTR message) { g_now.host->warnings.emplace_back(message); }
 
@@ -257,6 +272,10 @@ void FakeHost::reset() {
     }
     use_own_data();
     hold(false, false);
+    moves.clear();
+    frame = 0;
+    asked = 0;
+    no_past = false;
     log.clear();
     warnings.clear();
     writes = 0;
@@ -291,8 +310,8 @@ void FakeHost::set_data(const wchar_t* name, void* data, int size) {
 }
 
 Frame FakeHost::render(bool with_anchor) {
-    Frame frame;
-    g_now.frame = &frame;
+    Frame result;
+    g_now.frame = &result;
     g_now.image.Reset();
     SCENE_INFO scene{};
     scene.width = 1920;
@@ -303,6 +322,16 @@ Frame FakeHost::render(bool with_anchor) {
     OBJECT_INFO object{};
     object.id = object.effect_id = 1;
     object.num = 1;
+    object.frame = frame;
+    object.frame_total = 300;
+    object.time = frame / 60.0;
+    object.time_total = 5.0;
+    object.handle = kObject;
+    object.effect_handle = kEffect;
+    for (const auto& [name, move] : moves) item<FILTER_ITEM_TRACK>(name.c_str())->value = move(frame);
+    EDIT_SECTION edit{};
+    edit.get_effect_track_info = past_info;
+    edit.get_effect_track_value = past_value;
     ANCHOR_HANDLE anchor{};
     anchor.set_anchor_move_point = anchor_move_point;
     anchor.set_anchor_move_point_param = anchor_move_point_param;
@@ -314,17 +343,18 @@ Frame FakeHost::render(bool with_anchor) {
     FILTER_PROC_VIDEO video{};
     video.scene = &scene;
     video.object = &object;
-    video.param = &frame.param;
+    video.edit = &edit;
+    video.param = &result.param;
     video.set_image_data = set_image_data;
     video.get_image_texture2d = get_image_texture2d;
     video.anchor = with_anchor ? &anchor : nullptr;
     video.userdata = userdata_;
-    frame.param = {0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 1};
-    frame.ok = table_->func_proc_video(&video);
-    if (g_now.image) frame.picture = read_back(device_.Get(), context_.Get(), g_now.image.Get());
+    result.param = {0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 1};
+    result.ok = table_->func_proc_video(&video);
+    if (g_now.image) result.picture = read_back(device_.Get(), context_.Get(), g_now.image.Get());
     g_now.image.Reset();
     g_now.frame = nullptr;
-    return frame;
+    return result;
 }
 
 const Anchor* Frame::find(int index) const {

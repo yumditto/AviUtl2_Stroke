@@ -233,4 +233,10 @@ Rgba ramp_color(const Ramp& ramp, const expand::ColorLook& look, float at, float
     return {out[0], out[1], out[2], out[3]};
 }
 
+Rgba turned_hue(const Rgba& c, float degrees) {
+    if (!(c.a > 0.0f)) return c;
+    const expand::Tint t = expand::turned_hue({c.r / c.a, c.g / c.a, c.b / c.a}, degrees / 360.0f);
+    return {t.r * c.a, t.g * c.a, t.b * c.a, c.a};
+}
+
 }  // namespace stroke
