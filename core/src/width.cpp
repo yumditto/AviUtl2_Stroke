@@ -48,7 +48,8 @@ double smooth_through(std::span<const Knot> k, double t) {
 double profile_at(WidthProfile profile, double t) {
     switch (profile) {
         case WidthProfile::Tear: return t * t * (3.0 - 2.0 * t);  // 細い尾から、丸い頭へ
-        case WidthProfile::Leaf: return std::sin(kPi * t);        // 両端がとがり、真ん中が太い
+        case WidthProfile::Leaf:  // 根元は丸く、始点から 3/8 の所が一番太く、先はとがる
+            return std::pow(t, 0.75) * std::pow(1.0 - t, 1.25) / (std::pow(0.375, 0.75) * std::pow(0.625, 1.25));
         case WidthProfile::Brush: {                               // 押さえて入り、少し細くなり、払って終わる
             static constexpr Knot k[] = {{0.0, 0.62}, {0.14, 1.0}, {0.45, 0.66}, {0.75, 0.58}, {1.0, 0.0}};
             return smooth_through(k, t);

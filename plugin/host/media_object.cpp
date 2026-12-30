@@ -97,6 +97,13 @@ auto group_color = FILTER_ITEM_GROUP(L"色");
 using ColorList = FILTER_ITEM_COLOR_LIST<kMaxColors>;
 auto color_item = ColorList(L"色", FILTER_ITEM_COLOR_LIST_FLAG::USE_POSITION | FILTER_ITEM_COLOR_LIST_FLAG::USE_ALPHA_CHANNEL,
                             PIXEL_RGBA::FROM_CODE(0xffffff));
+// オンなら、リストの位置を使わず、色の数で等間隔に並べる。色を足すたびに位置を直さなくてよい
+auto color_even_item = FILTER_ITEM_CHECK(L"色::等間隔", true);
+// 色リストは中間点で動かせないので、2 つの並びの間を割合 (トラックバー) で動かす (docs/PROJECT.md 9.2 の 6)
+auto color_second_use_item = FILTER_ITEM_CHECK(L"色::色2を使う", false);
+auto color_second_item = ColorList(L"色::色2", FILTER_ITEM_COLOR_LIST_FLAG::USE_POSITION | FILTER_ITEM_COLOR_LIST_FLAG::USE_ALPHA_CHANNEL,
+                                   PIXEL_RGBA::FROM_CODE(0xffffff));
+auto color_morph_item = FILTER_ITEM_TRACK(L"色::色2の割合", 0.0, 0.0, 100.0, 0.01);
 // 番号 2 は「破線ごと」(S4)、5 は「奥行き Z」(S6) のために空けておく
 enum class Basis : int { Whole = 0, Visible = 1, ScreenX = 3, ScreenY = 4 };
 FILTER_ITEM_SELECT::ITEM basis_list[] = {{L"パス全体", static_cast<int>(Basis::Whole)},
@@ -166,6 +173,8 @@ Hide hides[] = {
     {L"太さ::終点", L"太さ::モード", kEqual, static_cast<int>(WidthMode::Profile)},
     {L"太さ::プロファイル", L"太さ::モード", kOther, static_cast<int>(WidthMode::Profile)},
     {L"太さ::範囲", L"太さ::モード", kEqual, static_cast<int>(WidthMode::Constant)},
+    {L"色::色2", L"色::色2を使う", kEqual, 0},
+    {L"色::色2の割合", L"色::色2を使う", kEqual, 0},
 };
 
 void* items[] = {
@@ -174,7 +183,8 @@ void* items[] = {
     &group_line, &width_item, &pen_item, &start_cap_item, &end_cap_item, &join_item, &miter_limit_item, &opacity_item,         //
     &group_width, &width_mode_item, &width_start_item, &width_middle_item, &width_middle_at_item, &width_end_item,             //
     &width_profile_item, &width_along_item,                                                                                    //
-    &group_color, &color_item, &color_basis_item, &color_offset_item, &color_repeat_item, &color_mirror_item, &color_loop_item, //
+    &group_color, &color_item, &color_even_item, &color_second_use_item, &color_second_item, &color_morph_item,                 //
+    &color_basis_item, &color_offset_item, &color_repeat_item, &color_mirror_item, &color_loop_item, //
     &color_blend_item, &color_mix_item, &color_hue_item, &color_glow_item,                                                     //
     &group_trim, &trim_start_item, &trim_end_item, &trim_offset_item, &trim_loop_item,                                         //
     &group_draw, &quality_item, &log_item,                                                                                     //
@@ -182,9 +192,9 @@ void* items[] = {
     // 隠す条件は最後に置く (昔の本体に、これより後ろの項目の値が渡らない不具合があった)
     &hides[0], &hides[1], &hides[2], &hides[3], &hides[4], &hides[5], &hides[6], &hides[7], &hides[8], &hides[9], &hides[10],
     &hides[11], &hides[12], &hides[13], &hides[14], &hides[15], &hides[16], &hides[17], &hides[18], &hides[19], &hides[20],
-    &hides[21], &hides[22], &hides[23], &hides[24], &hides[25], &hides[26], nullptr,
+    &hides[21], &hides[22], &hides[23], &hides[24], &hides[25], &hides[26], &hides[27], &hides[28], nullptr,
 };
-static_assert(std::size(hides) == 27);
+static_assert(std::size(hides) == 29);
 
 EDIT_HANDLE* g_edit = nullptr;
 
@@ -256,14 +266,23 @@ Layout layout_params() {
     return l;
 }
 
+ColorStops color_stops(const ColorList& item) {
+    ColorStops s;
+    s.count = std::clamp(item.num, 0, kMaxColors);
+    for (int i = 0; i < s.count; ++i) {
+        const ColorList::VALUE& v = item.value[i];
+        s.stops[static_cast<std::size_t>(i)] = {v.get_position() / 100.0f, v.color.r, v.color.g, v.color.b, v.color.a};
+    }
+    s.count = std::max(s.count, 1);  // 色が無ければ白
+    return s;
+}
+
 Gradient gradient_params() {
     Gradient g;
-    g.count = std::clamp(color_item.num, 0, kMaxColors);
-    for (int i = 0; i < g.count; ++i) {
-        const ColorList::VALUE& v = color_item.value[i];
-        g.stops[static_cast<std::size_t>(i)] = {v.get_position() / 100.0f, v.color.r, v.color.g, v.color.b, v.color.a};
-    }
-    g.count = std::max(g.count, 1);  // 色が無ければ白
+    static_cast<ColorStops&>(g) = color_stops(color_item);
+    g.even = color_even_item.value;
+    g.morph = color_second_use_item.value ? static_cast<float>(color_morph_item.value) / 100.0f : 0.0f;
+    if (g.morph > 0.0f) g.second = color_stops(color_second_item);
     g.mix = static_cast<ColorMix>(std::clamp(color_mix_item.value, 0, kColorMixCount - 1));
     g.blend = static_cast<float>(color_blend_item.value) / 100.0f;
     g.hue = static_cast<float>(std::remainder(color_hue_item.value, 360.0));
@@ -299,12 +318,21 @@ expand::ColorLook color_look(const Bounds& area) {
     return c;
 }
 
-// 確かめること 6 (色の並びを中間点で動かせるか) のため、値を全部出す
+// 色の並びの値を全部出す (本体が色を足したときの位置も分かる)
 void log_colors(Instance& inst, const Gradient& g) {
-    std::wstring line = format(L"色 %d個", color_item.num);
-    for (int i = 0; i < std::clamp(color_item.num, 0, kMaxColors); ++i) {
-        const ColorList::VALUE& v = color_item.value[i];
-        line += format(L" [%02x%02x%02x α%d 位置%.2f%ls]", v.color.r, v.color.g, v.color.b, v.color.a, v.get_position(), v.is_undefined ? L" 未指定" : L"");
+    std::wstring line;
+    const auto add = [&](const wchar_t* name, const ColorList& item) {
+        line += format(L"%ls %d個", name, item.num);
+        for (int i = 0; i < std::clamp(item.num, 0, kMaxColors); ++i) {
+            const ColorList::VALUE& v = item.value[i];
+            line += format(L" [%02x%02x%02x α%d 位置%.2f%ls]", v.color.r, v.color.g, v.color.b, v.color.a, v.get_position(), v.is_undefined ? L" 未指定" : L"");
+        }
+    };
+    add(L"色", color_item);
+    line += format(L" 等間隔=%d", color_even_item.value ? 1 : 0);
+    if (color_second_use_item.value) {
+        add(L" 色2", color_second_item);
+        line += format(L" 割合=%.2f", color_morph_item.value);
     }
     line += format(L" 基準=%d オフセット=%.2f 繰り返し=%.2f ミラー=%d ループ=%d ブレンド=%.1f 補間=%d 色相=%.1f 発光=%.2f", color_basis_item.value,
                    color_offset_item.value, color_repeat_item.value, color_mirror_item.value ? 1 : 0, color_loop_item.value ? 1 : 0,

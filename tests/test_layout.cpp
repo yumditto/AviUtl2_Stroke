@@ -1,5 +1,6 @@
 #include <doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <initializer_list>
 #include <limits>
@@ -239,7 +240,7 @@ TEST_CASE("太さが変わる線の形: 曲線の上に、その場所の太さ�
 }
 
 TEST_CASE("ペン「平」: 線に垂直な幅になる") {
-    // まっすぐな線の上で太さが 0 → 100% → 0 (葉) に変わる。上の縁の高さが、その場所の太さの半分と同じ
+    // まっすぐな線の上で太さが 0 → 100% → 0 (葉) に変わる。縁の高さが、その場所の太さの半分と同じ
     Layout l;
     l.width = {WidthMode::Profile, 1, 1, 1, 0.5, WidthProfile::Leaf};
     StrokeStyle style;
@@ -247,9 +248,10 @@ TEST_CASE("ペン「平」: 線に垂直な幅になる") {
     style.pen = Pen::Flat;
     const StrokeMesh mesh = build_mesh(lay_out(flatten(kLine, 0.05, 40), l, 40, 0.05), style, 0.05);
     const auto truth = [&](double x, double y) {
-        if (x < 0 || x > 100) return std::max(x < 0 ? -x : x - 100, 0.0) + std::max(std::abs(y) - 0.5, 0.0) - 0.5;
-        const double slope = 40 * 3.14159265 * std::cos(3.14159265 * x / 100) / 100;
-        return (std::abs(y) - std::max(40 * width_at(l.width, x / 100), 0.5)) / std::sqrt(1 + slope * slope);
+        if (x < 0 || x > 100) return std::hypot(x < 0 ? -x : x - 100, y) - 0.5;  // 端は、一番細い 1px の丸
+        const auto half = [&](double at) { return std::max(40 * width_at(l.width, std::clamp(at / 100, 0.0, 1.0)), 0.5); };
+        const double slope = (half(x + 0.01) - half(x - 0.01)) / 0.02;
+        return (std::abs(y) - half(x)) / std::sqrt(1 + slope * slope);
     };
     const Mismatch m = compare(cover(mesh, style, 0.43f), truth, 0.15);
     CAPTURE(m.x);

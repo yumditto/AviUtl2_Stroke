@@ -32,13 +32,20 @@ struct ColorStop {
     bool operator==(const ColorStop&) const = default;
 };
 
-struct Gradient {
+struct ColorStops {
     std::array<ColorStop, kMaxColors> stops{};
     int count = 1;
+    bool operator==(const ColorStops&) const = default;
+};
+
+struct Gradient : ColorStops {
     ColorMix mix = ColorMix::Oklab;
     float blend = 1;  // 0 = 境目がくっきりした縞、1 = なめらか
     float hue = 0;    // 全部の色の色相をずらす (度)
     bool loop = false;  // 終わりの色から初めの色へつなぐ
+    bool even = false;  // 位置を使わず、並びの順のまま等間隔にする
+    ColorStops second;  // 色2。位置の順に 1 つずつ組にして、色と位置の両方を混ぜる
+    float morph = 0;    // 色2 の割合 (0〜1)
     bool operator==(const Gradient&) const = default;
 };
 

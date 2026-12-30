@@ -1,7 +1,9 @@
 #include <doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 #include "stroke/color.hpp"
 #include "stroke/gradient.hpp"
@@ -148,6 +150,84 @@ TEST_CASE("色: 色相・並びの順・位置が全部同じとき") {
     near(color_at(same, 0), 1, 0, 0, 1);
     near(color_at(same, 0.5), 0, 1, 0, 1);
     near(color_at(same, 1), 0, 0, 1, 1);
+}
+
+TEST_CASE("色: 等間隔にすると、位置を使わずに並びの順で割り当てる") {
+    // 本体が 3 色目を足したときの位置 (実機のログ)
+    Gradient g = gradient({{0.0f, 255, 0, 0}, {0.3333f, 0, 255, 0}, {0.6667f, 0, 0, 255}});
+    g.even = true;
+    near(color_at(g, 0), 1, 0, 0, 1);
+    near(color_at(g, 0.5), 0, 1, 0, 1);
+    near(color_at(g, 1), 0, 0, 1, 1);
+    // ループでは、終わりから初めへの間隔も同じ
+    g.loop = true;
+    for (int i = 0; i < 3; ++i) near(color_at(g, i / 3.0), i == 0, i == 1, i == 2, 1);
+    g.mix = ColorMix::Linear;
+    near(color_at(g, 5 / 6.0), 0.5, 0, 0.5, 1);
+    // 1 色・壊れた位置
+    Gradient one = gradient({kBlue});
+    one.even = true;
+    near(color_at(one, 0.3), 0, 0, 1, 1);
+}
+
+TEST_CASE("色2: 数が同じなら、位置と色が割合の分だけ動く") {
+    Gradient g = gradient({{0.1f, 255, 0, 0}, {0.3f, 0, 255, 0}, {0.9f, 0, 0, 255}});
+    g.second = gradient({{0.1f, 255, 0, 0}, {0.7f, 0, 255, 0}, {1.0f, 0, 0, 255}});
+    for (const float t : {0.0f, 0.25f, 0.5f, 1.0f}) {
+        CAPTURE(t);
+        g.morph = t;
+        for (const bool loop : {false, true}) {
+            g.loop = loop;
+            near(color_at(g, 0.1), 1, 0, 0, 1);
+            if (!loop) near(color_at(g, 0.3 + 0.4 * static_cast<double>(t)), 0, 1, 0, 1, 1e-3);
+        }
+    }
+    // 色も混ざる
+    Gradient c = gradient({kRed});
+    c.mix = ColorMix::Linear;
+    c.second = gradient({kBlue});
+    c.morph = 0.25f;
+    near(color_at(c, 0.5), 0.75, 0, 0.25, 1);
+}
+
+TEST_CASE("色2: 数が違っても、0% は色、100% は色2 と同じで、途中で急に変わらない") {
+    const Gradient a = gradient({{0.0f, 255, 0, 0}, {0.4f, 250, 240, 30}, {1.0f, 0, 60, 255}});
+    const Gradient b = gradient({{0.1f, 20, 220, 90}, {0.2f, 255, 255, 255, 0}, {0.5f, 90, 0, 255}, {0.8f, 0, 0, 0}, {0.9f, 250, 100, 0}});
+    const Gradient one = gradient({{0.5f, 10, 200, 250}});
+    const auto apart = [](const Rgba& x, const Rgba& y) {
+        return std::max({std::abs(x.r - y.r), std::abs(x.g - y.g), std::abs(x.b - y.b), std::abs(x.a - y.a)});
+    };
+    const std::pair<Gradient, Gradient> pairs[] = {{a, b}, {b, a}, {a, one}, {one, b}};
+    for (const auto& [from, to] : pairs) {
+        for (int k = 0; k < kColorMixCount * 4; ++k) {
+            CAPTURE(k);
+            Gradient g = from, first = from, last = to;
+            g.second = to;
+            for (Gradient* x : {&g, &first, &last}) {
+                x->mix = static_cast<ColorMix>(k / 4);
+                x->loop = (k & 1) != 0;
+                x->even = (k & 2) != 0;
+            }
+            float ends = 0, jump = 0;
+            for (int i = 0; i <= 50; ++i) {
+                const double t = i / 50.0 + 0.003;
+                g.morph = 1e-6f;
+                ends = std::max(ends, apart(color_at(g, t), color_at(first, t)));
+                g.morph = 1.0f - 1e-6f;
+                ends = std::max(ends, apart(color_at(g, t), color_at(last, t)));
+                g.morph = 0.0f;
+                Rgba before = color_at(g, t);
+                for (int m = 1; m <= 400; ++m) {
+                    g.morph = static_cast<float>(m) / 400.0f;
+                    const Rgba now = color_at(g, t);
+                    jump = std::max(jump, apart(before, now));
+                    before = now;
+                }
+            }
+            CHECK(ends < 1e-3f);
+            CHECK(jump < 0.06f);
+        }
+    }
 }
 
 TEST_CASE("表: 画素の幅の中の平均が、細かく調べた平均と同じ") {

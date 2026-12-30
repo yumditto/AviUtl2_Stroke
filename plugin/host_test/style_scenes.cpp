@@ -9,10 +9,10 @@ namespace {
 
 struct Items {
     FILTER_ITEM_SELECT *source, *shape, *start_cap, *end_cap, *join, *pen, *mode, *profile, *width_along, *basis, *mix, *quality;
-    FILTER_ITEM_TRACK *shape_width, *shape_height, *width, *opacity, *start, *middle, *middle_at, *end, *offset, *repeat, *blend, *hue, *glow, *trim_start,
+    FILTER_ITEM_TRACK *shape_width, *shape_height, *width, *opacity, *start, *middle, *middle_at, *end, *offset, *repeat, *blend, *hue, *glow, *morph, *trim_start,
         *trim_end, *trim_offset;
-    FILTER_ITEM_CHECK *mirror, *loop, *trim_loop, *log;
-    ColorList* color;
+    FILTER_ITEM_CHECK *even, *second_use, *mirror, *loop, *trim_loop, *log;
+    ColorList *color, *second;
     bool ok = true;
 
     explicit Items(FakeHost& host) {
@@ -39,6 +39,10 @@ struct Items {
         get(profile, L"太さ::プロファイル");
         get(width_along, L"太さ::範囲");
         get(color, L"色");
+        get(even, L"色::等間隔");
+        get(second_use, L"色::色2を使う");
+        get(second, L"色::色2");
+        get(morph, L"色::色2の割合");
         get(basis, L"色::基準");
         get(offset, L"色::オフセット");
         get(repeat, L"色::繰り返し");
@@ -65,11 +69,12 @@ struct Items {
         join->value = 1;
         opacity->value = start->value = middle->value = blend->value = trim_end->value = 100;
         middle_at->value = 50;
-        end->value = offset->value = hue->value = glow->value = trim_start->value = trim_offset->value = 0;
+        end->value = morph->value = offset->value = hue->value = glow->value = trim_start->value = trim_offset->value = 0;
         repeat->value = 1;
-        mirror->value = loop->value = log->value = false;
+        even->value = second_use->value = mirror->value = loop->value = log->value = false;
         trim_loop->value = true;
         set_colors(color, {{0xffffff}});
+        set_colors(second, {{0xffffff}});
     }
 
     StrokeStyle style() const {
@@ -90,12 +95,22 @@ struct Items {
         l.color_along = basis->value == 1 ? Along::Visible : Along::Whole;
         return l;
     }
+    static ColorStops stops(const ColorList& list) {
+        ColorStops s;
+        s.count = list.num;
+        for (int i = 0; i < list.num; ++i) {
+            const ColorList::VALUE& v = list.value[i];
+            s.stops[static_cast<std::size_t>(i)] = {v.get_position() / 100, v.color.r, v.color.g, v.color.b, v.color.a};
+        }
+        return s;
+    }
     Gradient gradient() const {
         Gradient g;
-        g.count = color->num;
-        for (int i = 0; i < color->num; ++i) {
-            const ColorList::VALUE& v = color->value[i];
-            g.stops[static_cast<std::size_t>(i)] = {v.get_position() / 100, v.color.r, v.color.g, v.color.b, v.color.a};
+        static_cast<ColorStops&>(g) = stops(*color);
+        g.even = even->value;
+        if (second_use->value) {
+            g.second = stops(*second);
+            g.morph = static_cast<float>(morph->value / 100);
         }
         g.mix = static_cast<ColorMix>(mix->value);
         g.blend = static_cast<float>(blend->value / 100);
@@ -223,6 +238,41 @@ void style_scenes(FakeHost& host) {
     it.mirror->value = it.loop->value = false;
     it.repeat->value = 1;
     it.offset->value = 0;
+    // 等間隔: リストの位置に関係なく、並びの順で割り当てる
+    {
+        set_colors(it.color, {{0xff3050, 0}, {0xffc020, 50}, {0x20c0ff, 100}});
+        const Frame want = host.render();
+        set_colors(it.color, {{0xff3050, 0}, {0xffc020, 33.33f}, {0x20c0ff, 66.67f}});  // 本体が色を足したときの位置 (実機のログ)
+        const Frame before = host.render();
+        it.even->value = true;
+        const Frame got = host.render();
+        check(same(want.picture, got.picture) && !same(want.picture, before.picture), "等間隔にした絵が、等間隔の位置を入れた絵と違う");
+        it.even->value = false;
+    }
+    // 色2: 割合で、色と位置が動く
+    {
+        const auto first = [&](ColorList* list) { set_colors(list, {{0xff3050, 0}, {0xffc020, 15}, {0x20c0ff, 30}, {0x6030ff, 100}}); };
+        const auto last = [&](ColorList* list) { set_colors(list, {{0xff3050, 0}, {0xffc020, 65}, {0x20c0ff, 90}, {0x6030ff, 100}}); };
+        first(it.color);
+        const Frame a = host.render();
+        last(it.color);
+        const Frame b = host.render();
+        first(it.color);
+        last(it.second);
+        it.morph->value = 100;
+        check(same(host.render().picture, a.picture), "「色2を使う」がオフなのに、色2 が出る");
+        it.second_use->value = true;
+        check(same(host.render().picture, b.picture), "割合 100% が、色2 だけの絵と違う");
+        it.morph->value = 0;
+        check(same(host.render().picture, a.picture), "割合 0% が、色だけの絵と違う");
+        it.morph->value = 50;
+        const Frame f = host.render();
+        check_colors("色2 の途中", f, it, along, 1 / 500.0, 0.006f);
+        set_colors(it.color, {{0xff3050, 0}, {0xffc020, 40}, {0x20c0ff, 60}, {0x6030ff, 100}});
+        it.second_use->value = false;
+        check(same(host.render().picture, f.picture), "割合 50% の位置が、真ん中の位置でない");
+        it.morph->value = 0;
+    }
     // 透明を含む
     set_colors(it.color, {{0xff4000, 0, 0}, {0xff4000, 40, 255}, {0x0060ff, 100, 0}});
     it.opacity->value = 70;
