@@ -4,7 +4,7 @@
 
 ## 今の段階
 
-**S4 破線・リピーター — 完了の条件は実機で満たした。マージ待ち。** 破線・点線、破線ごとの太さと色、線を何本も並べるリピーター (対称・平行・ランダム・時間のずれ)。設計は [s4-dash-repeater.md](s4-dash-repeater.md)、結果は [s4-check.md](s4-check.md)。
+**S4 破線・リピーター — 完了。** 12/30 に実機で確認し、200 コピーの重さも目標に入った ([s4-check.md](s4-check.md))。破線・点線、破線ごとの太さと色、線を何本も並べるリピーター (対称・平行・ランダム・時間のずれ)。設計は [s4-dash-repeater.md](s4-dash-repeater.md)。次は S5。
 
 ## 終わった PR
 
@@ -14,14 +14,15 @@
 | [2](https://github.com/yumditto/AviUtl2_Stroke/pull/2) | S1 線の形。実機の確認も済み |
 | [3](https://github.com/yumditto/AviUtl2_Stroke/pull/3) | S2 太さ・色・トリム。実機の確認も済み |
 | [4](https://github.com/yumditto/AviUtl2_Stroke/pull/4) | S3 パスの編集。実機の確認も済み |
+| [5](https://github.com/yumditto/AviUtl2_Stroke/pull/5) | S4 破線・リピーター。実機の確認も済み |
 
 ## 実機の確認待ち
 
-S4 の「平行」で 200 本のときの CPU を軽くした版 ([s4-check.md](s4-check.md) の G1)。
+無し。結果は [s4-check.md](s4-check.md)。「平行」で 200 本のときの時間を軽くした後の数字だけは、もらっていない (見た目は問題なし)。
 
 ## 次の 1 手
 
-S4 の PR (5 番) をマージして、S5 (線の元を増やす) を新しいスレッドで始める。
+S5 (線の元を増やす) を新しいスレッドで始める。先に [s4-dash-repeater.md](s4-dash-repeater.md) の「S5 へ」を読む。
 
 ## 決まったこと
 
