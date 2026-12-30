@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "stroke/path_data.hpp"
+#include "stroke/width.hpp"
 
 namespace stroke {
 
@@ -36,7 +37,25 @@ struct FlatContour {
 };
 
 // 曲線を折れ線にする。tolerance = ずれの上限 (px)、radius = 太さの半分 (線の外側の縁でも、ずれを上限に収める)。
-// 同じ場所に重なった点は 1 つにまとめる。長さの無い線は、点が 1 つになる
-std::vector<FlatContour> flatten(const Path& path, double tolerance, double radius);
+// 同じ場所に重なった点は 1 つにまとめる。長さの無い線は、点が 1 つになる。
+// ribbon = 平らなペン。点ごとのねじれの分だけ、正面から見た幅が細くなる (90 度で 0)
+std::vector<FlatContour> flatten(const Path& path, double tolerance, double radius, bool ribbon = false);
+
+// 折れ線の a と b の間の、長さ s の所の点
+FlatPoint between(const FlatPoint& a, const FlatPoint& b, double s);
+
+// 点ごとの太さとねじれを、線の長さに沿って、行き過ぎない曲線でつないだもの
+class PointWidths {
+public:
+    // at = 点の場所 (線の初めからの長さ)、length = 線全体の長さ
+    PointWidths(const Contour& contour, const std::vector<double>& at, double length);
+    bool constant() const { return constant_; }  // どの点も同じ値
+    double width(double s) const;
+    double twist(double s) const;  // 度
+
+private:
+    std::vector<CurveKnot> width_, twist_;
+    bool constant_ = true;
+};
 
 }  // namespace stroke

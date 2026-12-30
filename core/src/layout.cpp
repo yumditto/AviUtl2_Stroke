@@ -18,19 +18,6 @@ struct Part {
     double seen_from = 0, seen_to = 1;
 };
 
-FlatPoint between(const FlatPoint& a, const FlatPoint& b, double s) {
-    const double t = b.s > a.s ? (s - a.s) / (b.s - a.s) : 0.0;
-    const auto mix = [t](double x, double y) { return x + (y - x) * t; };
-    FlatPoint m;
-    m.p = {mix(a.p.x, b.p.x), mix(a.p.y, b.p.y), mix(a.p.z, b.p.z)};
-    const Vec3 d{mix(a.out.x, b.in.x), mix(a.out.y, b.in.y), mix(a.out.z, b.in.z)};
-    const double n = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
-    m.in = m.out = n > 1e-6 ? Vec3{d.x / n, d.y / n, d.z / n} : a.out;
-    m.s = s;
-    m.width = mix(a.width, b.width);
-    return m;
-}
-
 // part の点。marks (小さい順、px) の場所にも点を足す
 std::vector<FlatPoint> slice(const std::vector<FlatPoint>& pts, const Part& part, const std::vector<double>& marks) {
     std::vector<FlatPoint> out;

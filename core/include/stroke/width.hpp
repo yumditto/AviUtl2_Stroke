@@ -1,5 +1,6 @@
 #pragma once
 // 線の上の位置で変わる太さ (docs/s2-width-color-trim.md)。位置 t は 0 = 始点、1 = 終点。値は基準の太さに対する倍率
+#include <span>
 #include <vector>
 
 namespace stroke {
@@ -16,6 +17,12 @@ struct WidthCurve {
     double middle_at = 0.5;                 // 中間の位置 (0〜1)
     WidthProfile profile = WidthProfile::Tear;
 };
+
+struct CurveKnot {
+    double t = 0, v = 0;
+};
+// 点を通る、なめらかな曲線 (行き過ぎない 3 次補間。Fritsch–Carlson の方法)。点は t の小さい順で、同じ t の点は無いこと
+double smooth_curve(std::span<const CurveKnot> knots, double t);
 
 // 位置 t での倍率 (0 以上)
 double width_at(const WidthCurve& curve, double t);

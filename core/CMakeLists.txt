@@ -1,10 +1,13 @@
 # 計算の部品。Windows と SDK に依存しない (CI で検査する)
 add_library(stroke_core STATIC
+  src/bezier.cpp
   src/canvas.cpp
   src/gradient.cpp
   src/layout.cpp
+  src/morph.cpp
   src/path.cpp
   src/path_data.cpp
+  src/path_edit.cpp
   src/shapes.cpp
   src/stroke_mesh.cpp
   src/width.cpp

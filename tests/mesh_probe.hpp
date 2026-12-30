@@ -133,26 +133,25 @@ struct Circles {
             const std::size_t n = c.points.size();
             const std::size_t segments = c.closed && n > 1 ? n : (n > 0 ? n - 1 : 0);
             if (segments == 0 && n == 1) list.push_back({c.points[0].x, c.points[0].y, width * 0.5 * c.points[0].width});
+            const std::size_t first = list.size();
+            std::vector<double> s, at{0.0};  // 円の場所と、点の場所 (線の初めからの長さ)
+            double length = 0;
             for (std::size_t i = 0; i < segments; ++i) {
                 const PathPoint &a = c.points[i], &b = c.points[(i + 1) % n];
-                std::vector<C> part;
-                std::vector<double> s;
-                double length = 0;
                 for (int k = 0; k <= per_segment; ++k) {
                     const double t = static_cast<double>(k) / per_segment, u = 1 - t;
                     const double k0 = u * u * u, k1 = 3 * u * u * t, k2 = 3 * u * t * t, k3 = t * t * t;
                     const double x = k0 * a.x + k1 * (static_cast<double>(a.x) + a.ox) + k2 * (static_cast<double>(b.x) + b.ix) + k3 * b.x;
                     const double y = k0 * a.y + k1 * (static_cast<double>(a.y) + a.oy) + k2 * (static_cast<double>(b.y) + b.iy) + k3 * b.y;
-                    if (k > 0) length += std::hypot(x - part.back().x, y - part.back().y);
-                    part.push_back({x, y, 0});
+                    if (k > 0) length += std::hypot(x - list.back().x, y - list.back().y);
+                    list.push_back({x, y, 0});
                     s.push_back(length);
                 }
-                for (std::size_t k = 0; k < part.size(); ++k) {
-                    const double t = length > 0 ? s[k] / length : 0.0;
-                    part[k].r = width * 0.5 * (a.width + (static_cast<double>(b.width) - a.width) * t);
-                    list.push_back(part[k]);
-                }
+                at.push_back(length);
             }
+            // 点と点の間の太さは、行き過ぎない曲線でつなぐ (S3 から。曲線そのものは test_morph.cpp で確かめる)
+            const PointWidths widths(c, at, length);
+            for (std::size_t k = 0; k < s.size(); ++k) list[first + k].r = width * 0.5 * widths.width(s[k]);
         }
     }
     double operator()(double x, double y) const {

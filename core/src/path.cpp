@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <utility>
+
+#include "stroke/bezier.hpp"
 
 namespace stroke {
 
@@ -12,36 +15,9 @@ constexpr double kTiny = 1e-3;    // これより短い区間は、点とみな�
 constexpr int kMaxDepth = 18;     // 1 つの曲線を分ける回数の上限 (その前に kTiny で止まる)
 constexpr double kMaxTurn = 0.6;  // 折れ線の 1 区間で曲がってよい角度 (細い線でも形が分かるように)
 
-Vec3 operator+(const Vec3& a, const Vec3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
-Vec3 operator-(const Vec3& a, const Vec3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
-Vec3 operator*(const Vec3& a, double k) { return {a.x * k, a.y * k, a.z * k}; }
-double dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-double norm(const Vec3& a) { return std::sqrt(dot(a, a)); }
-Vec3 middle(const Vec3& a, const Vec3& b) { return (a + b) * 0.5; }
-
 double angle_between(const Vec3& a, const Vec3& b) {
     const Vec3 c{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
     return std::atan2(norm(c), dot(a, b));
-}
-
-Vec3 unit(const Vec3& v) { return v * (1.0 / norm(v)); }
-
-struct Cubic {
-    Vec3 p0, c1, c2, p1;
-};
-
-// 端での向き。ハンドルが点と重なっていれば、その次の点の向き
-Vec3 start_direction(const Cubic& c) {
-    for (const Vec3& q : {c.c1, c.c2, c.p1}) {
-        if (norm(q - c.p0) > 1e-9) return unit(q - c.p0);
-    }
-    return {1.0, 0.0, 0.0};
-}
-Vec3 end_direction(const Cubic& c) {
-    for (const Vec3& q : {c.c2, c.c1, c.p0}) {
-        if (norm(c.p1 - q) > 1e-9) return unit(c.p1 - q);
-    }
-    return {1.0, 0.0, 0.0};
 }
 
 // 制御点を結んだ線の長さと、曲がる角度の合計。曲線そのものの長さと曲がりは、これより大きくならない
@@ -65,11 +41,10 @@ Hull hull(const Cubic& c) {
 
 class Builder {
 public:
-    Builder(const Vec3& start, double width, double tolerance, double radius)
+    Builder(const Vec3& start, double tolerance, double radius)
         : tolerance_(std::max(tolerance, 1e-3)), radius_(std::max(radius, 0.0)) {
         points.emplace_back();
         points[0].p = start;
-        points[0].width = width;
     }
 
     // 今の点から曲線を足す
@@ -85,10 +60,9 @@ public:
             line(c.p1, start_direction(c), end_direction(c));
             return;
         }
-        const Vec3 a = middle(c.p0, c.c1), m = middle(c.c1, c.c2), b = middle(c.c2, c.p1);
-        const Vec3 am = middle(a, m), mb = middle(m, b), q = middle(am, mb);
-        add({c.p0, a, am, q}, depth + 1);
-        add({q, mb, b, c.p1}, depth + 1);
+        const auto [first, second] = split_at(c, 0.5);
+        add(first, depth + 1);
+        add(second, depth + 1);
     }
 
     std::vector<FlatPoint> points;
@@ -118,9 +92,85 @@ private:
     double tolerance_, radius_;
 };
 
-Vec3 position(const PathPoint& p) { return {p.x, p.y, p.z}; }
+// 点ごとの太さとねじれを、曲線の点に入れる。太さやねじれが変わる所では、縁のずれが上限に収まるように点を足す
+void apply_point_widths(std::vector<FlatPoint>& pts, const PointWidths& widths, bool ribbon, double tolerance, double half_width) {
+    const auto at = [&](double s) {
+        const double w = std::max(widths.width(s), 0.0);
+        return ribbon ? w * std::abs(std::cos(widths.twist(s) * std::numbers::pi / 180.0)) : w;
+    };
+    std::vector<FlatPoint> out;
+    out.reserve(pts.size());
+    for (std::size_t i = 0; i < pts.size(); ++i) {
+        pts[i].width = at(pts[i].s);
+        if (i == 0) {
+            out.push_back(pts[0]);
+            continue;
+        }
+        const FlatPoint &a = pts[i - 1], &b = pts[i];
+        const auto split = [&](auto&& self, double s0, double w0, double s1, double w1, int depth) -> void {
+            double worst = 0.0;
+            for (const double x : {0.25, 0.5, 0.75}) worst = std::max(worst, std::abs(at(s0 + (s1 - s0) * x) - (w0 + (w1 - w0) * x)));
+            if (depth >= 8 || s1 - s0 < 0.1 || worst * half_width <= tolerance) return;
+            const double m = (s0 + s1) * 0.5, wm = at(m);
+            self(self, s0, w0, m, wm, depth + 1);
+            out.push_back(between(a, b, m));
+            out.back().width = wm;
+            self(self, m, wm, s1, w1, depth + 1);
+        };
+        // 何度も回るねじれを飛ばさないように、初めから区切っておく
+        const double turn = ribbon ? std::abs(widths.twist(b.s) - widths.twist(a.s)) : 0.0;
+        const int count = std::clamp(static_cast<int>(std::ceil(turn / 45.0)), 1, 256);
+        double s0 = a.s, w0 = a.width;
+        for (int k = 1; k <= count; ++k) {
+            const double s1 = k == count ? b.s : a.s + (b.s - a.s) * k / count, w1 = k == count ? b.width : at(s1);
+            split(split, s0, w0, s1, w1, 0);
+            if (k < count) {
+                out.push_back(between(a, b, s1));
+                out.back().width = w1;
+            }
+            s0 = s1;
+            w0 = w1;
+        }
+        out.push_back(b);
+    }
+    pts = std::move(out);
+}
 
 }  // namespace
+
+PointWidths::PointWidths(const Contour& contour, const std::vector<double>& at, double length) {
+    const std::vector<PathPoint>& points = contour.points;
+    const auto same = [&](const PathPoint& p) { return p.width == points[0].width && p.twist == points[0].twist; };
+    constant_ = std::all_of(points.begin(), points.end(), same);
+    const auto add = [&](double s, const PathPoint& p) {
+        if (!width_.empty() && s - width_.back().t < 1e-6) return;  // 同じ場所に重なった点は、先の方を使う
+        width_.push_back({s, p.width});
+        twist_.push_back({s, p.twist});
+    };
+    if (points.empty()) return;
+    const std::size_t n = points.size();
+    const bool loop = contour.closed && n > 1 && length > 0.0;
+    if (loop) add(at[n - 1] - length, points[n - 1]);  // 閉じ目でもなめらかにつながるように、前後の点も入れる
+    for (std::size_t i = 0; i < n; ++i) add(at[i], points[i]);
+    if (loop) {
+        add(length, points[0]);
+        add(length + at[1], points[1]);
+    }
+}
+
+double PointWidths::width(double s) const { return smooth_curve(width_, s); }
+double PointWidths::twist(double s) const { return smooth_curve(twist_, s); }
+
+FlatPoint between(const FlatPoint& a, const FlatPoint& b, double s) {
+    const double t = b.s > a.s ? (s - a.s) / (b.s - a.s) : 0.0;
+    FlatPoint m;
+    m.p = a.p + (b.p - a.p) * t;
+    const Vec3 d = a.out + (b.in - a.out) * t;
+    m.in = m.out = norm(d) > 1e-6 ? unit(d) : a.out;
+    m.s = s;
+    m.width = a.width + (b.width - a.width) * t;
+    return m;
+}
 
 Path to_path(const PathData& data) {
     Path path;
@@ -132,24 +182,26 @@ Path to_path(const PathData& data) {
     return path;
 }
 
-std::vector<FlatContour> flatten(const Path& path, double tolerance, double radius) {
+std::vector<FlatContour> flatten(const Path& path, double tolerance, double radius, bool ribbon) {
     std::vector<FlatContour> out;
     for (const Contour& contour : path) {
         const std::size_t n = contour.points.size();
         if (n == 0) continue;
-        Builder b(position(contour.points[0]), contour.points[0].width, tolerance, radius);
+        Builder b(position(contour.points[0]), tolerance, radius);
         std::vector<FlatPoint>& pts = b.points;
         const std::size_t segments = contour.closed && n > 1 ? n : n - 1;
+        std::vector<double> at(1, 0.0);  // 点の場所 (線の初めからの長さ)
         for (std::size_t i = 0; i < segments; ++i) {
-            const PathPoint &from = contour.points[i], &to = contour.points[(i + 1) % n];
-            const Vec3 p0 = position(from), p1 = position(to);
-            const std::size_t first = pts.size() - 1;
-            b.add({p0, p0 + Vec3{from.ox, from.oy, from.oz}, p1 + Vec3{to.ix, to.iy, to.iz}, p1});
-            // 点の間の太さは、長さに比例して変える
-            const double s0 = pts[first].s, s1 = pts.back().s;
-            for (std::size_t k = first + 1; k < pts.size(); ++k) {
-                pts[k].width = from.width + (static_cast<double>(to.width) - from.width) * (pts[k].s - s0) / (s1 - s0);
-            }
+            b.add(segment_between(contour.points[i], contour.points[(i + 1) % n]));
+            at.push_back(pts.back().s);
+        }
+        const PointWidths widths(contour, at, pts.back().s);
+        double widest = 1.0;
+        for (const PathPoint& p : contour.points) widest = std::max(widest, static_cast<double>(p.width));
+        if (widths.constant() && (!ribbon || contour.points[0].twist == 0.0f)) {
+            for (FlatPoint& p : pts) p.width = contour.points[0].width;
+        } else {
+            apply_point_widths(pts, widths, ribbon, std::max(tolerance, 1e-3), std::max(radius, 0.0) / widest);
         }
         FlatContour f;
         f.closed = contour.closed && pts.size() > 1;
