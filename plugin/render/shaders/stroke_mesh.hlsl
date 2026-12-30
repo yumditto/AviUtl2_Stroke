@@ -111,7 +111,8 @@ float4 ramp_color(float at, float width) {
     const float wide = range.y - range.x, unit = 1.0 / (float(color.cells) * 524288.0);  // kRampOne
     if (wide >= 1.0) return float4(ramp_total) * unit;
     const RampSum a = ramp_sum(range.x), b = ramp_sum(range.y);
-    return (float4(b.whole - a.whole) + b.rest - a.rest) * (unit / wide);
+    // 端数の誤差で 0.9999999 になった不透明の色は、1.0 に戻す。半精度の画像へ切り捨てで書く GPU だと、0.9995 に下がってしまう
+    return min((float4(b.whole - a.whole) + b.rest - a.rest) * (unit / wide * 1.000001), 1.0);
 }
 
 float4 psmain(Varying v) : SV_Target {

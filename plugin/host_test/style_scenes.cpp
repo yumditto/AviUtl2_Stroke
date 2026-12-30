@@ -295,7 +295,7 @@ void style_scenes(FakeHost& host) {
         const FlatContour line = flatten({make_shape({ShapeKind::Infinity, 460, 220})}, 0.05, 25).at(0);
         const Vec3 near_end = line.points[line.points.size() - 2].p;
         const Pixel& c = f.picture.at(static_cast<int>(near_end.x - f.left()), static_cast<int>(near_end.y - f.top()));
-        check(c.a == 1.0f && c.b > 0.95f && c.r < 0.3f, "交差の真ん中が、後から描いた色でない (%.2f, %.2f, %.2f)", c.r, c.g, c.b);
+        check(c.a == 1.0f && c.b > 0.95f && c.r < 0.3f, "交差の真ん中が、後から描いた色でない (%.3f, %.3f, %.3f, α %.5f)", c.r, c.g, c.b, c.a);
         // 途中だけを描いた絵と、全部を描いた絵で、赤い線の中の色が同じ (下の黄色い線の縁が混ざらない)
         it.trim_start->value = 30;
         it.trim_end->value = 70;
@@ -304,8 +304,8 @@ void style_scenes(FakeHost& host) {
         int mixed = 0, compared = 0;
         for (int y = 1; y + 1 < f.picture.height; ++y) {
             for (int x = 1; x + 1 < f.picture.width; ++x) {
-                // 書き終わり (青) が上に乗る所は比べない
-                if (f.top() + static_cast<float>(y) > -14 || !inside(x, y) || !inside(x - 1, y) || !inside(x + 1, y) || !inside(x, y - 1) || !inside(x, y + 1)) continue;
+                // 書き終わり (青) が上に乗る所は比べない (青い端の角は、上へ 16px まで出る)
+                if (f.top() + static_cast<float>(y) > -17 || !inside(x, y) || !inside(x - 1, y) || !inside(x + 1, y) || !inside(x, y - 1) || !inside(x, y + 1)) continue;
                 ++compared;
                 if (std::abs(middle.picture.at(x, y).g - f.picture.at(x, y).g) > 0.01f) ++mixed;
             }
@@ -411,6 +411,16 @@ void style_scenes(FakeHost& host) {
         const double rms = std::sqrt(sum / std::max(count, 1));
         check(count > 500 && early == 0 && rms < 0.2, "発光 7 の縁: 正解との差 %.3f、早く白くなる画素 %d 個", rms, early);
         std::printf("発光 7 の縁の、画面での正解との差 (二乗平均): %s %.3f\n", fine ? "最高" : "プレビュー", rms);
+    }
+
+    // 色のある線。1.0 を超えても、比は変わらない (画面では 1.0 で頭打ちになるので、明るいほど白に近づく)
+    it.reset();
+    it.width->value = 24;
+    data = kPlaced;
+    set_colors(it.color, {{0xff3050, 0}, {0xff9020, 33}, {0x30d080, 66}, {0x3060ff, 100}});
+    for (const int glow : {0, 3, 10}) {
+        it.glow->value = glow;
+        save(host.render(), glow == 0 ? L"62_glow_00.png" : glow == 3 ? L"62_glow_03.png" : L"62_glow_10.png");
     }
 
     // --- 端の値 ---
