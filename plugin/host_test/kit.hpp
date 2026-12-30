@@ -6,7 +6,6 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
-#include <limits>
 
 #include "fake_host.hpp"
 #include "image_io.hpp"
@@ -162,17 +161,6 @@ inline void check_anchors(const char* name, const Frame& f, const Line& l) {
 inline bool same(const Picture& a, const Picture& b) {
     return a.width == b.width && a.height == b.height && !a.pixels.empty() &&
            std::memcmp(a.pixels.data(), b.pixels.data(), a.pixels.size() * sizeof(Pixel)) == 0;
-}
-
-// 2 枚の絵の、一番大きい差。大きさが違えば無限大
-inline float apart(const Picture& a, const Picture& b) {
-    if (a.width != b.width || a.height != b.height || a.pixels.empty()) return std::numeric_limits<float>::infinity();
-    float worst = 0;
-    for (std::size_t i = 0; i < a.pixels.size(); ++i) {
-        const Pixel &p = a.pixels[i], &q = b.pixels[i];
-        worst = std::max({worst, std::abs(p.r - q.r), std::abs(p.g - q.g), std::abs(p.b - q.b), std::abs(p.a - q.a)});
-    }
-    return worst;
 }
 
 // 灰色の画面の真ん中にオブジェクトを置いた絵。アンカーの場所に印を付ける
