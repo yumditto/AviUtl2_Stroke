@@ -11,6 +11,7 @@ add_library(stroke_core STATIC
   src/outline.cpp
   src/outline_union.cpp
   src/parallel.cpp
+  src/parallel_merge.cpp
   src/path.cpp
   src/path_data.cpp
   src/path_edit.cpp

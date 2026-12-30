@@ -48,14 +48,22 @@ std::vector<CopyPlace> place_copies(const Repeater& repeater);
 class ParallelLines {
 public:
     ParallelLines(const std::vector<FlatContour>& lines, Join join, double miter_limit, double tolerance);
-    std::vector<FlatContour> at(double distance) const;
+    // merge = ずらした輪どうしが重なる所を、1 つの線につなぐ (隣の文字や、画数の多い字の中)。
+    // ほかのまとまりの塗りの中に初めから入っている輪 (アイコンの中の丸など) は、消えないように別に扱う
+    std::vector<FlatContour> at(double distance, bool merge = false) const;
 
 private:
     struct Source {
         const FlatContour* line;
         bool simple;     // 自分と交わらない閉じた線
         double outward;  // 左が外側なら 1、右が外側なら -1
+        bool solid = false;  // 1 つの面を囲むので、ほかの輪とまとめられる
+        bool hole = false;  // 同じまとまりの塗りにあいた穴
+        int layer = 0;   // ほかのまとまりのいくつに、初めから中に入っているか
     };
+    std::vector<FlatPoint> pushed(const Source& source, double left, bool centers) const;
+    void move(const Source& source, double distance, std::vector<FlatContour>& out) const;
+
     std::vector<Source> sources_;
     Join join_;
     double miter_limit_, tolerance_;

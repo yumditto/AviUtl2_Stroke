@@ -335,6 +335,32 @@ void repeat_scenes_with_text(FakeHost& host, Panel& p) {
     Frame f = host.render();
     save(f, L"86_text_parallel.png", 1000, 500);
     check(f.ok && host.warnings.empty(), "文字の「平行」が描けない");
+    // 隣の文字とつながる所・穴がふさがる所・細い線が消える所 (正しさは core のテストで見る。ここでは落ちないことと、見本の絵)
+    for (const auto& [text, name] : {std::pair{L"ooo", L"87_text_merge_o.png"}, std::pair{L"永遠の光", L"87_text_merge.png"}, std::pair{L"Boo 回る", L"87_text_merge_mix.png"}}) {
+        set_text(host, text, g_font);
+        for (const double d : {4.0, 9.0, 14.0, -3.0}) {
+            p.track(L"リピーター::平行") = d;
+            f = host.render();
+            check(f.ok && span_of(f).area > 0, "文字の「平行」 %.0f が描けない", d);
+        }
+        p.track(L"リピーター::平行") = 9;
+        save(host.render(), name, 1280, 500);
+    }
+    check(host.warnings.empty(), "文字の「平行」で警告が出た");
+    // ずらした線の作り置きが、前の値に引きずられない
+    p.track(L"トリム::終了") = 60;
+    p.track(L"リピーター::数") = 3;
+    f = host.render();
+    p.track(L"リピーター::平行") = 20;
+    host.render();
+    p.track(L"リピーター::数") = 5;
+    host.render();
+    p.track(L"テキスト::サイズ") = 180;
+    host.render();
+    p.track(L"テキスト::サイズ") = 300;
+    p.track(L"リピーター::数") = 3;
+    p.track(L"リピーター::平行") = 9;
+    check(same(f.picture, host.render().picture), "「平行」の値を変えて戻すと、絵が変わる");
 
     // 「時間」: 前の時間のサイズで描いたコピーになる
     p.reset();

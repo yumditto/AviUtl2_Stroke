@@ -32,6 +32,13 @@ struct MoveKey {
     bool operator==(const MoveKey&) const = default;
 };
 
+// リピーターの「平行」で、lines をずらしたもの。コピー 1 本ごと
+struct ShiftedLines {
+    bool valid = false;
+    MoveKey key;
+    std::vector<FlatContour> lines;
+};
+
 struct LineCache {
     bool valid = false;
     LineKey key;
@@ -40,6 +47,7 @@ struct LineCache {
     bool moved_valid = false;  // lines をずらしたもの
     MoveKey move;
     std::vector<FlatContour> moved;
+    std::vector<ShiftedLines> shifted;
 };
 
 inline bool same_path(const Path& a, const Path& b) {

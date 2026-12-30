@@ -154,3 +154,218 @@ TEST_CASE("平行: 文字の穴の輪は、正の値で穴の内側へ動く (�
     CHECK(moved[2].letter == 1);
     CHECK(moved[1].line == 1);
 }
+
+namespace {
+
+double area(const FlatContour& c) {
+    double sum = 0;
+    for (std::size_t i = 0; i + 1 < c.points.size(); ++i) sum += (c.points[i].p.x * c.points[i + 1].p.y - c.points[i + 1].p.x * c.points[i].p.y) * 0.5;
+    return sum;
+}
+double area(const std::vector<FlatContour>& lines) {
+    double sum = 0;
+    for (const FlatContour& c : lines) sum += area(c);
+    return sum;
+}
+// 閉じた線として、つじつまが合っているか
+void check_ring(const FlatContour& c) {
+    REQUIRE(c.closed);
+    REQUIRE(c.points.size() > 3);
+    CHECK(norm(c.points.front().p - c.points.back().p) < 1e-9);
+    CHECK(norm(c.points.front().in - c.points.back().in) < 1e-9);
+    CHECK(norm(c.points.front().out - c.points.back().out) < 1e-9);
+    CHECK(c.points.front().s == 0.0);
+    for (std::size_t i = 0; i + 1 < c.points.size(); ++i) {
+        const FlatPoint &a = c.points[i], &b = c.points[i + 1];
+        const Vec3 d = b.p - a.p;
+        CHECK(b.s - a.s == doctest::Approx(norm(d)).epsilon(1e-6));
+        // 曲線の向きが、進む向きと合っている
+        CHECK(a.out.x * d.x + a.out.y * d.y > 0.85 * norm(d));
+        CHECK(b.in.x * d.x + b.in.y * d.y > 0.85 * norm(d));
+    }
+}
+bool same_lines(const std::vector<FlatContour>& a, const std::vector<FlatContour>& b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (a[i].points.size() != b[i].points.size() || a[i].letter != b[i].letter || a[i].line != b[i].line || a[i].closed != b[i].closed) return false;
+        for (std::size_t k = 0; k < a[i].points.size(); ++k) {
+            if (norm(a[i].points[k].p - b[i].points[k].p) != 0.0 || a[i].points[k].s != b[i].points[k].s) return false;
+        }
+    }
+    return true;
+}
+// 点の数は違ってもよいが、線の数・書き始め・広さが同じ
+bool alike(const std::vector<FlatContour>& a, const std::vector<FlatContour>& b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (a[i].letter != b[i].letter || a[i].line != b[i].line || norm(a[i].points.front().p - b[i].points.front().p) > 2e-3) return false;
+        if (std::abs(std::abs(area(a[i])) - std::abs(area(b[i]))) > 1e-4 * std::abs(area(b[i]))) return false;
+    }
+    return true;
+}
+Path with_letters(Path path, std::initializer_list<int> letters) {
+    std::size_t i = 0;
+    for (const int l : letters) path[i++].letter = l;
+    return path;
+}
+
+}  // namespace
+
+TEST_CASE("平行をまとめる: 隣の文字と重なったら、1 つの線になる") {
+    for (const bool clockwise : {true, false}) {
+        CAPTURE(clockwise);
+        const std::vector<FlatContour> lines = flatten(with_letters({circle(0, 0, 50, clockwise), circle(120, 0, 50, clockwise)}, {3, 7}), 0.02, 80);
+        const ParallelLines parallel(lines, Join::Round, 4, 0.02);
+        // まだ重ならない間は、まとめないときと同じ
+        CHECK(alike(parallel.at(5, true), parallel.at(5)));
+        CHECK(alike(parallel.at(-30, true), parallel.at(-30)));
+        CHECK(same_lines(parallel.at(0, true), parallel.at(0)));
+
+        const std::vector<FlatContour> made = parallel.at(20, true);
+        REQUIRE(made.size() == 1);
+        check_ring(made[0]);
+        CHECK(made[0].letter == 3);
+        CHECK(made[0].line == 0);
+        const double r = 70, lens = 2 * r * r * std::acos(60 / r) - 60 * std::sqrt(4 * r * r - 120.0 * 120);
+        CHECK(std::abs(area(made[0])) == doctest::Approx(2 * 3.14159265 * r * r - lens).epsilon(1e-3));
+        int corners = 0;
+        for (const FlatPoint& p : made[0].points) {
+            const double a = std::hypot(p.p.x, p.p.y), b = std::hypot(p.p.x - 120, p.p.y);
+            CHECK(std::min(a, b) == doctest::Approx(r).epsilon(1e-3));
+            if (p.in.x * p.out.x + p.in.y * p.out.y < 0.9) ++corners;
+        }
+        CHECK(corners == 2);
+        // 書き始めは、手前の輪の始まり。離しても変わらない
+        CHECK(norm(made[0].points.front().p - parallel.at(20)[0].points.front().p) < 2e-3);
+    }
+}
+
+TEST_CASE("平行をまとめる: 穴は残り、つながった文字は 1 つのまとまりになる") {
+    // 「oo」。外側は 100、穴は 50。間は 10 空いている。3 つめは離れた所
+    const Path oo = with_letters({circle(0, 0, 100), circle(0, 0, 50, false), circle(210, 0, 100), circle(210, 0, 50, false), circle(900, 0, 100)}, {0, 0, 1, 1, 2});
+    const std::vector<FlatContour> lines = flatten(oo, 0.02, 150);
+    const ParallelLines parallel(lines, Join::Round, 4, 0.02);
+    const std::vector<FlatContour> made = parallel.at(20, true);
+    REQUIRE(made.size() == 4);
+    CHECK(made[0].line == 0);
+    CHECK(made[1].line == 1);
+    CHECK(made[2].line == 3);
+    CHECK(made[3].line == 4);
+    CHECK(made[0].letter == 0);
+    CHECK(made[1].letter == 0);
+    CHECK(made[2].letter == 0);
+    CHECK(made[3].letter == 2);
+    for (const FlatContour& c : made) check_ring(c);
+    CHECK(area(made[1]) == doctest::Approx(-3.14159265 * 900).epsilon(1e-3));
+    // 穴がふさがるまで太らせる
+    const std::vector<FlatContour> solid = parallel.at(60, true);
+    REQUIRE(solid.size() == 2);
+    CHECK(solid[0].letter == 0);
+
+    // 細らせる: 外側と穴が近づき、線の幅が無くなったら消える。隣の文字は削られない
+    CHECK(area(parallel.at(-20, true)) == doctest::Approx(3.14159265 * (2 * (80.0 * 80 - 70 * 70) + 80 * 80)).epsilon(1e-3));
+    const std::vector<FlatContour> thin = parallel.at(-30, true);
+    REQUIRE(thin.size() == 1);
+    CHECK(thin[0].line == 4);
+}
+
+TEST_CASE("平行をまとめる: 隣の線で穴の形が変わるとき") {
+    // 輪の外側を太らせると、離れた棒が穴の中まで届く
+    Path path{square(0, 0, 100), square(35, 35, 30, false), square(-60, 40, 20)};
+    path = with_letters(path, {0, 0, 1});
+    const std::vector<FlatContour> lines = flatten(path, 0.02, 60);
+    const ParallelLines parallel(lines, Join::Miter, 4, 0.02);
+    for (const double d : {5.0, 12.0, 14.9, 15.1, 19.9, 20.1, 30.0, 60.0}) {
+        CAPTURE(d);
+        const std::vector<FlatContour> made = parallel.at(d, true);
+        // 正解は、点の格子で数えた面積
+        double want = 0;
+        for (double y = -80.25; y < 200; y += 0.5) {
+            for (double x = -160.25; x < 200; x += 0.5) {
+                const auto in = [&](double left, double top, double size) { return x > left && x < left + size && y > top && y < top + size; };
+                const bool hole = 30 - 2 * d > 0 && in(35 + d, 35 + d, 30 - 2 * d);
+                if ((in(-d, -d, 100 + 2 * d) && !hole) || in(-60 - d, 40 - d, 20 + 2 * d)) want += 0.25;
+            }
+        }
+        CHECK(area(made) == doctest::Approx(want).epsilon(0.01));
+        for (const FlatContour& c : made) check_ring(c);
+    }
+}
+
+TEST_CASE("平行をまとめる: 中に入った別の形と、開いた線・自分と交わる線は消えない") {
+    Contour open = square(300, 0, 100);
+    open.closed = false;
+    const Path path = with_letters({square(0, 0, 200), circle(100, 100, 30), open, make_shape({ShapeKind::Infinity, 300, 200})}, {0, 1, 2, 3});
+    const std::vector<FlatContour> lines = flatten(path, 0.02, 60);
+    const ParallelLines parallel(lines, Join::Round, 4, 0.02);
+    CHECK(same_lines(parallel.at(15, true), parallel.at(15)));
+}
+
+TEST_CASE("平行をまとめる: つながった文字は、順番でも 1 つに数える") {
+    const std::vector<FlatContour> lines = flatten(with_letters({circle(0, 0, 50), circle(120, 0, 50), circle(500, 0, 50)}, {0, 1, 2}), 0.02, 80);
+    const std::vector<FlatContour> made = ParallelLines(lines, Join::Round, 4, 0.02).at(20, true);
+    REQUIRE(made.size() == 2);
+    Order order;
+    order.mode = OrderMode::InTurn;
+    const std::vector<Trim> trims = order_trims(made, {0, 0.3, 0, true}, order);
+    CHECK(trims[0].end > 0.3);
+    CHECK(trims[1].end == 0.0);
+}
+
+TEST_CASE("平行をまとめる: ざらついた輪と穴でも、どの点も元の線からちょうど同じだけ離れる") {
+    // 乱数は使わず、決まった式で凸凹にする。画像の輪郭に多い形
+    const auto rough = [](double x, double y, double radius, bool clockwise, int seed) {
+        Contour c;
+        c.closed = true;
+        for (int i = 0; i < 90; ++i) {
+            const double a = i * 2 * 3.14159265358979 / 90, r = radius * (1 + 0.10 * std::sin(i * 2.4 + seed) + 0.06 * std::sin(i * 4.1 + seed * 2));
+            PathPoint p;
+            p.x = static_cast<float>(x + r * std::cos(a));
+            p.y = static_cast<float>(y + r * std::sin(a));
+            c.points.push_back(p);
+        }
+        if (!clockwise) reverse(c);
+        return c;
+    };
+    for (int seed = 0; seed < 12; ++seed) {
+        CAPTURE(seed);
+        const Path path = with_letters({rough(0, 0, 80, true, seed), rough(0, 0, 40, false, seed + 1), rough(190, 10, 80, seed % 2 == 0, seed + 2), rough(90, 120, 15, true, seed + 3)}, {0, 0, 1, 2});
+        const std::vector<FlatContour> lines = flatten(path, 0.05, 60);
+        const ParallelLines parallel(lines, Join::Round, 4, 0.05);
+        for (const double d : {-20.0, -8.0, -2.0, 2.0, 7.0, 16.0, 30.0, 70.0}) {
+            CAPTURE(d);
+            for (const FlatContour& c : parallel.at(d, true)) {
+                REQUIRE(c.closed);
+                double worst = 0;
+                for (const FlatPoint& p : c.points) {
+                    double best = 1e9;
+                    for (const FlatContour& line : lines) {
+                        for (std::size_t i = 0; i + 1 < line.points.size(); ++i) {
+                            const Vec3 a = line.points[i].p, e = line.points[i + 1].p - a, q = p.p - a;
+                            const double t = std::clamp((q.x * e.x + q.y * e.y) / (e.x * e.x + e.y * e.y), 0.0, 1.0);
+                            best = std::min(best, norm(q - e * t));
+                        }
+                    }
+                    worst = std::max(worst, std::abs(best - std::abs(d)));
+                }
+                CHECK(worst < 0.15);
+            }
+        }
+    }
+}
+
+TEST_CASE("平行をまとめる: 縁がわずかに交わった輪もまとめる") {
+    // 細い切れ込みの左右の縁が、入れ替わっている (画像の輪郭にできることがある)
+    Contour notch;
+    notch.closed = true;
+    for (const auto& [x, y] : {std::pair{0, 0}, std::pair{100, 0}, std::pair{100, 100}, std::pair{50, 100}, std::pair{49, 60}, std::pair{48, 60}, std::pair{52, 100}, std::pair{0, 100}}) {
+        PathPoint p;
+        p.x = static_cast<float>(x);
+        p.y = static_cast<float>(y);
+        notch.points.push_back(p);
+    }
+    const std::vector<FlatContour> lines = flatten(with_letters({notch, square(110, 0, 100)}, {0, 1}), 0.02, 60);
+    const std::vector<FlatContour> made = ParallelLines(lines, Join::Miter, 4, 0.02).at(10, true);
+    REQUIRE(made.size() == 1);
+    CHECK(area(made[0]) == doctest::Approx(230 * 120).epsilon(1e-3));
+}

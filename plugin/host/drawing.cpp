@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 #include "log.hpp"
 #include "shader_code.hpp"
@@ -32,6 +33,7 @@ const std::vector<FlatContour>& flat_lines(LineCache& cache, const Path& path, d
     const LineKey key{tolerance, std::exp2(std::ceil(std::log2(std::max(reach * widest_point(path), 1.0)))), ribbon};
     if (!cache.valid || !(cache.key == key) || !same_path(cache.path, path)) {
         cache.valid = cache.moved_valid = false;
+        cache.shifted.clear();
         cache.lines = flatten(path, key.tolerance, key.radius, key.ribbon);
         cache.key = key;
         cache.path = path;
@@ -144,8 +146,20 @@ void compose(Drawing& d, LineCache& cache, const LineInput& line, const LookItem
         d.copies[i].shift = p.time != 0.0 ? items.color_offset(v) - offset : 0.0f;
     }
 
+    // 「平行」の線は、形とずらす量が前と同じなら作り直さない (トリムや色だけを動かすとき)
+    cache.shifted.resize(places.size());
+    std::optional<ParallelLines> parallel;
+    for (std::size_t i = 0; i < places.size(); ++i) {
+        const double by = places[i].parallel;
+        ShiftedLines& s = cache.shifted[i];
+        const MoveKey key{by + line.shift, look.style.join, look.style.miter_limit, fine};
+        if (!work[i].same || by == 0.0) s = {};
+        else if (!s.valid || !(s.key == key)) s = {false, key, {}};
+        else continue;
+        if (work[i].same && by != 0.0 && !parallel) parallel.emplace(flat, look.style.join, look.style.miter_limit, fine);
+    }
+
     // 形を作る。コピーどうしは関係しないので、手分けする
-    const ParallelLines parallel(flat, look.style.join, look.style.miter_limit, fine);
     const Hull whole(lines);
     std::vector<StrokeMesh> meshes(places.size());
     const std::size_t workers = worker_count(places.size());
@@ -160,8 +174,14 @@ void compose(Drawing& d, LineCache& cache, const LineInput& line, const LookItem
             moved = flatten(path, fine, (own.half * own.wide + std::abs(p.parallel)) * widest_point(path), own.ribbon);
             own_line = &moved;
         }
-        if (p.parallel != 0.0 || (!w.same && line.shift != 0.0)) {
-            shifted = w.same ? parallel.at(p.parallel + line.shift) : ParallelLines(moved, own.style.join, own.style.miter_limit, fine).at(p.parallel + line.shift);
+        if (w.same && p.parallel != 0.0) {
+            ShiftedLines& s = cache.shifted[i];
+            if (!s.valid) s.lines = parallel->at(s.key.shift, true);
+            s.valid = true;
+            own_line = &s.lines;
+        } else if (!w.same && (p.parallel != 0.0 || line.shift != 0.0)) {
+            // 「位置」だけのときは、元の線と同じく、重なりをまとめない
+            shifted = ParallelLines(moved, own.style.join, own.style.miter_limit, fine).at(p.parallel + line.shift, p.parallel != 0.0);
             own_line = &shifted;
         }
         meshes[i] = build_mesh(lay_out(*own_line, own.layout, own.half, fine), own.style, fine);
