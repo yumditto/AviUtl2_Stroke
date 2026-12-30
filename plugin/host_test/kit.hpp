@@ -390,5 +390,9 @@ void path_scenes(FakeHost& host);
 void repeat_scenes(FakeHost& host);
 // S4 の場面 (無茶な値・タイル・重さ)。repeat_limits.cpp
 void repeat_limits(FakeHost& host);
+// S5 の場面 (テキスト・SVG・軌跡・順番)。source_scenes.cpp
+void source_scenes(FakeHost& host);
+// S5 の場面 (フィルタ効果)。effect_scenes.cpp
+void effect_scenes(FakeHost& host);
 
 }  // namespace stroke::host_test

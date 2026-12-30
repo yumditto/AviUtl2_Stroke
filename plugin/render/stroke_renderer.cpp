@@ -163,10 +163,11 @@ bool Renderer::ensure(ID3D11Device* device, std::wstring& error) {
         error = hr_text(L"ID3D11Device1 が使えません", hr);
         return false;
     }
-    ComPtr<ID3DBlob> mesh_vs, mesh_ps, resolve_vs, resolve_ps;
+    ComPtr<ID3DBlob> mesh_vs, mesh_ps, resolve_vs, resolve_ps, alpha_vs, alpha_ps;
     if (!load_shader("stroke_mesh", "vsmain", "vs_5_0", mesh_vs, error) || !load_shader("stroke_mesh", "psmain", "ps_5_0", mesh_ps, error) ||
         !load_shader("stroke_resolve", "vsmain", "vs_5_0", resolve_vs, error) ||
-        !load_shader("stroke_resolve", "psmain", "ps_5_0", resolve_ps, error)) {
+        !load_shader("stroke_resolve", "psmain", "ps_5_0", resolve_ps, error) || !load_shader("stroke_alpha", "vsmain", "vs_5_0", alpha_vs, error) ||
+        !load_shader("stroke_alpha", "psmain", "ps_5_0", alpha_ps, error)) {
         return false;
     }
     Renderer r;
@@ -186,6 +187,8 @@ bool Renderer::ensure(ID3D11Device* device, std::wstring& error) {
     if (SUCCEEDED(hr)) hr = device->CreatePixelShader(mesh_ps->GetBufferPointer(), mesh_ps->GetBufferSize(), nullptr, &r.mesh_ps_);
     if (SUCCEEDED(hr)) hr = device->CreateVertexShader(resolve_vs->GetBufferPointer(), resolve_vs->GetBufferSize(), nullptr, &r.resolve_vs_);
     if (SUCCEEDED(hr)) hr = device->CreatePixelShader(resolve_ps->GetBufferPointer(), resolve_ps->GetBufferSize(), nullptr, &r.resolve_ps_);
+    if (SUCCEEDED(hr)) hr = device->CreateVertexShader(alpha_vs->GetBufferPointer(), alpha_vs->GetBufferSize(), nullptr, &r.alpha_vs_);
+    if (SUCCEEDED(hr)) hr = device->CreatePixelShader(alpha_ps->GetBufferPointer(), alpha_ps->GetBufferSize(), nullptr, &r.alpha_ps_);
 
     D3D11_BUFFER_DESC bd{};
     bd.Usage = D3D11_USAGE_DYNAMIC;
@@ -219,6 +222,12 @@ bool Renderer::ensure(ID3D11Device* device, std::wstring& error) {
     blend.RenderTarget[0] = {TRUE, D3D11_BLEND_ONE, D3D11_BLEND_ONE, D3D11_BLEND_OP_MAX, D3D11_BLEND_ONE,
                              D3D11_BLEND_ONE, D3D11_BLEND_OP_MAX, D3D11_COLOR_WRITE_ENABLE_ALL};
     if (SUCCEEDED(hr)) hr = device->CreateBlendState(&blend, &r.densest_);
+    blend.RenderTarget[0] = {TRUE, D3D11_BLEND_INV_DEST_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_INV_DEST_ALPHA,
+                             D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL};
+    if (SUCCEEDED(hr)) hr = device->CreateBlendState(&blend, &r.under_);
+    blend.RenderTarget[0] = {TRUE, D3D11_BLEND_DEST_ALPHA, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_BLEND_DEST_ALPHA,
+                             D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL};
+    if (SUCCEEDED(hr)) hr = device->CreateBlendState(&blend, &r.inside_);
     if (FAILED(hr)) {
         error = hr_text(L"描画の準備に失敗", hr);
         return false;
@@ -306,6 +315,85 @@ HRESULT Renderer::fill(List& list, const void* data, std::size_t count, std::siz
     return set_constants(list.buffer.Get(), data, count * stride);
 }
 
+bool Renderer::capture(ID3D11Texture2D* image, int width, int height, std::vector<std::uint8_t>& alpha, std::wstring& error) {
+    alpha.clear();
+    captured_.width = captured_.height = 0;
+    if (!image || width <= 0 || height <= 0) {
+        error = L"元の画像がありません";
+        return false;
+    }
+    ComPtr<ID3D11Device> device;
+    image->GetDevice(&device);
+    if (!ensure(device.Get(), error)) return false;
+    D3D11_TEXTURE2D_DESC desc{};
+    image->GetDesc(&desc);
+    width = std::min(width, static_cast<int>(desc.Width));
+    height = std::min(height, static_cast<int>(desc.Height));
+    Captured& c = captured_;
+    HRESULT hr = S_OK;
+    if (c.format != desc.Format || c.room_x < width || c.room_y < height) {
+        // 文字が 1 つ増えるたびに作り直さないように、128px 刻みにする
+        const int x = std::min(std::max((width + 127) / 128 * 128, c.room_x), kMaxTextureSize), y = std::min(std::max((height + 127) / 128 * 128, c.room_y), kMaxTextureSize);
+        c = {};
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width = static_cast<UINT>(x);
+        d.Height = static_cast<UINT>(y);
+        d.MipLevels = d.ArraySize = 1;
+        d.SampleDesc.Count = 1;
+        d.Format = desc.Format;
+        d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        hr = device_->CreateTexture2D(&d, nullptr, &c.image);
+        if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(c.image.Get(), nullptr, &c.view);
+        d.Format = DXGI_FORMAT_R8_UNORM;
+        d.BindFlags = D3D11_BIND_RENDER_TARGET;
+        if (SUCCEEDED(hr)) hr = device_->CreateTexture2D(&d, nullptr, &c.alpha);
+        if (SUCCEEDED(hr)) hr = device_->CreateRenderTargetView(c.alpha.Get(), nullptr, &c.target);
+        d.Usage = D3D11_USAGE_STAGING;
+        d.BindFlags = 0;
+        d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (SUCCEEDED(hr)) hr = device_->CreateTexture2D(&d, nullptr, &c.staging);
+        if (FAILED(hr)) {
+            c = {};
+            error = hr_text(L"元の画像を写せません", hr);
+            return false;
+        }
+        c.format = desc.Format;
+        c.room_x = x;
+        c.room_y = y;
+    }
+    ID3D11DeviceContext1* ctx = context_.Get();
+    const D3D11_BOX all{0, 0, 0, static_cast<UINT>(width), static_cast<UINT>(height), 1};
+    {
+        const StateSwap swap(ctx, state_.Get());
+        ctx->CopySubresourceRegion(c.image.Get(), 0, 0, 0, 0, image, 0, &all);
+        ctx->OMSetRenderTargets(1, c.target.GetAddressOf(), nullptr);
+        ctx->OMSetDepthStencilState(no_depth_.Get(), 0);
+        ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+        ctx->RSSetState(raster_.Get());
+        const D3D11_VIEWPORT area{0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f};
+        ctx->RSSetViewports(1, &area);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(alpha_vs_.Get(), nullptr, 0);
+        ctx->PSSetShader(alpha_ps_.Get(), nullptr, 0);
+        ctx->PSSetShaderResources(0, 1, c.view.GetAddressOf());
+        ctx->Draw(3, 0);
+        ctx->CopySubresourceRegion(c.staging.Get(), 0, 0, 0, 0, c.alpha.Get(), 0, &all);
+    }
+    D3D11_MAPPED_SUBRESOURCE m{};
+    hr = ctx->Map(c.staging.Get(), 0, D3D11_MAP_READ, 0, &m);
+    if (FAILED(hr)) {
+        error = hr_text(L"元の画像を読めません", hr);
+        return false;
+    }
+    const std::size_t row = static_cast<std::size_t>(width);
+    alpha.resize(row * static_cast<std::size_t>(height));
+    for (std::size_t y = 0; y < static_cast<std::size_t>(height); ++y) std::memcpy(alpha.data() + y * row, static_cast<const std::uint8_t*>(m.pData) + y * m.RowPitch, row);
+    ctx->Unmap(c.staging.Get(), 0);
+    c.width = width;
+    c.height = height;
+    return true;
+}
+
 bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawReport& report, std::wstring& error) {
     report = {};
     if (!target) {
@@ -333,6 +421,18 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
         ctx->End(begin_.Get());
     }
     ctx->ClearRenderTargetView(rtv.Get(), clear);
+    if (params.blend != Blend::Alone && captured_.width > 0) {  // 線の無い所には、元の画像がそのまま残る
+        const int x = std::max(params.image_x, 0), y = std::max(params.image_y, 0);
+        const int w = std::min(captured_.width, static_cast<int>(desc.Width) - x), h = std::min(captured_.height, static_cast<int>(desc.Height) - y);
+        if (w > 0 && h > 0 && captured_.format == desc.Format) {
+            const D3D11_BOX all{0, 0, 0, static_cast<UINT>(w), static_cast<UINT>(h), 1};
+            ctx->CopySubresourceRegion(target, 0, static_cast<UINT>(x), static_cast<UINT>(y), 0, captured_.image.Get(), 0, &all);
+        }
+    }
+    ID3D11BlendState* const blend = params.blend == Blend::Over     ? over_.Get()
+                                    : params.blend == Blend::Under  ? under_.Get()
+                                    : params.blend == Blend::Inside ? inside_.Get()
+                                                                    : nullptr;
 
     const StrokeMesh& mesh = *params.mesh;
     const int scale = std::clamp(params.scale, 1, 2);
@@ -443,7 +543,7 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                 if (FAILED(hr)) break;
                 ctx->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
                 ctx->OMSetDepthStencilState(no_depth_.Get(), 0);
-                ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+                ctx->OMSetBlendState(blend, nullptr, 0xFFFFFFFFu);
                 const D3D11_VIEWPORT place{static_cast<float>(left / scale), static_cast<float>(top / scale), static_cast<float>(w / scale),
                                            static_cast<float>(h / scale), 0.0f, 1.0f};
                 ctx->RSSetViewports(1, &place);

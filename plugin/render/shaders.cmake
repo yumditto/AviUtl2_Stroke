@@ -7,6 +7,7 @@
 set(_shader_files
   stroke_expand
   stroke_color
+  stroke_alpha
   stroke_mesh
   stroke_resolve)
 set(_shared_dir ${PROJECT_SOURCE_DIR}/core/include/stroke)
@@ -19,6 +20,8 @@ endforeach()
 
 # ファイル|入口|種類|マクロ (名前=値)… の並び。マクロの順は load_shader() に渡す順と同じにする
 set(_shader_variants
+  "stroke_alpha|vsmain|vs_5_0"
+  "stroke_alpha|psmain|ps_5_0"
   "stroke_mesh|vsmain|vs_5_0"
   "stroke_mesh|psmain|ps_5_0"
   "stroke_resolve|vsmain|vs_5_0"

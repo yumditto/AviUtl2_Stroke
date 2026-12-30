@@ -9,6 +9,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../host/anchors.hpp"
@@ -28,6 +29,16 @@ struct Picture {
 
 // 画像を GPU から読み戻す。読めなければ空
 Picture read_back(ID3D11Device* device, ID3D11DeviceContext* ctx, ID3D11Texture2D* image);
+
+// 本体のタイムラインにある、ほかのオブジェクト。フレームはシーンの番号
+struct Mover {
+    int layer = 0;  // 0 から
+    int start = 0, end = 0;
+    std::function<std::pair<float, float>(double)> place;
+};
+
+// 仮の本体が登録を受け取る効果
+enum class Effect { Media = 0, Outline = 1 };
 
 struct Anchor {
     int index = 0;
@@ -76,6 +87,8 @@ public:
     bool load(const std::wstring& plugin, std::string& error);
     void unload();
 
+    // どちらの効果を動かすか。初めはメディアオブジェクト。項目の名前は、選んだ効果の中から探す
+    void use(Effect effect);
     FILTER_PLUGIN_TABLE* table() const { return table_; }
     DWORD required_version() const { return required_version_; }
     ID3D11Device* device() const { return device_.Get(); }
@@ -90,6 +103,8 @@ public:
     void set_data(const wchar_t* name, void* data, int size);
 
     Frame render(bool with_anchor = true);
+    // 画像 (乗算済み α) を持っているオブジェクトに付いたフィルタ効果として描く。start = 描く前の座標
+    Frame render_on(const Picture& image, const OBJECT_IMAGE_PARAM& start = {0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 1});
     // start で index 番のアンカーをつかみ、マウスを (x, y) まで動かす。x, y はオブジェクトの原点から見た場所。
     // 本体が渡す座標は「つかんだ座標 + マウスの動き」で、ドラッグ中に中心座標が変わっても、つかんだときのまま (2026/12/29 に実機で確認)
     // 同じ start で続けて呼ぶと、1 回のドラッグの続きになる。番号のアンカーが無ければ false
@@ -115,6 +130,11 @@ public:
     int asked = 0;         // 前の時間の値を聞かれた回数
     bool no_past = false;  // 前の時間の値を返さない本体のまね
 
+    // 軌跡で読まれる、ほかのオブジェクト。自分はレイヤー 5 (0 からの番号で 4) の、シーンの 100 フレーム目から 300 フレーム
+    std::vector<Mover> movers;
+    static constexpr int kOwnLayer = 4, kOwnStart = 100;
+    int spots_read = 0;  // ほかのオブジェクトの座標を聞かれた回数
+
     // 本体のモーションブラー・シーンチェンジが、別の時間を参照して描かせているときのまね
     bool reference_frame = false;
 
@@ -125,10 +145,17 @@ public:
     std::vector<std::wstring> warnings;
 
 private:
+    struct Registered {
+        FILTER_PLUGIN_TABLE* table = nullptr;
+        void* userdata = nullptr;
+        std::vector<std::vector<char>> placed;  // 登録したときの項目 (置いた直後の値)
+    };
     void* find(const wchar_t* name, const wchar_t* type = nullptr) const;
     void use_own_data();
+    Frame run(bool with_anchor, const OBJECT_IMAGE_PARAM& start, int width, int height);
 
-    std::vector<std::vector<char>> placed_;  // 登録したときの項目 (置いた直後の値)
+    std::vector<Registered> effects_;
+    std::size_t now_ = 0;
     PathData data_[8];
     HMODULE module_ = nullptr;
     FILTER_PLUGIN_TABLE* table_ = nullptr;
