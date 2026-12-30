@@ -13,17 +13,36 @@ namespace {
 
 constexpr double kPi = std::numbers::pi;
 
-struct Knot {
-    double t, v;
-};
+// 形は自前で決めたもの。t = 0 が書き始め
+double profile_at(WidthProfile profile, double t) {
+    switch (profile) {
+        case WidthProfile::Tear: return t * t * (3.0 - 2.0 * t);  // 細い尾から、丸い頭へ
+        case WidthProfile::Leaf:  // 根元は丸く、始点から 3/8 の所が一番太く、先はとがる
+            return std::pow(t, 0.75) * std::pow(1.0 - t, 1.25) / (std::pow(0.375, 0.75) * std::pow(0.625, 1.25));
+        case WidthProfile::Brush: {                               // 押さえて入り、少し細くなり、払って終わる
+            static constexpr CurveKnot k[] = {{0.0, 0.62}, {0.14, 1.0}, {0.45, 0.66}, {0.75, 0.58}, {1.0, 0.0}};
+            return smooth_curve(k, t);
+        }
+        case WidthProfile::Tapered: {  // 両端の 1/4 だけが細くなる
+            const double x = std::clamp(std::min(t, 1.0 - t) / 0.25, 0.0, 1.0);
+            return std::sin(kPi * 0.5 * x);
+        }
+        case WidthProfile::Swell: return 0.2 + 0.8 * std::pow(t, 1.5);                      // 終点へ向かって太くなる
+        case WidthProfile::Pulse: return 0.3 + 0.7 * (0.5 - 0.5 * std::cos(2.0 * kPi * 5.0 * t));  // 5 回ふくらむ
+    }
+    return 1.0;
+}
 
-// 点を通る、なめらかな曲線 (行き過ぎない 3 次補間。Fritsch–Carlson の方法)。点は 2 つ以上、t の小さい順
-double smooth_through(std::span<const Knot> k, double t) {
+double sane(double v, double fallback) { return std::isfinite(v) ? std::clamp(v, 0.0, 1.0e4) : fallback; }
+
+}  // namespace
+
+double smooth_curve(std::span<const CurveKnot> k, double t) {
     const std::size_t n = k.size();
-    if (t <= k.front().t) return k.front().v;
+    if (n == 0) return 1.0;
+    if (n == 1 || t <= k.front().t) return k.front().v;
     if (t >= k.back().t) return k.back().v;
-    std::size_t i = 0;
-    while (i + 2 < n && t > k[i + 1].t) ++i;
+    const std::size_t i = static_cast<std::size_t>(std::upper_bound(k.begin(), k.end(), t, [](double x, const CurveKnot& q) { return x < q.t; }) - k.begin()) - 1;
     const auto length = [&](std::size_t j) { return k[j + 1].t - k[j].t; };
     const auto rise = [&](std::size_t j) { return (k[j + 1].v - k[j].v) / length(j); };
     const auto end_slope = [](double h0, double h1, double d0, double d1) {
@@ -44,30 +63,6 @@ double smooth_through(std::span<const Knot> k, double t) {
     return (2 * x3 - 3 * x2 + 1) * k[i].v + (x3 - 2 * x2 + x) * h * slope(i) + (3 * x2 - 2 * x3) * k[i + 1].v + (x3 - x2) * h * slope(i + 1);
 }
 
-// 形は自前で決めたもの。t = 0 が書き始め
-double profile_at(WidthProfile profile, double t) {
-    switch (profile) {
-        case WidthProfile::Tear: return t * t * (3.0 - 2.0 * t);  // 細い尾から、丸い頭へ
-        case WidthProfile::Leaf:  // 根元は丸く、始点から 3/8 の所が一番太く、先はとがる
-            return std::pow(t, 0.75) * std::pow(1.0 - t, 1.25) / (std::pow(0.375, 0.75) * std::pow(0.625, 1.25));
-        case WidthProfile::Brush: {                               // 押さえて入り、少し細くなり、払って終わる
-            static constexpr Knot k[] = {{0.0, 0.62}, {0.14, 1.0}, {0.45, 0.66}, {0.75, 0.58}, {1.0, 0.0}};
-            return smooth_through(k, t);
-        }
-        case WidthProfile::Tapered: {  // 両端の 1/4 だけが細くなる
-            const double x = std::clamp(std::min(t, 1.0 - t) / 0.25, 0.0, 1.0);
-            return std::sin(kPi * 0.5 * x);
-        }
-        case WidthProfile::Swell: return 0.2 + 0.8 * std::pow(t, 1.5);                      // 終点へ向かって太くなる
-        case WidthProfile::Pulse: return 0.3 + 0.7 * (0.5 - 0.5 * std::cos(2.0 * kPi * 5.0 * t));  // 5 回ふくらむ
-    }
-    return 1.0;
-}
-
-double sane(double v, double fallback) { return std::isfinite(v) ? std::clamp(v, 0.0, 1.0e4) : fallback; }
-
-}  // namespace
-
 double width_at(const WidthCurve& curve, double t) {
     t = std::clamp(t, 0.0, 1.0);
     const double start = sane(curve.start, 1.0), middle = sane(curve.middle, 1.0), end = sane(curve.end, 1.0);
@@ -75,8 +70,8 @@ double width_at(const WidthCurve& curve, double t) {
         case WidthMode::Constant: return 1.0;
         case WidthMode::Ends: return start + (end - start) * t;
         case WidthMode::Three: {
-            const Knot k[] = {{0.0, start}, {std::clamp(std::isfinite(curve.middle_at) ? curve.middle_at : 0.5, 0.01, 0.99), middle}, {1.0, end}};
-            return std::max(smooth_through(k, t), 0.0);
+            const CurveKnot k[] = {{0.0, start}, {std::clamp(std::isfinite(curve.middle_at) ? curve.middle_at : 0.5, 0.01, 0.99), middle}, {1.0, end}};
+            return std::max(smooth_curve(k, t), 0.0);
         }
         case WidthMode::Profile: return std::max(profile_at(curve.profile, t), 0.0);
     }

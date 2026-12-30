@@ -55,14 +55,95 @@ void set_image_data(const PIXEL_RGBA*, int width, int height) {
 
 ID3D11Texture2D* get_image_texture2d() { return g_now.image.Get(); }
 
-void anchor_move_point(int index, float x, float y, float z, int, void (*callback)(ANCHOR_SECTION*)) {
-    g_now.frame->anchors.push_back({index, x, y, z, callback, {}});
+void anchor_move_point(int index, float x, float y, float z, int flag, void (*callback)(ANCHOR_SECTION*)) {
+    g_now.frame->anchors.push_back({index, x, y, z, flag, callback, {}});
 }
-void anchor_move_point_param(int index, float x, float y, float z, int, void* param, int param_size, void (*callback)(ANCHOR_SECTION*)) {
+void anchor_move_point_param(int index, float x, float y, float z, int flag, void* param, int param_size, void (*callback)(ANCHOR_SECTION*)) {
     const char* p = static_cast<const char*>(param);
-    g_now.frame->anchors.push_back({index, x, y, z, callback, std::vector<char>(p, p + param_size)});
+    g_now.frame->anchors.push_back({index, x, y, z, flag, callback, std::vector<char>(p, p + param_size)});
 }
-void anchor_line(float, float, float, float, float, float, int) { ++g_now.frame->lines; }
+void anchor_line(float x0, float y0, float, float x1, float y1, float, int) { g_now.frame->lines.push_back({x0, y0, x1, y1, false, {}}); }
+void anchor_line_color(float x0, float y0, float, float x1, float y1, float, int, PIXEL_RGBA color) {
+    g_now.frame->lines.push_back({x0, y0, x1, y1, true, color});
+}
+void anchor_dot(float x, float y, float, int flag) { g_now.frame->dots.push_back({x, y, flag, {}}); }
+void anchor_dot_color(float x, float y, float, int flag, PIXEL_RGBA color) { g_now.frame->dots.push_back({x, y, flag, color}); }
+void anchor_target(VECTOR_XYZ* list, int count, int) { g_now.frame->targets.assign(list, list + count); }
+
+// どの項目も、先頭は type・name の順
+struct Head {
+    LPCWSTR type;
+    LPCWSTR name;
+};
+std::size_t item_size(const Head& h) {
+    const auto is = [&](const wchar_t* type) { return std::wcscmp(h.type, type) == 0; };
+    if (is(L"track2")) return sizeof(FILTER_ITEM_TRACK);
+    if (is(L"check")) return sizeof(FILTER_ITEM_CHECK);
+    if (is(L"select")) return sizeof(FILTER_ITEM_SELECT);
+    return 0;
+}
+
+// ボタンに渡す、編集の関数。値はそのまま項目に入れる。
+// 選択肢を名前で渡すか番号で渡すかは、本物で未確認なので、名前の方だけをまねる (番号はどちらでも通る作りにしてある)
+const OBJECT_HANDLE kObject = reinterpret_cast<OBJECT_HANDLE>(std::uintptr_t{0x10});
+const EFFECT_HANDLE kEffect = reinterpret_cast<EFFECT_HANDLE>(std::uintptr_t{0x20});
+const wchar_t* const kEffectName = L"ストローク";
+
+std::string to_utf8(const wchar_t* text) {
+    char buffer[256] = {};
+    WideCharToMultiByte(CP_UTF8, 0, text, -1, buffer, sizeof(buffer) - 1, nullptr, nullptr);
+    return buffer;
+}
+EFFECT_HANDLE edit_find_effect(OBJECT_HANDLE object, LPCWSTR effect) {
+    return object == kObject && (!effect || std::wcscmp(effect, kEffectName) == 0) ? kEffect : nullptr;
+}
+int edit_get_data(EFFECT_HANDLE effect, LPCWSTR name, void* data, int size) {
+    const auto* item = g_now.host->item<FILTER_ITEM_DATA<PathData>>(name);
+    if (effect != kEffect || !item || std::wcscmp(item->type, L"data") != 0) return 0;
+    if (data) std::memcpy(data, item->value, static_cast<std::size_t>(std::min(size, item->size)));
+    return data ? std::min(size, item->size) : item->size;
+}
+bool edit_set_data(EFFECT_HANDLE effect, LPCWSTR name, void* data, int size) {
+    auto* item = g_now.host->item<FILTER_ITEM_DATA<PathData>>(name);
+    if (effect != kEffect || !item || std::wcscmp(item->type, L"data") != 0 || size != static_cast<int>(sizeof(PathData))) return false;
+    std::memcpy(item->value, data, sizeof(PathData));
+    item->size = size;
+    ++g_now.host->writes;
+    return true;
+}
+LPCSTR edit_get_value(EFFECT_HANDLE effect, LPCWSTR name) {
+    static std::string value;
+    const auto* head = g_now.host->item<Head>(name);
+    if (effect != kEffect || !head) return nullptr;
+    if (std::wcscmp(head->type, L"check") == 0) {
+        value = g_now.host->item<FILTER_ITEM_CHECK>(name)->value ? "1" : "0";
+    } else if (std::wcscmp(head->type, L"select") == 0) {
+        const auto* item = g_now.host->item<FILTER_ITEM_SELECT>(name);
+        for (const auto* i = item->list; i->name; ++i) {
+            if (i->value == item->value) value = to_utf8(i->name);
+        }
+    } else {
+        return nullptr;
+    }
+    return value.c_str();
+}
+bool edit_set_value(EFFECT_HANDLE effect, LPCWSTR name, LPCSTR value) {
+    const auto* head = g_now.host->item<Head>(name);
+    if (effect != kEffect || !head) return false;
+    if (std::wcscmp(head->type, L"check") == 0) {
+        g_now.host->item<FILTER_ITEM_CHECK>(name)->value = std::strcmp(value, "1") == 0;
+    } else if (std::wcscmp(head->type, L"select") == 0) {
+        auto* item = g_now.host->item<FILTER_ITEM_SELECT>(name);
+        const auto* i = item->list;
+        while (i->name && to_utf8(i->name) != value) ++i;
+        if (!i->name) return false;
+        item->value = i->value;
+    } else {
+        return false;
+    }
+    ++g_now.host->writes;
+    return true;
+}
 
 void log_line(LOG_HANDLE*, LPCWSTR message) { g_now.host->log.emplace_back(message); }
 void warn_line(LOG_HANDLE*, LPCWSTR message) { g_now.host->warnings.emplace_back(message); }
@@ -152,7 +233,33 @@ bool FakeHost::load(const std::wstring& plugin, std::string& error) {
         return false;
     }
     userdata_ = table_->func_create(1);
+    for (void** p = table_->items; *p; ++p) {
+        const char* bytes = static_cast<const char*>(*p);
+        placed_.emplace_back(bytes, bytes + item_size(*static_cast<const Head*>(*p)));
+    }
+    use_own_data();
     return true;
+}
+
+void FakeHost::use_own_data() {
+    for (int i = 0; i < 8; ++i) {
+        auto* d = item<FILTER_ITEM_DATA<PathData>>((L"形" + std::to_wstring(i + 1)).c_str());
+        if (!d) continue;
+        data_[i] = d->default_value;
+        d->value = &data_[i];
+        d->size = static_cast<int>(sizeof(PathData));
+    }
+}
+
+void FakeHost::reset() {
+    for (std::size_t i = 0; i < placed_.size(); ++i) {
+        if (!placed_[i].empty()) std::memcpy(table_->items[i], placed_[i].data(), placed_[i].size());
+    }
+    use_own_data();
+    hold(false, false);
+    log.clear();
+    warnings.clear();
+    writes = 0;
 }
 
 void FakeHost::unload() {
@@ -167,15 +274,11 @@ void FakeHost::unload() {
     userdata_ = nullptr;
 }
 
-void* FakeHost::find(const wchar_t* name) const {
-    // どの項目も、先頭は type・name の順
-    struct Head {
-        LPCWSTR type;
-        LPCWSTR name;
-    };
+void* FakeHost::find(const wchar_t* name, const wchar_t* type) const {
     for (void** p = table_->items; *p; ++p) {
         const auto* head = static_cast<const Head*>(*p);
-        if (std::wcscmp(head->name, name) == 0 && std::wcscmp(head->type, L"group") != 0) return *p;
+        if (std::wcscmp(head->name, name) != 0) continue;
+        if (type ? std::wcscmp(head->type, type) == 0 : std::wcscmp(head->type, L"group") != 0 && std::wcscmp(head->type, L"hiderule") != 0) return *p;
     }
     return nullptr;
 }
@@ -204,6 +307,10 @@ Frame FakeHost::render(bool with_anchor) {
     anchor.set_anchor_move_point = anchor_move_point;
     anchor.set_anchor_move_point_param = anchor_move_point_param;
     anchor.set_anchor_line = anchor_line;
+    anchor.set_anchor_line_color = anchor_line_color;
+    anchor.set_anchor_point = anchor_dot;
+    anchor.set_anchor_point_color = anchor_dot_color;
+    anchor.set_anchor_target = anchor_target;
     FILTER_PROC_VIDEO video{};
     video.scene = &scene;
     video.object = &object;
@@ -220,20 +327,51 @@ Frame FakeHost::render(bool with_anchor) {
     return frame;
 }
 
-void FakeHost::drag(const Frame& start, std::size_t i, float x, float y) {
-    const Anchor& anchor = start.anchors.at(i);
-    std::vector<char> param = anchor.param;
+const Anchor* Frame::find(int index) const {
+    const auto it = std::find_if(anchors.begin(), anchors.end(), [&](const Anchor& a) { return a.index == index; });
+    return it == anchors.end() ? nullptr : &*it;
+}
+
+int Frame::count(host::Grab kind) const {
+    return static_cast<int>(std::count_if(anchors.begin(), anchors.end(), [&](const Anchor& a) { return a.index / host::kGrabStep == static_cast<int>(kind); }));
+}
+
+bool FakeHost::drag(const Frame& start, int index, float x, float y) {
+    const Anchor* anchor = start.find(index);
+    if (!anchor) return false;
+    std::vector<char> param = anchor->param;
     ANCHOR_SECTION a{};
-    a.index = anchor.index;
-    a.dx = x - start.anchor_x(anchor);
-    a.dy = y - start.anchor_y(anchor);
-    a.x = anchor.x + a.dx;
-    a.y = anchor.y + a.dy;
-    a.origin_x = anchor.x;
-    a.origin_y = anchor.y;
+    a.index = index;
+    a.dx = x - start.anchor_x(*anchor);
+    a.dy = y - start.anchor_y(*anchor);
+    a.x = anchor->x + a.dx;
+    a.y = anchor->y + a.dy;
+    a.origin_x = anchor->x;
+    a.origin_y = anchor->y;
     a.param = param.empty() ? nullptr : param.data();
     a.userdata = userdata_;
-    anchor.callback(&a);
+    anchor->callback(&a);
+    return true;
+}
+
+void FakeHost::hold(bool shift, bool alt) {
+    BYTE keys[256] = {};
+    keys[VK_SHIFT] = shift ? 0x80 : 0;
+    keys[VK_MENU] = alt ? 0x80 : 0;
+    SetKeyboardState(keys);
+}
+
+bool FakeHost::press(const wchar_t* name) {
+    const auto* button = static_cast<const FILTER_ITEM_BUTTON*>(find(name, L"button"));
+    if (!button || !button->callback2) return false;
+    EDIT_SECTION edit{};
+    edit.find_effect = edit_find_effect;
+    edit.get_effect_data_value = edit_get_data;
+    edit.set_effect_data_value = edit_set_data;
+    edit.get_effect_item_value = edit_get_value;
+    edit.set_effect_item_value = edit_set_value;
+    button->callback2(&edit, kObject, kEffectName, name);
+    return true;
 }
 
 }  // namespace stroke::host_test

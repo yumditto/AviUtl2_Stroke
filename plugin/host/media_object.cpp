@@ -3,20 +3,19 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <cstring>
-#include <iterator>
 #include <mutex>
+#include <vector>
 
 #include "anchors.hpp"
 #include "instance.hpp"
 #include "log.hpp"
 #include "product.hpp"
 #include "shader_code.hpp"
+#include "source_items.hpp"
 #include "stroke/canvas.hpp"
 #include "stroke/gradient.hpp"
 #include "stroke/layout.hpp"
-#include "stroke/path_data.hpp"
-#include "stroke/shapes.hpp"
+#include "stroke/path_edit.hpp"
 #include "stroke/stroke_mesh.hpp"
 #include "stroke_renderer.hpp"
 
@@ -30,35 +29,9 @@ constexpr float kMargin = 1.0f;
 constexpr int kMaxCanvas = 16384;
 constexpr int kMaxCanvasBoth = 8192;
 
-enum class Source : int { Path = 0, Shape = 1 };
 enum class Quality : int { Auto = 0, Preview = 1, Best = 2 };
 
-// --- 項目。名前と選択肢の番号はプロジェクトに保存されるキーになる (docs/PROJECT.md 6.1) ---
-auto group_source = FILTER_ITEM_GROUP(L"線の元");
-FILTER_ITEM_SELECT::ITEM source_list[] = {{L"パス", static_cast<int>(Source::Path)}, {L"図形", static_cast<int>(Source::Shape)}, {nullptr, 0}};
-auto source_item = FILTER_ITEM_SELECT(L"種類", static_cast<int>(Source::Path), source_list);
-FILTER_ITEM_SELECT::ITEM shape_list[] = {
-    {L"直線", static_cast<int>(ShapeKind::Line)},          //
-    {L"円", static_cast<int>(ShapeKind::Circle)},          //
-    {L"円弧", static_cast<int>(ShapeKind::Arc)},           //
-    {L"角丸四角", static_cast<int>(ShapeKind::Rectangle)}, //
-    {L"多角形", static_cast<int>(ShapeKind::Polygon)},     //
-    {L"星", static_cast<int>(ShapeKind::Star)},            //
-    {L"ハート", static_cast<int>(ShapeKind::Heart)},       //
-    {L"波", static_cast<int>(ShapeKind::Wave)},            //
-    {L"無限大", static_cast<int>(ShapeKind::Infinity)},    //
-    {nullptr, 0},
-};
-auto shape_item = FILTER_ITEM_SELECT(L"図形", static_cast<int>(ShapeKind::Circle), shape_list);
-auto shape_width_item = FILTER_ITEM_TRACK(L"幅", 400.0, 0.0, 8000.0, 0.1, nullptr, 0.25);
-auto shape_height_item = FILTER_ITEM_TRACK(L"高さ", 400.0, 0.0, 8000.0, 0.1, nullptr, 0.25);
-auto sides_item = FILTER_ITEM_TRACK(L"角の数", 5.0, kMinSides, kMaxSides, 1.0);
-auto corner_item = FILTER_ITEM_TRACK(L"丸み", 0.0, 0.0, 2000.0, 0.1, nullptr, 0.25);
-auto inner_item = FILTER_ITEM_TRACK(L"内側", 45.0, 0.0, 100.0, 0.1);
-auto start_angle_item = FILTER_ITEM_TRACK(L"開始角", 0.0, -3600.0, 3600.0, 0.1, nullptr, 0.1);
-auto sweep_angle_item = FILTER_ITEM_TRACK(L"角度", 270.0, -360.0, 360.0, 0.1);
-auto waves_item = FILTER_ITEM_TRACK(L"山の数", 3.0, 0.0, kMaxWaves, 0.01);
-
+// --- 項目。名前と選択肢の番号はプロジェクトに保存されるキーになる (docs/PROJECT.md 6.1)。「線の元」は source_items.cpp ---
 auto group_line = FILTER_ITEM_GROUP(L"線");
 auto width_item = FILTER_ITEM_TRACK(L"太さ", 20.0, 0.0, 2000.0, 0.1, nullptr, 0.25);
 FILTER_ITEM_SELECT::ITEM cap_list[] = {
@@ -71,6 +44,8 @@ auto join_item = FILTER_ITEM_SELECT(L"角", static_cast<int>(Join::Round), join_
 auto miter_limit_item = FILTER_ITEM_TRACK(L"角の限界", 4.0, 1.0, 20.0, 0.01);
 FILTER_ITEM_SELECT::ITEM pen_list[] = {{L"丸", static_cast<int>(Pen::Round)}, {L"平", static_cast<int>(Pen::Flat)}, {nullptr, 0}};
 auto pen_item = FILTER_ITEM_SELECT(L"ペン", static_cast<int>(Pen::Round), pen_list);
+auto twist_start_item = FILTER_ITEM_TRACK(L"始点のねじれ", 0.0, -3600.0, 3600.0, 0.1, nullptr, 0.1);
+auto twist_end_item = FILTER_ITEM_TRACK(L"終点のねじれ", 0.0, -3600.0, 3600.0, 0.1, nullptr, 0.1);
 auto opacity_item = FILTER_ITEM_TRACK(L"不透明度", 100.0, 0.0, 100.0, 0.1);
 
 // ここから下は「グループ::名前」。画面には :: の後ろだけが出る
@@ -132,33 +107,14 @@ FILTER_ITEM_SELECT::ITEM quality_list[] = {{L"自動", static_cast<int>(Quality:
                                            {nullptr, 0}};
 auto quality_item = FILTER_ITEM_SELECT(L"品質", static_cast<int>(Quality::Auto), quality_list);
 auto log_item = FILTER_ITEM_CHECK(L"ログ出力", false);
-FILTER_ITEM_DATA<PathData> path_item = {L"形1"};
 
 // 使わない項目を隠す。1 つの項目に条件がいくつかあれば、どれかに合うと隠れる
 using Hide = FILTER_ITEM_HIDE_RULE;
 constexpr auto kEqual = Hide::OPERATOR::EQUAL;
 constexpr auto kOther = Hide::OPERATOR::NOT_EQUAL;
-constexpr auto kLess = Hide::OPERATOR::LESS;
-constexpr auto kGreater = Hide::OPERATOR::GREATER;
 Hide hides[] = {
-    {L"図形", L"種類", kEqual, static_cast<int>(Source::Path)},
-    {L"幅", L"種類", kEqual, static_cast<int>(Source::Path)},
-    {L"高さ", L"種類", kEqual, static_cast<int>(Source::Path)},
-    {L"高さ", L"図形", kEqual, static_cast<int>(ShapeKind::Line)},
-    {L"角の数", L"種類", kEqual, static_cast<int>(Source::Path)},
-    {L"角の数", L"図形", kLess, static_cast<int>(ShapeKind::Polygon)},
-    {L"角の数", L"図形", kGreater, static_cast<int>(ShapeKind::Star)},
-    {L"丸み", L"種類", kEqual, static_cast<int>(Source::Path)},
-    {L"丸み", L"図形", kLess, static_cast<int>(ShapeKind::Rectangle)},
-    {L"丸み", L"図形", kGreater, static_cast<int>(ShapeKind::Star)},
-    {L"内側", L"種類", kEqual, static_cast<int>(Source::Path)},
-    {L"内側", L"図形", kOther, static_cast<int>(ShapeKind::Star)},
-    {L"開始角", L"種類", kEqual, static_cast<int>(Source::Path)},
-    {L"開始角", L"図形", kOther, static_cast<int>(ShapeKind::Arc)},
-    {L"角度", L"種類", kEqual, static_cast<int>(Source::Path)},
-    {L"角度", L"図形", kOther, static_cast<int>(ShapeKind::Arc)},
-    {L"山の数", L"種類", kEqual, static_cast<int>(Source::Path)},
-    {L"山の数", L"図形", kOther, static_cast<int>(ShapeKind::Wave)},
+    {L"始点のねじれ", L"ペン", kOther, static_cast<int>(Pen::Flat)},
+    {L"終点のねじれ", L"ペン", kOther, static_cast<int>(Pen::Flat)},
     {L"角の限界", L"角", kOther, static_cast<int>(Join::Miter)},
     {L"太さ::始点", L"太さ::モード", kEqual, static_cast<int>(WidthMode::Constant)},
     {L"太さ::始点", L"太さ::モード", kEqual, static_cast<int>(WidthMode::Profile)},
@@ -170,40 +126,34 @@ Hide hides[] = {
     {L"太さ::範囲", L"太さ::モード", kEqual, static_cast<int>(WidthMode::Constant)},
 };
 
-void* items[] = {
-    &group_source, &source_item, &shape_item, &shape_width_item, &shape_height_item, &sides_item, &corner_item, &inner_item,
-    &start_angle_item, &sweep_angle_item, &waves_item,                                                                         //
-    &group_line, &width_item, &pen_item, &start_cap_item, &end_cap_item, &join_item, &miter_limit_item, &opacity_item,         //
-    &group_width, &width_mode_item, &width_start_item, &width_middle_item, &width_middle_at_item, &width_end_item,             //
-    &width_profile_item, &width_along_item,                                                                                    //
-    &group_color, &color_item, &color_even_item, &color_basis_item, &color_offset_item, &color_repeat_item, &color_mirror_item, //
-    &color_loop_item, &color_blend_item, &color_mix_item, &color_hue_item, &color_glow_item,                                                     //
-    &group_trim, &trim_start_item, &trim_end_item, &trim_offset_item, &trim_loop_item,                                         //
-    &group_draw, &quality_item, &log_item,                                                                                     //
-    &path_item,                                                                                                                //
-    // 隠す条件は最後に置く (昔の本体に、これより後ろの項目の値が渡らない不具合があった)
-    &hides[0], &hides[1], &hides[2], &hides[3], &hides[4], &hides[5], &hides[6], &hides[7], &hides[8], &hides[9], &hides[10],
-    &hides[11], &hides[12], &hides[13], &hides[14], &hides[15], &hides[16], &hides[17], &hides[18], &hides[19], &hides[20],
-    &hides[21], &hides[22], &hides[23], &hides[24], &hides[25], &hides[26], nullptr,
-};
-static_assert(std::size(hides) == 27);
+// 項目の並び。初めて使うときに作る
+void** item_table() {
+    static std::vector<void*> items = [] {
+        std::vector<void*> v;
+        add_source_items(v);
+        v.insert(v.end(), {
+            &group_line, &width_item, &pen_item, &twist_start_item, &twist_end_item, &start_cap_item, &end_cap_item, &join_item, &miter_limit_item, &opacity_item,          //
+            &group_width, &width_mode_item, &width_start_item, &width_middle_item, &width_middle_at_item, &width_end_item,              //
+            &width_profile_item, &width_along_item,                                                                                     //
+            &group_color, &color_item, &color_even_item, &color_basis_item, &color_offset_item, &color_repeat_item, &color_mirror_item, //
+            &color_loop_item, &color_blend_item, &color_mix_item, &color_hue_item, &color_glow_item,                                    //
+            &group_trim, &trim_start_item, &trim_end_item, &trim_offset_item, &trim_loop_item,                                          //
+            &group_draw, &quality_item, &log_item,
+        });
+        add_source_data(v);
+        // 隠す条件は最後に置く (昔の本体に、これより後ろの項目の値が渡らない不具合があった)
+        add_source_hides(v);
+        for (Hide& h : hides) v.push_back(&h);
+        v.push_back(nullptr);
+        return v;
+    }();
+    return items.data();
+}
 
 EDIT_HANDLE* g_edit = nullptr;
 
 std::mutex g_render_mutex;
 render::Renderer g_renderer;
-
-const wchar_t* problem_text(PathProblem p) {
-    switch (p) {
-        case PathProblem::None: return L"";
-        case PathProblem::Missing: return L"データがありません";
-        case PathProblem::Size: return L"データの大きさが違います";
-        case PathProblem::Version: return L"知らない版のデータです (新しいプラグインで作ったもの)";
-        case PathProblem::Count: return L"点の数が多すぎます";
-        case PathProblem::NotFinite: return L"数ではない値か、大きすぎる値があります";
-    }
-    return L"";
-}
 
 void warn_once(Instance& inst, const std::wstring& line) {
     if (line == inst.last_warning) return;
@@ -217,20 +167,6 @@ bool use_best_quality() {
     const auto q = static_cast<Quality>(quality_item.value);
     if (q != Quality::Auto) return q == Quality::Best;
     return g_edit && g_edit->get_edit_state && g_edit->get_edit_state() == EDIT_HANDLE::EDIT_STATE_SAVE;
-}
-
-ShapeParams shape_params() {
-    ShapeParams s;
-    s.kind = static_cast<ShapeKind>(std::clamp(shape_item.value, 0, kShapeKindCount - 1));
-    s.width = static_cast<float>(shape_width_item.value);
-    s.height = static_cast<float>(shape_height_item.value);
-    s.sides = static_cast<int>(std::lround(sides_item.value));
-    s.corner = static_cast<float>(corner_item.value);
-    s.inner = static_cast<float>(inner_item.value);
-    s.start_angle = static_cast<float>(start_angle_item.value);
-    s.sweep_angle = static_cast<float>(sweep_angle_item.value);
-    s.waves = static_cast<float>(waves_item.value);
-    return s;
 }
 
 StrokeStyle stroke_style() {
@@ -319,17 +255,17 @@ void log_colors(Instance& inst, const Gradient& g) {
 }
 
 // 折れ線は、形か細かさが変わったときだけ作り直す。太さを動かしても、2 倍か半分になるまでは同じものを使う
-const std::vector<FlatContour>& flat_lines(LineCache& cache, LineKey key, const PathData& data, float width) {
+const std::vector<FlatContour>& flat_lines(LineCache& cache, const Path& path, double tolerance, float width, const Ribbon& ribbon) {
     float widest = 1.0f;
-    if (!key.is_shape) {
-        for (std::uint32_t i = 0; i < data.count; ++i) widest = std::max(widest, data.points[i].width);
+    for (const Contour& c : path) {
+        for (const PathPoint& p : c.points) widest = std::max(widest, p.width);
     }
-    key.radius = std::exp2(std::ceil(std::log2(std::max(width * widest * 0.5f, 1.0f))));
-    if (!cache.valid || !(cache.key == key) || (!key.is_shape && std::memcmp(&cache.data, &data, sizeof(data)) != 0)) {
+    const LineKey key{tolerance, std::exp2(std::ceil(std::log2(std::max(width * widest * 0.5f, 1.0f)))), ribbon};
+    if (!cache.valid || !(cache.key == key) || !same_path(cache.path, path)) {
         cache.valid = false;
-        cache.lines = flatten(key.is_shape ? Path{make_shape(key.shape)} : to_path(data), key.tolerance, key.radius);
+        cache.lines = flatten(path, key.tolerance, key.radius, key.ribbon);
         cache.key = key;
-        cache.data = data;
+        cache.path = path;
         cache.valid = true;
     }
     return cache.lines;
@@ -337,23 +273,18 @@ const std::vector<FlatContour>& flat_lines(LineCache& cache, LineKey key, const 
 
 bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
     const auto t0 = std::chrono::steady_clock::now();
-    const bool is_shape = source_item.value == static_cast<int>(Source::Shape);
-    PathData path;
-    const PathProblem problem = load_path_data(path_item.value, static_cast<std::size_t>(std::max(path_item.size, 0)), path);
+    const LineSource source = read_line_source();
     const bool best = use_best_quality();
-    const float tolerance = best ? 0.05f : 0.1f;
+    const double tolerance = best ? 0.05 : 0.1;
     const StrokeStyle style = stroke_style();
     const Layout layout = layout_params();
     const Gradient gradient = gradient_params();
+    const Ribbon ribbon = style.pen == Pen::Flat ? Ribbon{true, twist_start_item.value, twist_end_item.value} : Ribbon{};
 
     const std::lock_guard lock(g_render_mutex);
     inst.log = log_item.value;
-    LineKey key;
-    key.is_shape = is_shape;
-    if (is_shape) key.shape = shape_params();
-    key.tolerance = tolerance;
     const double half = std::max(static_cast<double>(style.width), 0.0) * 0.5, wide = widest(layout.width);
-    const std::vector<FlatContour>& lines = flat_lines(inst.cache, key, path, static_cast<float>(style.width * wide));
+    const std::vector<FlatContour>& lines = flat_lines(inst.cache, source.line, tolerance, static_cast<float>(style.width * wide), ribbon);
     const StrokeMesh mesh = build_mesh(lay_out(lines, layout, half, tolerance), style, tolerance);
 
     // 画像の範囲は、トリムする前の線の全体。トリムを動かしても、後ろに付けた効果の基準 (画像の中心と大きさ) が揺れない
@@ -398,12 +329,21 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
     const bool ok = g_renderer.draw(target, params, report, error);
 
     // 壊れたデータ・新しい版のデータは書き換えない (つかめるようにしない)
-    if (!is_shape && problem == PathProblem::None) {
-        show_path_anchors(video->anchor, path, {static_cast<float>(center_x), static_cast<float>(center_y)}, path_item);
+    int marks = 0;
+    if (source.editable && video->anchor && source.path.count > 0) {
+        const EditView view{source.path,
+                            source.slot,
+                            source.origin,
+                            {static_cast<float>(center_x), static_cast<float>(center_y)},
+                            half,
+                            layout.width,
+                            ribbon,
+                            std::clamp(video->scene->height / 1080.0, 0.25, 8.0),
+                            !inst.straight};
+        marks = show_path_anchors(video->anchor, view);
     }
 
-    std::wstring warning;
-    if (!is_shape && problem != PathProblem::None) warning += format(L"「形1」を読めないので、初めの形で描きます: %ls。", problem_text(problem));
+    std::wstring warning = source.warning;
     if (canvas.cropped) warning += format(L"線が大きすぎるので、中心のまわり %dx%d px だけを描きます。", canvas.width, canvas.height);
     if (!report.note.empty()) warning += report.note + L"。";
     if (!ok) warning += format(L"描けません (画像 %dx%d): ", canvas.width, canvas.height) + error;
@@ -415,15 +355,16 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
     if (inst.log) {
         const render::ShaderCodeStatus shaders = render::shader_code_status();
         const std::wstring now = format(
-            L"描画 %ls 太さ=%.1f(%ls) ペン=%ls 端=%ls/%ls 角=%ls(%.2f) トリム=%.2f-%.2f%+.2f 不透明度=%.1f 品質=%ls%ls 画像=%dx%d 実際=%ux%u %ls(%d) 中心=(%d, %d) "
-            L"参照=%d アンカー=%d 折れ線の点=%zu 部品=%zu MSAA=%d倍×%d タイル=%d/%d メモリ=%.0fMB シェーダ=ビルド時%d個・実行時%d個",
-            is_shape ? shape_list[static_cast<int>(key.shape.kind)].name : L"パス", style.width,
-            width_mode_list[static_cast<int>(layout.width.mode)].name, pen_list[static_cast<int>(style.pen)].name,
+            L"描画 %ls 太さ=%.1f(%ls) ペン=%ls(ねじれ %.1f→%.1f) 端=%ls/%ls 角=%ls(%.2f) トリム=%.2f-%.2f%+.2f 不透明度=%.1f 品質=%ls%ls 画像=%dx%d 実際=%ux%u %ls(%d) 中心=(%d, %d) "
+            L"参照=%d アンカー=%d 印=%d 選んだ点=%u/%u 折れ線の点=%zu 部品=%zu MSAA=%d倍×%d タイル=%d/%d メモリ=%.0fMB シェーダ=ビルド時%d個・実行時%d個",
+            source.label.c_str(), style.width,
+            width_mode_list[static_cast<int>(layout.width.mode)].name, pen_list[static_cast<int>(style.pen)].name, ribbon.start, ribbon.end,
             cap_list[static_cast<int>(style.start)].name, cap_list[static_cast<int>(style.end)].name, join_list[static_cast<int>(style.join)].name,
             style.miter_limit, trim_start_item.value, trim_end_item.value, trim_offset_item.value, opacity_item.value,
             quality_list[std::clamp(quality_item.value, 0, 2)].name, best ? L"(最高)" : L"(プレビュー)", canvas.width, canvas.height, desc.Width, desc.Height,
             format_name(desc.Format), static_cast<int>(desc.Format), center_x, center_y, video->scene->is_reference_frame() ? 1 : 0,
-            video->anchor ? 1 : 0, mesh.nodes.size(), mesh.pieces.size(), report.samples, params.scale * params.scale, report.drawn_tiles,
+            video->anchor ? 1 : 0, marks, source.is_shape ? 0 : std::min(source.path.selected + 1, source.path.count),
+            source.is_shape ? 0 : source.path.count, mesh.nodes.size(), mesh.pieces.size(), report.samples, params.scale * params.scale, report.drawn_tiles,
             report.tiles, static_cast<double>(report.memory) / 1048576.0, shaders.loaded, shaders.compiled);
         log_colors(inst, gradient);
         if (now != inst.last_line) {  // 何も変わっていなければ出さない
@@ -460,7 +401,7 @@ FILTER_PLUGIN_TABLE table = {
     kMediaObjectName,
     nullptr,  // ラベルは本体の既定
     kVersionText,
-    items,
+    nullptr,  // 項目の並びは media_object_table() が入れる
     func_proc_video,
     nullptr,
     func_create,
@@ -469,7 +410,10 @@ FILTER_PLUGIN_TABLE table = {
 
 }  // namespace
 
-FILTER_PLUGIN_TABLE* media_object_table() { return &table; }
+FILTER_PLUGIN_TABLE* media_object_table() {
+    table.items = item_table();
+    return &table;
+}
 
 void media_object_set_edit(EDIT_HANDLE* edit) { g_edit = edit; }
 

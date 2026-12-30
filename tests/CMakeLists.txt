@@ -8,7 +8,9 @@ add_executable(stroke_core_tests
   test_color.cpp
   test_gradient.cpp
   test_layout.cpp
+  test_morph.cpp
   test_path_data.cpp
+  test_path_edit.cpp
   test_shapes.cpp
   test_stroke_mesh.cpp
   test_width.cpp
