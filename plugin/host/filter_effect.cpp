@@ -26,7 +26,7 @@ FILTER_ITEM_SELECT::ITEM compose_list[] = {{L"線だけ", static_cast<int>(Compo
                                            {L"線を下に", static_cast<int>(Compose::Under)},
                                            {L"内側だけ", static_cast<int>(Compose::Inside)},
                                            {nullptr, 0}};
-auto compose_item = FILTER_ITEM_SELECT(L"合成", static_cast<int>(Compose::Over), compose_list);
+auto compose_item = FILTER_ITEM_SELECT(L"合成", static_cast<int>(Compose::Alone), compose_list);
 auto position_item = FILTER_ITEM_TRACK(L"位置", 0.0, -100.0, 100.0, 0.1);  // 100 = 線の全部が輪郭の外側
 auto threshold_item = FILTER_ITEM_TRACK(L"しきい値", 50.0, 0.0, 100.0, 0.1);
 auto smooth_item = FILTER_ITEM_TRACK(L"なめらかさ", 1.0, 0.0, 50.0, 0.1, nullptr, 0.2);
@@ -34,7 +34,7 @@ auto smooth_item = FILTER_ITEM_TRACK(L"なめらかさ", 1.0, 0.0, 50.0, 0.1, nu
 LookItems& look_items() {
     static LookItems items = [] {
         LookItems i;
-        i.width_item.value = 8.0;
+        i.width_item.value = 6.0;
         return i;
     }();
     return items;

@@ -182,7 +182,8 @@ void circle_scenes(FakeHost& host, Panel& p) {
         check(f.ok && worst < edge_slack() + 0.25f, "%s: 濃さが正解と %.3f 違う", name, worst);
         check(std::abs(area - want_area) < want_area * 0.02, "%s: 面積 %.0f (正解 %.0f)", name, area, want_area);
     };
-    p.select(L"合成") = kAlone;
+    check(p.select(L"合成") == kAlone && p.track(L"太さ") == 6, "置いた直後の見た目が、決めたものと違う");
+    p.track(L"太さ") = 8;
     const Frame line = host.render_on(image);
     ring("円の縁取り", line, radius - 4, radius + 4);
     p.track(L"位置") = 100;
@@ -247,7 +248,7 @@ void threshold_scenes(FakeHost& host, Panel& p) {
     check(span_of(host.render_on(faint)).area == 0, "しきい値 50 で、不透明度 30%% の円に線が付く");
     p.track(L"しきい値") = 15;
     const double area = span_of(host.render_on(faint)).area;
-    check(std::abs(area - 2 * 3.14159265 * 60 * 8) < 60, "しきい値 15 で、不透明度 30%% の円の線の面積が %.0f", area);
+    check(std::abs(area - 2 * 3.14159265 * 60 * 6) < 45, "しきい値 15 で、不透明度 30%% の円の線の面積が %.0f", area);
     p.track(L"しきい値") = 0;
     check(host.render_on(faint).ok, "しきい値 0 で描けない");
     p.track(L"しきい値") = 100;
@@ -293,7 +294,9 @@ void text_samples(FakeHost& host, Panel& p) {
     host.warnings.clear();
     save(host.render_on(white), L"91_effect_placed.png", 1280, 300);
     set_colors(p.color(), {{0xff4060, 0}, {0xffc020, 50}, {0x20b0ff, 100}});
+    p.track(L"太さ") = 8;
     p.track(L"位置") = 100;
+    p.select(L"合成") = kOver;
     save(host.render_on(white), L"92_effect_outside.png", 1280, 300);
     p.select(L"トリム::順番") = 1;
     p.track(L"トリム::ずらし") = 60;
