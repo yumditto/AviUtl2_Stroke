@@ -1,7 +1,7 @@
 #pragma once
 // プレビューとボタンからの、パスの編集 (docs/s3-path-edit.md)。保存データを直接書き換える。
 // 番号がおかしい・点がいっぱい・値が壊れているときは、何もしないで false (か、番号なし) を返す。
-// 閉じた線かどうかは PathData::flags で決まる
+// 閉じた線かどうかは PathData::flags (全部の線) か、線の初めの点の flags (その線だけ) で決まる
 #include <cstdint>
 #include <optional>
 
@@ -12,7 +12,9 @@ namespace stroke {
 
 inline constexpr std::uint32_t kPointSmooth = 1u;   // PathPoint::flags: 両側のハンドルが一直線になる点
 inline constexpr std::uint32_t kPointNewLine = 2u;  // PathPoint::flags: ここから新しい線
-inline constexpr std::uint32_t kPathClosed = 1u;    // PathData::flags
+inline constexpr std::uint32_t kPointClosed = 4u;   // PathPoint::flags: その線は閉じる (線の初めの点に付ける)
+inline constexpr std::uint32_t kPointSameShape = 8u;  // PathPoint::flags: 手前の線と同じまとまり (文字の穴など。線の初めの点に付ける)
+inline constexpr std::uint32_t kPathClosed = 1u;    // PathData::flags: 全部の線を閉じる
 inline constexpr float kMaxPointWidth = 100.0f;     // 点ごとの太さの倍率の上限
 inline constexpr float kMaxTwist = 3600.0f;         // 点ごとのねじれの上限 (度)
 
@@ -58,7 +60,8 @@ bool add_point(PathData& path);       // 次の点との真ん中に足す。線
 bool remove_point(PathData& path);    // 線の点が 2 個のときは消さない
 bool toggle_smooth(PathData& path);   // なめらか → 角 (ハンドルなし) → なめらか
 
-// 図形などの線を、保存データにする。点が多すぎれば false
-bool path_from(const Contour& contour, PathData& out);
+// 図形・文字などの線を、保存データにする。点が無いか、多すぎれば false。
+// 全部の線が閉じていれば kPathClosed、閉じた線と開いた線が混ざっていれば、線ごとに kPointClosed を付ける
+bool path_from(const Path& path, PathData& out);
 
 }  // namespace stroke

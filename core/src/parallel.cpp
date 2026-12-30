@@ -87,6 +87,22 @@ bool too_close(const FlatContour& line, const Vec3& q, double s, double window, 
     return (s < window && scan(length + s - window, length)) || (s + window > length && scan(0.0, s + window - length));
 }
 
+// 同じまとまりの、ほかの輪のいくつに囲まれているか。奇数なら穴
+int inside_count(const FlatContour& line, const std::vector<FlatContour>& lines) {
+    const Vec3 q = line.points.front().p;
+    int count = 0;
+    for (const FlatContour& other : lines) {
+        if (&other == &line || other.letter != line.letter || !other.closed) continue;
+        bool inside = false;
+        for (std::size_t i = 0; i + 1 < other.points.size(); ++i) {
+            const Vec3 &a = other.points[i].p, &b = other.points[i + 1].p;
+            if ((a.y > q.y) != (b.y > q.y) && q.x < a.x + (b.x - a.x) * (q.y - a.y) / (b.y - a.y)) inside = !inside;
+        }
+        if (inside) ++count;
+    }
+    return count;
+}
+
 }  // namespace
 
 ParallelLines::ParallelLines(const std::vector<FlatContour>& lines, Join join, double miter_limit, double tolerance)
@@ -97,6 +113,7 @@ ParallelLines::ParallelLines(const std::vector<FlatContour>& lines, Join join, d
             double area = 0.0;
             for (std::size_t i = 0; i + 1 < line.points.size(); ++i) area += cross(line.points[i].p, line.points[i + 1].p);
             s.outward = area < 0.0 ? -1.0 : 1.0;
+            if (inside_count(line, lines) % 2 != 0) s.outward = -s.outward;
             s.simple = crossings(line.points, true).empty();
         }
         sources_.push_back(s);
@@ -269,6 +286,8 @@ std::vector<FlatContour> ParallelLines::at(double distance) const {
             FlatContour c;
             c.points.reserve(pts.size());
             c.closed = closed && pts.size() > 2;
+            c.line = line.line;
+            c.letter = line.letter;
             double s = 0.0;
             for (FlatPoint& p : pts) {
                 if (!c.points.empty()) {

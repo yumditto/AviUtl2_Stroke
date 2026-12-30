@@ -308,7 +308,7 @@ TEST_CASE("図形をパスにする。形は同じ") {
         s.waves = kMaxWaves;
         const Contour c = make_shape(s);
         PathData d;
-        REQUIRE(path_from(c, d));  // 一番点の多い設定でも入る
+        REQUIRE(path_from({c}, d));  // 一番点の多い設定でも入る
         CHECK(d.count == c.points.size());
         CHECK((d.flags == kPathClosed) == c.closed);
         const Path back = to_path(d);
@@ -317,7 +317,7 @@ TEST_CASE("図形をパスにする。形は同じ") {
         CHECK(std::memcmp(back[0].points.data(), c.points.data(), c.points.size() * sizeof(PathPoint)) == 0);
     }
     PathData d;
-    CHECK_FALSE(path_from({std::vector<PathPoint>(257), false}, d));
-    CHECK_FALSE(path_from({}, d));
+    CHECK_FALSE(path_from({{std::vector<PathPoint>(257), false}}, d));
+    CHECK_FALSE(path_from(Path{}, d));
     CHECK(d.count == 2);
 }

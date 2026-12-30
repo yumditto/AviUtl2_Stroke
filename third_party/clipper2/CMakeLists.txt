@@ -1,0 +1,10 @@
+# Clipper2 2.0.1 (Boost Software License 1.0)。使うのは Union だけなので、engine だけを組み込む。サードパーティなので警告設定は付けない
+add_library(stroke_clipper2 STATIC src/clipper.engine.cpp)
+target_include_directories(stroke_clipper2 SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_compile_features(stroke_clipper2 PUBLIC cxx_std_17)
+set_target_properties(stroke_clipper2 PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+  target_compile_options(stroke_clipper2 PRIVATE /w)
+else()
+  target_compile_options(stroke_clipper2 PRIVATE -w)
+endif()

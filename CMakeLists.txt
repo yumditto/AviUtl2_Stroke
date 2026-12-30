@@ -20,6 +20,8 @@ option(STROKE_BUILD_PLUGIN "プラグイン (stroke.aux2) をビルドする (Wi
 
 include(cmake/CompileOptions.cmake)
 
+add_subdirectory(third_party/clipper2)
+add_subdirectory(third_party/nanosvg)
 add_subdirectory(core)
 
 if(STROKE_BUILD_TESTS)

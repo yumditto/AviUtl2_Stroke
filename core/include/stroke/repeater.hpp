@@ -43,7 +43,8 @@ struct CopyPlace {
 std::vector<CopyPlace> place_copies(const Repeater& repeater);
 
 // 線を、線に垂直な方へずらす。太い所や角の内側にできる折り返しは取り除くので、線が分かれたり、無くなったりする。
-// distance は、閉じた線では外側が正、開いた線では進む向きの左が正
+// distance は、閉じた線では外側が正、開いた線では進む向きの左が正。同じまとまり (FlatContour::letter) の別の輪に囲まれた輪 (「o」の内側など) では、
+// 塗りから離れる方 (穴の中) が正になり、文字全体が同じだけ太ったり細ったりする
 class ParallelLines {
 public:
     ParallelLines(const std::vector<FlatContour>& lines, Join join, double miter_limit, double tolerance);

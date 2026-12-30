@@ -9,9 +9,8 @@ namespace stroke {
 
 namespace {
 
+constexpr std::uint32_t kFirstPointFlags = kPointNewLine | kPointClosed | kPointSameShape;  // 線の初めの点に付ける印
 constexpr double kNoHandle = 1e-3;  // これより短いハンドルは、無いものとみなす (px)
-
-bool closed(const PathData& path) { return (path.flags & kPathClosed) != 0; }
 
 struct Line {
     std::uint32_t first = 0, last = 0;
@@ -22,6 +21,9 @@ Line line_of(const PathData& path, std::uint32_t index) {
     while (l.last + 1 < path.count && (path.points[l.last + 1].flags & kPointNewLine) == 0) ++l.last;
     return l;
 }
+
+// l の線が閉じているか
+bool closed(const PathData& path, const Line& l) { return (path.flags & kPathClosed) != 0 || (path.points[l.first].flags & kPointClosed) != 0; }
 
 Vec3 handle(const PathPoint& p, Side side) { return side == Side::In ? in_handle(p) : out_handle(p); }
 void set_handle(PathPoint& p, Side side, const Vec3& v) { side == Side::In ? set_in_handle(p, v) : set_out_handle(p, v); }
@@ -58,14 +60,14 @@ std::optional<std::uint32_t> previous_point(const PathData& path, std::uint32_t 
     if (index >= path.count) return std::nullopt;
     const Line l = line_of(path, index);
     if (index > l.first) return index - 1;
-    return closed(path) && l.last > l.first ? std::optional(l.last) : std::nullopt;
+    return l.last > l.first && closed(path, l) ? std::optional(l.last) : std::nullopt;
 }
 
 std::optional<std::uint32_t> next_point(const PathData& path, std::uint32_t index) {
     if (index >= path.count) return std::nullopt;
     const Line l = line_of(path, index);
     if (index < l.last) return index + 1;
-    return closed(path) && l.last > l.first ? std::optional(l.first) : std::nullopt;
+    return l.last > l.first && closed(path, l) ? std::optional(l.first) : std::nullopt;
 }
 
 bool has_side(const PathData& path, std::uint32_t index, Side side) { return neighbor(path, index, side).has_value(); }
@@ -132,7 +134,7 @@ std::optional<std::uint32_t> insert_point(PathData& path, std::uint32_t index, d
         const Line l = line_of(path, index);
         // 太さとねじれも、今の線の途中の値にする
         Contour line;
-        line.closed = closed(path);
+        line.closed = closed(path, l);
         std::vector<double> at{0.0};
         double here = 0.0;
         for (std::uint32_t i = l.first; i <= l.last; ++i) {
@@ -162,8 +164,9 @@ std::optional<std::uint32_t> insert_point(PathData& path, std::uint32_t index, d
 }
 
 std::optional<std::uint32_t> extend_line(PathData& path, std::uint32_t index, float x, float y) {
-    if (index >= path.count || closed(path)) return std::nullopt;
+    if (index >= path.count) return std::nullopt;
     const Line l = line_of(path, index);
+    if (closed(path, l)) return std::nullopt;
     if (index != l.first && index != l.last) return std::nullopt;
     const std::uint32_t at = index == l.last ? index + 1 : index;
     const bool done = attempt(path, [&] {
@@ -171,8 +174,8 @@ std::optional<std::uint32_t> extend_line(PathData& path, std::uint32_t index, fl
         p.width = path.points[index].width;
         p.twist = path.points[index].twist;
         if (at == index) {  // 線の初めに足すとき、「ここから新しい線」の印は新しい点へ移す
-            p.flags |= path.points[index].flags & kPointNewLine;
-            path.points[index].flags &= ~kPointNewLine;
+            p.flags |= path.points[index].flags & kFirstPointFlags;
+            path.points[index].flags &= ~kFirstPointFlags;
         }
         return make_room(path, at, p) && move_new_end(path, at, x, y);
     });
@@ -230,7 +233,7 @@ bool remove_point(PathData& path) {
     const std::uint32_t index = std::min(path.selected, path.count - 1);
     const Line l = line_of(path, index);
     if (l.last - l.first < 2) return false;
-    if (index == l.first) path.points[index + 1].flags |= path.points[index].flags & kPointNewLine;
+    if (index == l.first) path.points[index + 1].flags |= path.points[index].flags & kFirstPointFlags;
     std::copy(path.points + index + 1, path.points + path.count, path.points + index);
     --path.count;
     path.points[path.count] = PathPoint{};
@@ -274,13 +277,31 @@ bool toggle_smooth(PathData& path) {
     });
 }
 
-bool path_from(const Contour& contour, PathData& out) {
-    if (contour.points.empty() || contour.points.size() > kMaxPathPoints) return false;
+bool path_from(const Path& path, PathData& out) {
+    std::size_t count = 0, lines = 0, loops = 0;
+    for (const Contour& c : path) {
+        if (c.points.empty()) continue;
+        count += c.points.size();
+        ++lines;
+        if (c.closed) ++loops;
+    }
+    if (count == 0 || count > kMaxPathPoints) return false;
     PathData made;
     std::fill(std::begin(made.points), std::end(made.points), PathPoint{});
-    std::copy(contour.points.begin(), contour.points.end(), made.points);
-    made.count = static_cast<std::uint32_t>(contour.points.size());
-    made.flags = contour.closed ? kPathClosed : 0;
+    made.count = 0;
+    made.flags = loops == lines ? kPathClosed : 0;
+    const Contour* before = nullptr;
+    for (const Contour& c : path) {
+        const std::uint32_t first = made.count;
+        for (const PathPoint& p : c.points) {
+            made.points[made.count] = p;
+            made.points[made.count++].flags &= ~kFirstPointFlags;
+        }
+        if (c.points.empty()) continue;
+        if (before) made.points[first].flags |= kPointNewLine | (before->letter == c.letter ? kPointSameShape : 0u);
+        before = &c;
+        if (c.closed && loops < lines) made.points[first].flags |= kPointClosed;
+    }
     if (!fits(made)) return false;
     out = made;
     return true;
