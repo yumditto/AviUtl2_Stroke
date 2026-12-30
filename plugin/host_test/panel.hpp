@@ -1,5 +1,5 @@
 #pragma once
-// 仮の本体の設定画面を、項目の名前で動かす道具と、絵を比べる道具 (S4 の場面で使う)
+// 仮の本体の設定画面を、項目の名前で動かす道具と、絵を比べる道具 (S4・S5 の場面で使う)
 #include <cmath>
 #include <cwchar>
 
@@ -88,6 +88,27 @@ inline Difference differ(const Frame& a, const Frame& b, float left = -1e9f, flo
         }
     }
     return d;
+}
+
+// 見えている所の範囲 (オブジェクトの座標) と、濃さの合計
+struct Span {
+    float left = 1e9f, top = 1e9f, right = -1e9f, bottom = -1e9f;
+    double area = 0;
+};
+inline Span span_of(const Frame& f) {
+    Span s;
+    for (int y = 0; y < f.picture.height; ++y) {
+        for (int x = 0; x < f.picture.width; ++x) {
+            const float a = f.picture.at(x, y).a;
+            s.area += a;
+            if (a < 0.5f) continue;
+            s.left = std::min(s.left, f.left() + static_cast<float>(x));
+            s.right = std::max(s.right, f.left() + static_cast<float>(x) + 1);
+            s.top = std::min(s.top, f.top() + static_cast<float>(y));
+            s.bottom = std::max(s.bottom, f.top() + static_cast<float>(y) + 1);
+        }
+    }
+    return s;
 }
 
 }  // namespace stroke::host_test

@@ -20,26 +20,6 @@ void set_text(FakeHost& host, const wchar_t* text, const wchar_t* font) {
     host.item<FILTER_ITEM_FONT>(L"フォント")->value = font;
 }
 
-struct Span {
-    float left = 1e9f, top = 1e9f, right = -1e9f, bottom = -1e9f;
-    double area = 0;
-};
-Span span_of(const Frame& f) {
-    Span s;
-    for (int y = 0; y < f.picture.height; ++y) {
-        for (int x = 0; x < f.picture.width; ++x) {
-            const float a = f.picture.at(x, y).a;
-            s.area += a;
-            if (a < 0.5f) continue;
-            s.left = std::min(s.left, f.left() + static_cast<float>(x));
-            s.right = std::max(s.right, f.left() + static_cast<float>(x) + 1);
-            s.top = std::min(s.top, f.top() + static_cast<float>(y));
-            s.bottom = std::max(s.bottom, f.top() + static_cast<float>(y) + 1);
-        }
-    }
-    return s;
-}
-
 // 文字の線を、文字列とフォントから DirectWrite で取り出した結果は、フォントの入り方で変わる。
 // ここでは、どの環境のフォントでも成り立つことだけを確かめ、形は「パスに変換」で取り出した線と比べる
 const wchar_t* g_font = L"";
