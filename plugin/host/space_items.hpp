@@ -26,8 +26,9 @@ struct SpaceItems {
     FILTER_ITEM_GROUP group{L"3D", false};
     FILTER_ITEM_SELECT placement_item{L"3D::3D配置", static_cast<int>(Placement::Auto), placement_list};
     FILTER_ITEM_SELECT facing_item{L"3D::帯の向き", static_cast<int>(Facing::Plane), facing_list};
-    FILTER_ITEM_TRACK fade_near_item{L"3D::手前のフェード", 0.0, 0.0, 20000.0, 1.0, nullptr, 0.1};
-    FILTER_ITEM_TRACK fade_far_item{L"3D::奥のフェード", 0.0, 0.0, 20000.0, 1.0, nullptr, 0.1};
+    // 強さ。線の真ん中の奥行きから、手前・奥へ向かって薄くなる。100 で、線の一番遠い所まで離れると見えなくなる
+    FILTER_ITEM_TRACK fade_near_item{L"3D::手前のフェード", 0.0, 0.0, 500.0, 0.1, nullptr, 0.5};
+    FILTER_ITEM_TRACK fade_far_item{L"3D::奥のフェード", 0.0, 0.0, 500.0, 0.1, nullptr, 0.5};
 
     void add_to(std::vector<void*>& items) { items.insert(items.end(), {&group, &placement_item, &facing_item, &fade_near_item, &fade_far_item}); }
 };

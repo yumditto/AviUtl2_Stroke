@@ -335,3 +335,13 @@ STROKE_FN float space_depth(DepthLook look, float base, float w, float rank, flo
     if (look.mode == DEPTH_RANKED) z = (rank + (level + 1.0f) / 256.0f) * look.step * deep;
     return z;
 }
+
+// 奥行きの絵 (本体に渡す板を作るため。space_cover.hpp) の、画素の真ん中での値。1 / 奥行き に比例し、手前ほど大きい (0〜0.495)。
+// front = 線の一番手前の奥行き
+#define COVER_SHARE 0.495f
+// 画素の真ん中が、線の縁からどれだけ内側か (px) を、0〜1 で持つ値。-0.5px で 0、1px で 1
+STROKE_FN float cover_share(float inside) { return clamp((0.5f + inside) / 1.5f, 0.0f, 1.0f); }
+// 奥行きの絵に入れる値。share が least より大きければ 0.5 を足し、少しにじむだけの所は、ほかの線に譲る
+STROKE_FN float cover_value(float near_by, float share, float least) { return share > least ? near_by + 0.5f : near_by; }
+// どれを残すか (大きいもの)。同じ面の中では、縁を残す
+STROKE_FN float cover_order(float value, float near_by, float share) { return value - near_by * (0.002f * share); }

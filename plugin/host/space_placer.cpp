@@ -165,16 +165,22 @@ bool SpacePlacer::open(FILTER_PROC_VIDEO& video, bool log, std::wstring& error) 
     return true;
 }
 
+Bounds SpacePlacer::screen() const {
+    const int room = more_ ? kBeyondMore : kBeyond;
+    return {static_cast<float>(-room), static_cast<float>(-room), static_cast<float>(width_ + room), static_cast<float>(height_ + room)};
+}
+
 ScreenArea SpacePlacer::picture(const Bounds& bounds) const {
-    const double room = more_ ? kBeyondMore : kBeyond;
-    const auto edge = [&](double v, double most) { return static_cast<int>(std::clamp(v, -room, most + room)); };
-    const int left = edge(std::floor(bounds.left) - 1.0, width_), top = edge(std::floor(bounds.top) - 1.0, height_);
-    const int right = edge(std::ceil(bounds.right) + 1.0, width_), bottom = edge(std::ceil(bounds.bottom) + 1.0, height_);
+    const Bounds all = screen();
+    const auto edge = [](float v, float low, float high) { return static_cast<int>(std::clamp(v, low, high)); };
+    const int left = edge(std::floor(bounds.left) - 1.0f, all.left, all.right), top = edge(std::floor(bounds.top) - 1.0f, all.top, all.bottom);
+    const int right = edge(std::ceil(bounds.right) + 1.0f, all.left, all.right), bottom = edge(std::ceil(bounds.bottom) + 1.0f, all.top, all.bottom);
     return {left, top, std::max((right - left + 1) / 2 * 2, 2), std::max((bottom - top + 1) / 2 * 2, 2)};
 }
 
-bool SpacePlacer::place(FILTER_PROC_VIDEO& video, const SpaceMesh& mesh, const StrokeStyle& style, ScreenArea area, std::wstring& error) {
+bool SpacePlacer::place(FILTER_PROC_VIDEO& video, render::Renderer& renderer, const SpaceMesh& mesh, const ScreenArea& picture, std::wstring& error) {
     if (mesh.pieces.empty()) return true;
+    ScreenArea area = picture;
     bool moved = false;
     if (more_ && video.exec_effect) {
         const auto start = std::chrono::steady_clock::now();
@@ -198,7 +204,19 @@ bool SpacePlacer::place(FILTER_PROC_VIDEO& video, const SpaceMesh& mesh, const S
         times_ += format(L" 効果=%.2fms(%dx%d)", ms_since(start), w, h);
     }
     auto start = std::chrono::steady_clock::now();
-    cover_picture(board_, room_, mesh, style, view_, area, more_, worker_count(mesh.bodies.size(), kSpaceWorkers));
+    std::wstring reason;
+    DepthPicture depth = renderer.map_depth(reason);
+    depth.area = picture;
+    depth.front = static_cast<double>(mesh.front_w);
+    if (!depth.data) {
+        if (reason.empty()) return true;  // 不透明度が 0 などで、何も描いていない
+        error = reason;
+        return false;
+    }
+    times_ += format(L" 奥行き待ち=%.2fms", ms_since(start));
+    start = std::chrono::steady_clock::now();
+    cover_picture(board_, room_, depth, view_, area, more_, worker_count(static_cast<std::size_t>(area.width) * static_cast<std::size_t>(area.height) / 4096, kSpaceWorkers));
+    renderer.unmap_depth();
     times_ += format(L" 板=%zu(%.2fms)", board_.size() / 6, ms_since(start));
     if (board_.empty()) return true;
     // 絵の画素と画面の画素が 1 対 1 なので、補間しない。後ろの効果がオブジェクトを動かしたときだけ、ずれるので補間する

@@ -157,6 +157,7 @@ struct Room {
         if (before) before();
         frame = host.render();
         if (after) after();
+        for (const std::wstring& w : host.warnings) print_utf8("警告", w);
         return host.space.screen();
     }
 };
@@ -334,9 +335,77 @@ void space_scenes(FakeHost& host) {
     p.select(L"色::基準") = 5;
     screen = room.shoot();
     save_screen(screen, L"93_helix_depth.png");
-    p.track(L"3D::奥のフェード") = 1250;
+    p.track(L"3D::奥のフェード") = 100;
     screen = room.shoot();
     save_screen(screen, L"93_helix_fade.png");
+
+    // --- らせんの中に、ほかの物がある: 手前の線と奥の線が画面で重なっている所でも、画素ごとに前後が合う ---
+    set_colors(p.color(), {{0x000000}, {0xffffff}});  // 色を奥行きにして、線だけの絵から正解を作る
+    p.select(L"色::補間") = static_cast<int>(ColorMix::Srgb);
+    p.track(L"3D::奥のフェード") = 0;
+    p.track(L"高さ") = 260;
+    const Move3 middle = Move3::make({0, 0, 0}, 0, 0, 0, 1);
+    for (const int facing : {0, 1, 2}) {
+        for (const auto& [yaw, pitch] : {std::pair{0.0, 8.0}, std::pair{25.0, -20.0}, std::pair{-35.0, 32.0}}) {
+            p.select(L"3D::帯の向き") = facing;
+            orbit(space, yaw, pitch);
+            const Picture alone = room.shoot();
+            screen = room.shoot([&] { put_card(space, middle, 260, 220, blue); });
+            const std::vector<Sheet> sheet{card(middle, 260, 220, blue)};
+            const View view = space.view();
+            std::vector<char> on_card(screen.pixels.size());  // 板が見える画素 (線が無ければ)
+            const auto width = static_cast<std::size_t>(screen.width);
+            constexpr int x0 = 700, x1 = 1220, y0 = 350, y1 = 740;  // 板が入る範囲
+            for (int y = y0; y < y1; ++y) {
+                for (int x = x0; x < x1; ++x) on_card[static_cast<std::size_t>(y) * width + static_cast<std::size_t>(x)] = nearest(view, sheet, x + 0.5, y + 0.5) == 0;
+            }
+            const auto carded = [&](int x, int y) { return on_card[static_cast<std::size_t>(y) * width + static_cast<std::size_t>(x)] != 0; };
+            int seen = 0, crossed = 0, wrong = 0, bad_x = 0, bad_y = 0;
+            for (int y = y0; y < y1; ++y) {
+                for (int x = x0; x < x1; ++x) {
+                    const Pixel& own = alone.at(x, y);
+                    if (own.a < 0.99f || std::abs(own.r - 0.5f) < 0.03f || !carded(x, y)) continue;
+                    bool edge = false, close = false;
+                    for (int j = -5; j <= 5; ++j) {
+                        for (int i = -5; i <= 5; ++i) {
+                            const Pixel& other = alone.at(x + i, y + j);
+                            const bool apart = std::abs(other.r - own.r) > 0.15f || other.a < 0.99f || !carded(x + i, y + j);
+                            edge = edge || (apart && std::max(std::abs(i), std::abs(j)) < 2);
+                            close = close || (std::abs(other.r - own.r) > 0.15f && other.a > 0.99f);
+                        }
+                    }
+                    if (edge) continue;
+                    ++seen;
+                    crossed += close ? 1 : 0;
+                    if (gap(screen.at(x, y), own.r < 0.5f ? own : blue) < 0.02f) continue;
+                    if (wrong++ == 0) bad_x = x, bad_y = y;
+                }
+            }
+            // 縁の画素でも、板の後ろにある奥の線 (明るい) の色が、手前に出てこない (2 つの縁が重なる所の数十画素を除く。前の作りでは 1 場面に 900 画素ほど)
+            int bleeding = 0;
+            for (int y = y0; y < y1; ++y) {
+                for (int x = x0; x < x1; ++x) {
+                    if (!carded(x, y)) continue;
+                    float most = blue.g;  // 手前の線の、まわりで一番明るい所
+                    bool other = false;
+                    for (int j = -2; j <= 2; ++j) {
+                        for (int i = -2; i <= 2; ++i) {
+                            const Pixel& c = alone.at(x + i, y + j);
+                            if (c.a > 0.99f && c.r < 0.45f) most = std::max(most, c.r);
+                            other = other || !carded(x + i, y + j) || (c.r > 0.45f && c.r < 0.55f);
+                        }
+                    }
+                    if (!other && screen.at(x, y).g > most + 0.02f) ++bleeding;
+                }
+            }
+            check(bleeding < 40, "らせんの中の板 (帯の向き %d、横 %.0f 縦 %.0f 度): 奥の線の色がにじんだ画素が %d 個", facing, yaw, pitch, bleeding);
+            std::printf("らせんの中の板 (帯の向き %d、横 %.0f 縦 %.0f 度): %d 画素、線どうしが重なる縁のそば %d 画素、違う画素 %d\n", facing, yaw, pitch, seen, crossed, wrong);
+            check(wrong == 0 && seen > 5000 && crossed > 200, "らせんの中の板 (帯の向き %d、横 %.0f 縦 %.0f 度): 前後が違う画素が %d 個。はじめは (%d, %d)", facing, yaw, pitch, wrong, bad_x, bad_y);
+            const std::wstring name = L"98_inside_" + std::to_wstring(facing) + (yaw > 0 ? L"_right" : yaw < 0 ? L"_left" : L"_front");
+            save_screen(screen, (name + L".png").c_str(), 720, 370, 480, 340);
+            save_screen(alone, (name + L"_alone.png").c_str(), 720, 370, 480, 340);
+        }
+    }
 
     // --- 後ろに付けたフィルタ効果: 画像が広がっても・切れても、線の場所は変わらない ---
     p.reset();

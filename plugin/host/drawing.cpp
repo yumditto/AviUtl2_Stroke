@@ -1,6 +1,7 @@
 #include "drawing.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <optional>
 
@@ -283,6 +284,31 @@ void add_space_bounds(Bounds& area, bool& any, const std::vector<FlatContour>& l
     }
 }
 
+// コピーも入れた線の全部が入る球
+struct Ball {
+    Vec3 center;
+    double radius = 0;
+};
+Ball ball_around(const std::vector<FlatContour>& lines, const std::vector<Move3>& moves, double beyond) {
+    Vec3 low{1e30, 1e30, 1e30}, high{-1e30, -1e30, -1e30};
+    const auto each = [&](const auto& visit) {
+        for (const Move3& m : moves) {
+            for (const FlatContour& line : lines) {
+                for (const FlatPoint& p : line.points) visit(m.at(p.p));
+            }
+        }
+    };
+    each([&](const Vec3& p) {
+        low = {std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
+        high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
+    });
+    if (low.x > high.x) return {};
+    Ball b{(low + high) * 0.5};
+    each([&](const Vec3& p) { b.radius = std::max(b.radius, norm(p - b.center)); });
+    b.radius += beyond;
+    return b;
+}
+
 double total_length(const std::vector<FlatContour>& lines) {
     double sum = 0.0;
     for (const FlatContour& line : lines) sum += line.points.empty() ? 0.0 : line.points.back().s;
@@ -304,7 +330,8 @@ bool needs_space(const Path& line, const LookItems& items, const Look& look) {
 }
 
 void compose_space(Drawing& d, LineCache& cache, const LineInput& line, const LookItems& items, const Look& look, const Gradient& gradient, PastValues& past, double tolerance,
-                   const View& view, bool whole_range) {
+                   const View& view, const Bounds* screen) {
+    const auto start = std::chrono::steady_clock::now();
     const std::vector<CopyPlace> places = place_copies(items.repeat.repeater());
     d.mesh.nodes.clear();
     d.mesh.pieces.clear();
@@ -347,6 +374,14 @@ void compose_space(Drawing& d, LineCache& cache, const LineInput& line, const Lo
             }
         }
     }
+    DepthFade fade_near, fade_far;
+    if (fades) {
+        // 線の真ん中の奥行きから、手前と奥へ向かって薄くする。100% で、線の一番遠い所まで離れると見えなくなる
+        const Ball ball = ball_around(lines, moves, shift);
+        const double middle = view.w.at(ball.center), reach = std::max(ball.radius * norm(Vec3{view.w.x, view.w.y, view.w.z}), 1e-3) * 100.0;
+        if (look.fade_near > 0.0) fade_near = {middle - reach / look.fade_near, middle};
+        if (look.fade_far > 0.0) fade_far = {middle + reach / look.fade_far, middle};
+    }
     const auto color_row = [&](const Move3& m) -> Row {
         const double wide = 1.0 / std::max(static_cast<double>(d.area.right) - d.area.left, 1e-3), high = 1.0 / std::max(static_cast<double>(d.area.bottom) - d.area.top, 1e-3);
         if (axis == ColorAxis::X) return {wide, 0, 0, -d.area.left * wide};
@@ -356,6 +391,7 @@ void compose_space(Drawing& d, LineCache& cache, const LineInput& line, const Lo
         return {m.z.x * by, m.z.y * by, m.z.z * by, (m.z.k - front) * by};
     };
 
+    d.opaque = clear && !fades;
     const Overlap overlap = fades || (places.size() > 1 && !clear) ? Overlap::Layers : places.size() > 1 ? Overlap::Solid : Overlap::Line;
     SpaceFrame frame{std::max(view.w.k, view.near_w), view.zoom};
     if (overlap == Overlap::Layers) {
@@ -374,7 +410,11 @@ void compose_space(Drawing& d, LineCache& cache, const LineInput& line, const Lo
         const double half = own ? by.half : look.half * places[i].width;
         StrokeStyle style = by.style;
         style.width = static_cast<float>(half * 2.0);
-        const SpaceLook seen{by.facing, half, look.fade_near, look.fade_far, axis, color_row(moves[i])};
+        SpaceLook seen{by.facing, half, fade_near, fade_far, axis, color_row(moves[i])};
+        if (screen) {
+            seen.screen = *screen;
+            seen.reach = by.wide * std::max(static_cast<double>(style.miter_limit), 1.5) * 1.5;
+        }
         std::vector<FlatContour> room;
         const View from = view.moved(moves[i]);
         if (own) parts[i] = build_space_part(project(lay_out(own->at(i, room), by.layout, by.half, fine), from, seen), style, tolerance, frame);
@@ -384,10 +424,14 @@ void compose_space(Drawing& d, LineCache& cache, const LineInput& line, const Lo
         d.copies[i].width = 1;
         d.copies[i].shift = own ? own->color_shift(i) : 0.0f;
     }
+    const auto made = std::chrono::steady_clock::now();
     arrange(d.space, parts, d.style, overlap, frame, workers);
+    const auto ms = [](auto from, auto to) { return std::chrono::duration<double, std::milli>(to - from).count(); };
+    d.shape_ms = ms(start, made);
+    d.sort_ms = ms(made, std::chrono::steady_clock::now());
     bool any = !d.space.pieces.empty();
     if (any) d.bounds = d.space.bounds;
-    if (!whole_range) return;
+    if (screen) return;
     // トリムを動かしても、後ろに付けた効果の基準 (画像の中心と大きさ) が揺れないように、線の全体の範囲にする
     for (std::size_t i = 0; i < places.size(); ++i) add_space_bounds(d.bounds, any, lines, view.moved(moves[i]), look.half * look.wide * places[i].width);
 }
@@ -406,6 +450,7 @@ render::DrawParams draw_params(const Drawing& d, const LookItems& items, const R
     render::DrawParams p;
     p.mesh = &d.mesh;
     p.space = d.in_space ? &d.space : nullptr;
+    p.opaque = d.in_space && d.opaque;
     p.style = d.style;
     p.copies = d.copies;
     p.separate = d.separate;

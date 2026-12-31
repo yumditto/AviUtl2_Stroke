@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "stroke/gradient.hpp"
+#include "stroke/space_cover.hpp"
 #include "stroke/space_mesh.hpp"
 #include "stroke/stroke_mesh.hpp"
 
@@ -56,6 +57,8 @@ struct DrawParams {
     bool measure = false;          // GPU の時間を測る (終わるまで待つ)
     Blend blend = Blend::Alone;    // Alone でなければ、capture() で写した画像に重ねる
     int image_x = 0, image_y = 0;  // 写した画像を置く場所 (target の左上から。px)
+    bool depth = false;            // 立体の線の、画素ごとの奥行きも描く (map_depth() で読む)
+    bool opaque = false;           // 線のどこも透けない
 };
 
 struct DrawReport {
@@ -73,6 +76,10 @@ public:
     bool draw(ID3D11Texture2D* target, const DrawParams& params, DrawReport& report, std::wstring& error);
     // フィルタ効果の元の画像を、自分の画像に写す (draw() で重ねるため)。不透明度を alpha に読み戻す (0〜255、width × height)
     bool capture(ID3D11Texture2D* image, int width, int height, std::vector<std::uint8_t>& alpha, std::wstring& error);
+    // draw() で一緒に描いた、target と同じ大きさの奥行き。GPU が描き終わるまで待つ。data が無ければ、何も描いていないか、失敗 (error)。
+    // 読み終わったら unmap_depth() を呼ぶ
+    DepthPicture map_depth(std::wstring& error);
+    void unmap_depth();
     // デバイスの物を全部放す
     void reset();
 
@@ -92,14 +99,15 @@ private:
 
     bool ensure(ID3D11Device* device, std::wstring& error);
     HRESULT ensure_surface(int width, int height, std::wstring& note);
+    HRESULT draw_depth(const SpaceMesh& space, const DrawParams& params, int width, int height);
     HRESULT fill(List& list, const void* data, std::size_t count, std::size_t stride);
     HRESULT set_constants(ID3D11Buffer* buffer, const void* data, std::size_t size);
 
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext1> context_;
     ComPtr<ID3DDeviceContextState> state_;  // 自前の状態
-    ComPtr<ID3D11VertexShader> mesh_vs_, space_vs_, resolve_vs_, alpha_vs_;
-    ComPtr<ID3D11PixelShader> mesh_ps_, resolve_ps_, mix_ps_, alpha_ps_;
+    ComPtr<ID3D11VertexShader> mesh_vs_, space_vs_, cover_vs_, resolve_vs_, alpha_vs_;
+    ComPtr<ID3D11PixelShader> mesh_ps_, cover_ps_, resolve_ps_, mix_ps_, alpha_ps_;
     ComPtr<ID3D11Buffer> mesh_constants_, resolve_constants_;
     ComPtr<ID3D11RasterizerState> raster_;
     ComPtr<ID3D11DepthStencilState> newer_copy_, behind_, no_depth_;
@@ -124,6 +132,16 @@ private:
         int width = 0, height = 0;   // 入っている画像の大きさ
     };
     Captured captured_;
+
+    // 立体の線の奥行き。足りなくなったら大きくする
+    struct DepthRoom {
+        ComPtr<ID3D11Texture2D> image, staging, share, share_staging;
+        ComPtr<ID3D11RenderTargetView> target, share_target;
+        ComPtr<ID3D11DepthStencilView> depth;
+        int width = 0, height = 0;
+        bool ready = false, shared = false;  // staging・share_staging に写してある
+    };
+    DepthRoom near_;
 };
 
 }  // namespace stroke::render

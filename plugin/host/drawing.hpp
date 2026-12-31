@@ -25,9 +25,11 @@ struct Drawing {
     StrokeStyle style;
     SpaceMesh space;                   // 立体の線 (in_space のとき)。mesh の代わり
     bool in_space = false;
+    bool opaque = false;               // 立体の線で、どこも透けない
     std::vector<render::Copy> copies;  // 1 本だけなら空
     bool separate = false;             // コピーごとに形が違う
     Bounds area;                       // 元の線が入る範囲 (トリムする前。画面の X・Y が基準の色で使う)
+    double shape_ms = 0, sort_ms = 0;  // 立体の線の、形の計算と、描く順に並べるのにかかった時間 (ログ用)
     Bounds bounds;                     // 全部のコピーが入る範囲。立体の線では、画面での範囲 (px)
 };
 
@@ -42,9 +44,10 @@ void compose(Drawing& d, LineCache& cache, const LineInput& line, const LookItem
 
 // 立体として描く線か (docs/s6-3d.md)
 bool needs_space(const Path& line, const LookItems& items, const Look& look);
-// 立体の線。view = オブジェクトの座標から、絵の px への写し方。whole_range = d.bounds を、トリムする前の線の範囲にする
+// 立体の線。view = オブジェクトの座標から、絵の px への写し方。screen = 絵に出る範囲 (px)。ここに出ない所は作らない。
+// 無ければ全部を作り、d.bounds を、トリムする前の線の範囲にする
 void compose_space(Drawing& d, LineCache& cache, const LineInput& line, const LookItems& items, const Look& look, const Gradient& gradient, PastValues& past, double tolerance,
-                   const View& view, bool whole_range);
+                   const View& view, const Bounds* screen);
 
 const Ramp& color_ramp(RampCache& cache, const Gradient& key);
 

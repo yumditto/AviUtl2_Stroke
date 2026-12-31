@@ -3,6 +3,7 @@
 #include <optional>
 #include <vector>
 
+#include "stroke/canvas.hpp"
 #include "stroke/path.hpp"
 
 namespace stroke {
@@ -61,13 +62,20 @@ enum class Facing : int {
 
 enum class ColorAxis : int { None = 0, X = 1, Y = 2, Depth = 3 };
 
+// 奥行きで薄くする範囲。clear の奥行きで見えなくなり、full の奥行きから先は元の濃さ。同じ値なら、しない
+struct DepthFade {
+    double clear = 0, full = 0;
+    bool on() const { return clear != full; }
+};
+
 struct SpaceLook {
     Facing facing = Facing::Plane;
     double half = 0;             // 太さの半分 (px)
-    double fade_near = 0;        // カメラからこの奥行きまでの間で、近いほど透明にする (0 = しない)
-    double fade_far = 0;         // カメラからこの奥行きで見えなくなる。半分の奥行きから薄くなり始める (0 = しない)
+    DepthFade fade_near, fade_far;  // 手前 (clear < full) と奥 (clear > full)
     ColorAxis axis = ColorAxis::None;  // 色の位置を決める向き。None = 線に沿って (FlatPoint::at_in)
     Row color;                   // axis があるとき、オブジェクトの座標 → 色の位置
+    Bounds screen{};             // 線がこの範囲 (画面の px) に出ない所は、作らない。reach = 0 なら、全部作る
+    double reach = 0;            // 線の芯から縁までの、一番遠い所 (太さの半分に対する倍率)
 };
 
 // 点の写し方 (stroke_expand.hlsl の Place と同じ意味。奥行きは引いていない)

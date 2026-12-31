@@ -50,9 +50,8 @@ struct SpaceMesh {
     std::size_t solid = 0;              // 初めからこの数の部品は、濃さ 1 の中身。手前のもので上書きする (Overlap::Layers では 0)
     expand::DepthLook solid_depth{}, soft_depth{};  // 初めの solid 個と、残りの、深度の決め方
     float base_w = 0;
+    float front_w = 1;                  // 一番手前の奥行き (base_w を引いていない)
     Bounds bounds;                      // 画面で、全部の部品が入る範囲 (px)
-    // 本体に渡す奥行きに使う (space_cover.hpp)
-    std::vector<std::uint32_t> bodies;  // 中身の部品の番号 (pieces の中)。薄くて見えないものは除く
 
     void clear();
 };

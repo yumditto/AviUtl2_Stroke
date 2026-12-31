@@ -111,6 +111,59 @@ SpaceMesh mesh_of(const std::vector<FlatContour>& lines, const std::vector<Move3
     return mesh;
 }
 
+// GPU が描く、画素ごとの奥行きの絵 (stroke_mesh.hlsl の vscover と pscover) と同じもの
+struct NearPicture {
+    std::vector<float> value;
+    std::vector<std::uint8_t> share;
+    ScreenArea area;
+    double front = 1;
+    DepthPicture get(bool opaque) const {
+        const auto pitch = static_cast<std::size_t>(area.width);
+        return {value.data(), pitch, opaque ? share.data() : nullptr, pitch, area, front};
+    }
+};
+NearPicture near_picture(const SpaceMesh& mesh, const StrokeStyle& style, const ScreenArea& area, bool opaque) {
+    const std::size_t size = static_cast<std::size_t>(area.width) * static_cast<std::size_t>(area.height);
+    NearPicture out{std::vector<float>(size, 0.0f), std::vector<std::uint8_t>(size, std::uint8_t{0}), area, static_cast<double>(mesh.front_w)};
+    std::vector<float> order(size, 0.0f);
+    for (std::size_t i = 0; i < mesh.pieces.size(); ++i) {
+        const bool band = (mesh.pieces[i].kind & expand::kSoft) != 0u;
+        for (unsigned k = 0; k < expand::kVerticesPerPiece; k += 3) {
+            std::array<double, 3> px{}, py{}, z{}, in{};
+            for (unsigned c = 0; c < 3; ++c) {
+                const expand::SpaceCorner v = space_corner(mesh, style, i, k + c, band ? expand::kCoverBand : 0.0f);
+                const double w = static_cast<double>(v.w) + mesh.base_w;
+                px[c] = v.x / w - area.left;
+                py[c] = v.y / w - area.top;
+                z[c] = expand::kCoverShare * mesh.front_w / w;
+                in[c] = band ? (v.edge * 2.0 - 1.0) * expand::kCoverBand : expand::kCoverBand;
+                CHECK(z[c] > 0.0);
+                CHECK(z[c] < 0.4999);
+            }
+            const double all = (px[1] - px[0]) * (py[2] - py[0]) - (py[1] - py[0]) * (px[2] - px[0]);
+            if (std::abs(all) < 1e-9) continue;
+            const auto [x0, x1] = std::minmax({px[0], px[1], px[2]});
+            const auto [y0, y1] = std::minmax({py[0], py[1], py[2]});
+            for (int j = std::max(0, static_cast<int>(y0) - 1); j < std::min(area.height, static_cast<int>(y1) + 2); ++j) {
+                for (int n = std::max(0, static_cast<int>(x0) - 1); n < std::min(area.width, static_cast<int>(x1) + 2); ++n) {
+                    const double x = n + 0.5, y = j + 0.5;
+                    const double a = ((px[1] - x) * (py[2] - y) - (py[1] - y) * (px[2] - x)) / all, b = ((px[2] - x) * (py[0] - y) - (py[2] - y) * (px[0] - x)) / all, c = 1.0 - a - b;
+                    if (a < 0.0 || b < 0.0 || c < 0.0) continue;
+                    const std::size_t at = static_cast<std::size_t>(j) * static_cast<std::size_t>(area.width) + static_cast<std::size_t>(n);
+                    const auto near_by = static_cast<float>(a * z[0] + b * z[1] + c * z[2]);
+                    const float share = expand::cover_share(static_cast<float>(a * in[0] + b * in[1] + c * in[2]));
+                    const float value = expand::cover_value(near_by, share, expand::cover_share(opaque ? -0.48f : 0.0f)), rank = expand::cover_order(value, near_by, share);
+                    if (rank <= order[at]) continue;
+                    order[at] = rank;
+                    out.value[at] = value;
+                    out.share[at] = static_cast<std::uint8_t>(std::lround(share * 255.0f));
+                }
+            }
+        }
+    }
+    return out;
+}
+
 int covered(const SpaceGrid& g) { return static_cast<int>(std::count_if(g.copy.begin(), g.copy.end(), [](int c) { return c >= 0; })); }
 
 }  // namespace
@@ -438,8 +491,8 @@ TEST_CASE("カメラの手前と、フェードで見えない所は切り取る
     CHECK(seen[0].spots.front().w == doctest::Approx(kHostNear).epsilon(0.01));
     CHECK(seen[0].spots.back().w == doctest::Approx(4024));
 
-    look.fade_near = 500;
-    look.fade_far = 2000;
+    look.fade_near = {0, 500};
+    look.fade_far = {2000, 1000};
     seen = project(line, View{}, look);
     REQUIRE(seen.size() == 1);
     CHECK(seen[0].cut_end);
@@ -453,7 +506,7 @@ TEST_CASE("カメラの手前と、フェードで見えない所は切り取る
     // 閉じた線の手前だけが隠れると、開いた線になる
     Path ring{make_shape({ShapeKind::Circle, 3000, 3000})};
     const View side = orbit(90, 0);
-    look.fade_near = look.fade_far = 0;
+    look.fade_near = look.fade_far = {};
     seen = project(flatten(ring, 0.05, 10), side, look);
     REQUIRE(seen.size() == 1);
     CHECK_FALSE(seen[0].line.closed);
@@ -538,6 +591,38 @@ TEST_CASE("画面の基準の色は、線の幅の中でも変わる") {
     }
 }
 
+TEST_CASE("画面の外の線を作らなくても、画面の中は変わらない") {
+    ShapeParams helix{ShapeKind::Helix, 900, 1200};
+    helix.turns = 5;
+    const std::vector<std::vector<FlatContour>> shapes{flatten({make_shape({ShapeKind::Star, 1500, 1500, 5, 0, 45})}, 0.02, 12), flatten({make_shape(helix)}, 0.02, 12)};
+    StrokeStyle style;
+    style.width = 24;
+    style.join = Join::Miter;
+    const Bounds screen{100, 60, 700, 500};
+    const View view = orbit(35, -20).shifted(480, 270);
+    for (const std::vector<FlatContour>& lines : shapes) {
+        for (const Facing facing : {Facing::Plane, Facing::Camera, Facing::Ribbon}) {
+            SpaceLook look;
+            look.facing = facing;
+            SpaceMesh all = mesh_of(lines, {Move3{}}, view, style, look, Overlap::Line);
+            look.screen = screen;
+            look.reach = 6;
+            SpaceMesh cut = mesh_of(lines, {Move3{}}, view, style, look, Overlap::Line);
+            CAPTURE(static_cast<int>(facing));
+            CHECK(cut.pieces.size() < all.pieces.size() * 3 / 4);
+            all.bounds = cut.bounds = screen;
+            const SpaceGrid a = paint(all, style, 1.0f), b = paint(cut, style, 1.0f);
+            int seen = 0, wrong = 0;
+            for (std::size_t i = 0; i < a.copy.size(); ++i) {
+                seen += a.copy[i] >= 0 ? 1 : 0;
+                wrong += a.copy[i] != b.copy[i] || std::abs(a.w[i] - b.w[i]) > 0.05 ? 1 : 0;
+            }
+            CHECK(seen > 2000);
+            CHECK(wrong == 0);
+        }
+    }
+}
+
 TEST_CASE("本体に渡す板は、線の全部を 1 回ずつ覆い、奥行きが線と合う") {
     const std::vector<FlatContour> ring = flatten({make_shape({ShapeKind::Star, 420, 420, 5, 0, 45})}, 0.02, 12);
     StrokeStyle style;
@@ -546,7 +631,7 @@ TEST_CASE("本体に渡す板は、線の全部を 1 回ずつ覆い、奥行き
     std::vector<Move3> copies;
     for (int i = 0; i < 4; ++i) copies.push_back(Move3::make({i * 40.0, 0, i * 150.0}, 0, i * 25.0, 0, 1));
     const View view = orbit(35, -20).shifted(480, 270);
-    for (const bool everywhere : {false, true}) {
+    for (const auto& [everywhere, opaque] : {std::pair{false, false}, std::pair{true, false}, std::pair{false, true}, std::pair{true, true}}) {
         for (const Facing facing : {Facing::Plane, Facing::Camera}) {
             SpaceLook look;
             look.facing = facing;
@@ -555,19 +640,22 @@ TEST_CASE("本体に渡す板は、線の全部を 1 回ずつ覆い、奥行き
                                   static_cast<int>(mesh.bounds.right - mesh.bounds.left) + 8, static_cast<int>(mesh.bounds.bottom - mesh.bounds.top) + 8};
             std::vector<HostVertex> board;
             CoverRoom room;
-            cover_picture(board, room, mesh, style, view, area, everywhere);
+            const NearPicture near_by = near_picture(mesh, style, area, opaque);
+            const DepthPicture depth_of = near_by.get(opaque);
+            cover_picture(board, room, depth_of, view, area, everywhere);
             REQUIRE(board.size() % 3 == 0);
             // スレッドで分けても、同じ板になる (静止画がちらつかないように)
             std::vector<HostVertex> shared;
-            cover_picture(shared, room, mesh, style, view, area, everywhere, 4);
+            cover_picture(shared, room, depth_of, view, area, everywhere, 4);
             CHECK(std::equal(board.begin(), board.end(), shared.begin(), shared.end(), [](const HostVertex& a, const HostVertex& b) {
                 return a.x == b.x && a.y == b.y && a.z == b.z && a.u == b.u && a.v == b.v && a.a == b.a;
             }));
             CHECK(board.size() < 60000);
             const std::size_t size = static_cast<std::size_t>(area.width) * static_cast<std::size_t>(area.height);
             std::vector<int> times(size, 0);
-            std::vector<double> depth(size, 0.0);
+            std::vector<double> depth(size, 0.0), left(size, 1.0);  // left = 板を通して見える、後ろの物の割合
             double slide = 0.0;
+            int split = 0, mixed = 0;
             for (std::size_t t = 0; t < board.size(); t += 3) {
                 std::array<double, 3> px{}, py{}, w{};
                 for (std::size_t k = 0; k < 3; ++k) {
@@ -577,7 +665,7 @@ TEST_CASE("本体に渡す板は、線の全部を 1 回ずつ覆い、奥行き
                     py[k] = view.y.at(p) / w[k] - area.top;
                 }
                 const double all = (px[1] - px[0]) * (py[2] - py[0]) - (py[1] - py[0]) * (px[2] - px[0]);
-                REQUIRE(std::abs(all) > 1.0);
+                REQUIRE(std::abs(all) > 0.5);
                 for (int j = static_cast<int>(std::floor(std::min({py[0], py[1], py[2]}))); j <= std::max({py[0], py[1], py[2]}); ++j) {
                     for (int i = static_cast<int>(std::floor(std::min({px[0], px[1], px[2]}))); i <= std::max({px[0], px[1], px[2]}); ++i) {
                         if (i < 0 || j < 0 || i >= area.width || j >= area.height) continue;
@@ -588,17 +676,32 @@ TEST_CASE("本体に渡す板は、線の全部を 1 回ずつ覆い、奥行き
                         const std::size_t at = static_cast<std::size_t>(j) * static_cast<std::size_t>(area.width) + static_cast<std::size_t>(i);
                         ++times[at];
                         const double inv = a / w[0] + b / w[1] + c / w[2];
-                        depth[at] = 1.0 / inv;
+                        const double share = a * board[t].a + b * board[t + 1].a + c * board[t + 2].a;
+                        left[at] *= 1.0 - share;
+                        if (share >= 0.5) depth[at] = 1.0 / inv;  // 手前の線の板は後に描くので、半分より多く覆う画素では、手前の線になる
                         const double u = (a / w[0] * board[t].u + b / w[1] * board[t + 1].u + c / w[2] * board[t + 2].u) / inv * area.width;
                         const double v = (a / w[0] * board[t].v + b / w[1] * board[t + 1].v + c / w[2] * board[t + 2].v) / inv * area.height;
-                        slide = std::max({slide, std::abs(u - x), std::abs(v - y)});
+                        slide = std::max({slide, std::abs(u - x - std::round(u - x)), std::abs(v - y - std::round(v - y))});
+                        const int from_x = static_cast<int>(std::floor(u)), from_y = static_cast<int>(std::floor(v));
+                        if (from_x == i && from_y == j) continue;
+                        // となりの画素の色を使うのは、境い目の画素だけ。その画素は、板と同じ線のもの
+                        ++split;
+                        const std::size_t from = static_cast<std::size_t>(from_y) * static_cast<std::size_t>(area.width) + static_cast<std::size_t>(from_x);
+                        const double there = (near_by.value[from] - 0.5) / (expand::kCoverShare * mesh.front_w);
+                        mixed += std::abs(from_x - i) > 2 || std::abs(from_y - j) > 2 || (share < 0.999 && near_by.share[from] < 170) || std::abs(there / inv - 1.0) > 0.03 ? 1 : 0;
                     }
                 }
             }
             CHECK(slide < 0.45);
-            CHECK(*std::max_element(times.begin(), times.end()) == 1);
-            if (everywhere) CHECK(*std::min_element(times.begin(), times.end()) == 1);
-            const SpaceGrid g = paint(mesh, style, 1.0f);
+            CHECK(*std::max_element(times.begin(), times.end()) == (opaque ? 2 : 1));
+            CHECK(mixed <= split / 500);
+            CHECK((split > 500) == opaque);
+            if (everywhere) CHECK(*std::max_element(left.begin(), left.end()) < 1e-4);
+            // 画素の真ん中で比べる
+            SpaceMesh snapped = mesh;
+            snapped.bounds.left = std::floor(mesh.bounds.left);
+            snapped.bounds.top = std::floor(mesh.bounds.top);
+            const SpaceGrid g = paint(snapped, style, 1.0f);
             int bare = 0, off = 0, seen = 0;
             for (int j = 0; j < g.height; ++j) {
                 for (int i = 0; i < g.width; ++i) {
@@ -606,16 +709,17 @@ TEST_CASE("本体に渡す板は、線の全部を 1 回ずつ覆い、奥行き
                     const int x = static_cast<int>(std::floor(g.x(i) - area.left)), y = static_cast<int>(std::floor(g.y(j) - area.top));
                     const std::size_t at = static_cast<std::size_t>(y) * static_cast<std::size_t>(area.width) + static_cast<std::size_t>(x);
                     ++seen;
-                    bare += times[at] == 0 ? 1 : 0;
-                    off += std::abs(depth[at] - g.w[g.index(i, j)]) > 3.0 ? 1 : 0;
+                    bare += left[at] > 1e-4 ? 1 : 0;
+                    off += std::abs(depth[at] - g.w[g.index(i, j)]) > (opaque ? 25.0 : 3.0) ? 1 : 0;  // 突き抜けて交わる所のすぐそばでは、境い目とみなさない
                 }
             }
             CAPTURE(everywhere);
             CAPTURE(static_cast<int>(facing));
             CHECK(seen > 10000);
             CHECK(bare == 0);
-            // 奥の線の縁に、手前の線の四角 (4px) が掛かる所だけは、手前の奥行きになる
-            CHECK(off < seen / 10);
+            // 手前の線と奥の線がくっついている所でも、画素ごとに合う
+            CHECK(off <= seen / (opaque ? 1000 : 2000));
+            MESSAGE("板 ", board.size() / 6, " 枚、境い目 ", split, " (混ざった色 ", mixed, ")、ずれた画素 ", off, " / ", seen);
         }
     }
 }

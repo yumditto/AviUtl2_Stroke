@@ -149,7 +149,7 @@ std::wstring LookItems::label(const Look& look) const {
         s += format(L"(%ls %ls %.0f%% %u)", order_list[static_cast<int>(order.mode)].name, order_unit_list[static_cast<int>(order.unit)].name, order.shift * 100, order.seed);
     }
     if (with_space_ && (look.facing != Facing::Plane || look.fade_near > 0.0 || look.fade_far > 0.0)) {
-        s += format(L" 帯の向き=%ls フェード=%.0f/%.0f", facing_list[static_cast<int>(look.facing)].name, look.fade_near, look.fade_far);
+        s += format(L" 帯の向き=%ls フェード=%.1f/%.1f", facing_list[static_cast<int>(look.facing)].name, look.fade_near, look.fade_far);
     }
     return s + format(L" 不透明度=%.1f 品質=%ls%ls", opacity_item.value, quality_list[std::clamp(quality_item.value, 0, 2)].name,
                       best_quality() ? L"(最高)" : L"(プレビュー)");

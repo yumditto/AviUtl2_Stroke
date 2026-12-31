@@ -1,5 +1,5 @@
 // 線を描く (docs/s1-renderer.md)。頂点バッファは使わず、部品の番号から三角形を作る
-// 頂点シェーダは、平らな線の vsmain と、立体の線の vsspace の 2 つ
+// 頂点シェーダは、平らな線の vsmain と、立体の線の vsspace。vscover と pscover は、立体の線の、画素ごとの奥行き
 //
 // 深度には「コピーの番号 + 濃さ」を入れ、大きいものだけ通す。同じコピーの中では、中身は先に描いた 1 枚だけが残り、
 // 縁の帯は中身の外にだけ出るので、角の内側・自分との交差・半透明でも濃くならない。
@@ -27,7 +27,9 @@ cbuffer Draw : register(b0) {
     float4 sample_at[8];  // 画素の真ん中から見た、点の場所 (px)
     DepthLook depth_look;  // 立体の線 (vsspace) だけで使う
     float base_w;          // 立体の線: Place::w から引いてある奥行き
-    float3 unused;
+    float front_w;         // vscover だけで使う。一番手前の奥行き
+    float cover_band;      // vscover だけで使う。線のまわりの帯の幅の半分 (px)
+    float cover_least;     // pscover だけで使う。cover_share() がこれより大きければ、その線の画素とみなす
 };
 
 struct Copy {
@@ -157,6 +159,65 @@ VertexOut vsspace(uint vertex : SV_VertexID) {
     const float2 q = float2(c.x, c.y) + origin * deep;
     const float level = c.edge * strength * (soft ? 250.0 : 254.0);
     o.v.position = float4(q.x / tile_size.x * 2.0 - deep, deep - q.y / tile_size.y * 2.0, space_depth(depth_look, base_w, c.w, float(ranks[number]), level), deep);
+    return o;
+}
+
+struct CoverVarying {
+    linear noperspective centroid float4 position : SV_Position;  // centroid は、SV_DepthLessEqual を使うときの決まり
+    noperspective float3 inside : INSIDE;  // 縁・線の始まりの面・終わりの面から、どれだけ内側か (px)
+};
+struct CoverOut {
+    CoverVarying v;
+    float2 inside : SV_ClipDistance0;
+};
+
+// 立体の線の、画素ごとの一番手前の奥行き (space_cover.hpp)。中身は本当の縁までを、帯は縁の両側を覆う
+CoverOut vscover(uint vertex : SV_VertexID) {
+    const uint number = vertex / 12u + first_piece;
+    const Piece piece = pieces[number];
+    const uint next = (piece.kind & 255u) == PIECE_BODY ? piece.next : piece.node;
+    const Node a = nodes[piece.node], b = nodes[next];
+    const bool band = (piece.kind & PIECE_SOFT) != 0u;
+    Look own = look;
+    own.soft = band ? cover_band : 0.0;
+    const SpaceCorner c = expand_in_space(piece, a, b, places[piece.node], places[next], base_w, vertex % 12u, own);
+    CoverOut o;
+    o.v.inside = float3(band ? (c.edge * 2.0 - 1.0) * cover_band : cover_band, cover_band, cover_band);
+    o.inside = float2(1.0, 1.0);
+    if ((piece.clip_start | piece.clip_end) != 0u) {
+        const bool hard = (piece.kind & PIECE_HARD_CLIP) != 0u;
+        const float one = max(edge_step(places[piece.node], base_w, float2(a.in_x, a.in_y)), 1e-6), room = hard ? 0.0 : cover_band * one;
+        if (piece.clip_start != 0u) {
+            const float d = inside_end(nodes[piece.clip_start - 1u], c.p, true);
+            o.inside.x = d + room;
+            o.v.inside.y = hard ? cover_band : d / one;
+        }
+        if (piece.clip_end != 0u) {
+            const float d = inside_end(nodes[piece.clip_end - 1u], c.p, false);
+            o.inside.y = d + room;
+            o.v.inside.z = hard ? cover_band : d / one;
+        }
+    }
+    const float deep = c.w + base_w;
+    const float2 q = float2(c.x, c.y) + origin * deep;
+    o.v.position = float4(q.x / tile_size.x * 2.0 - deep, deep - q.y / tile_size.y * 2.0, COVER_SHARE * front_w + 0.5 * deep, deep);
+    const float strength = min(a.strength * a.fade, b.strength * b.fade) * copies[uint(a.copy)].opacity;
+    if (strength < 1.0 / 512.0) o.v.position = float4(0.0, 0.0, 0.0, 1.0);  // 薄くて見えない所
+    return o;
+}
+
+struct CoverPixel {
+    float value : SV_Target0;
+    float share : SV_Target1;
+    float order : SV_DepthLessEqual;
+};
+
+CoverPixel pscover(CoverVarying v) {
+    const float near_by = v.position.z - 0.5;
+    CoverPixel o;
+    o.share = cover_share(min(v.inside.x, min(v.inside.y, v.inside.z)));
+    o.value = cover_value(near_by, o.share, cover_least);
+    o.order = cover_order(o.value, near_by, o.share);
     return o;
 }
 

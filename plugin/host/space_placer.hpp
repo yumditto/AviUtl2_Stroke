@@ -14,6 +14,7 @@
 #include "stroke/space_cover.hpp"
 #include "stroke/space_mesh.hpp"
 #include "stroke/trail.hpp"
+#include "stroke_renderer.hpp"
 
 namespace stroke::host {
 
@@ -30,10 +31,13 @@ public:
     bool open(FILTER_PROC_VIDEO& video, bool log, std::wstring& error);
     const View& view() const { return view_; }  // オブジェクトの座標 → 本体の描画先の px (左上が原点)
 
+    // 線を描く所 (px)。ここに出ない線は、作らなくてよい
+    Bounds screen() const;
     // 描く範囲。線の入る範囲のうち、画面に出る所。大きさは偶数
     ScreenArea picture(const Bounds& bounds) const;
     // オブジェクトの画像に描いた絵 (area) を、線の奥行きで本体に描かせる。後ろのフィルタ効果は、先に絵へ掛ける
-    bool place(FILTER_PROC_VIDEO& video, const SpaceMesh& mesh, const StrokeStyle& style, ScreenArea area, std::wstring& error);
+    // renderer は、絵と一緒に奥行きを描き終わったもの
+    bool place(FILTER_PROC_VIDEO& video, render::Renderer& renderer, const SpaceMesh& mesh, const ScreenArea& picture, std::wstring& error);
 
     // ログ用。label は、同じ絵なら変わらないもの
     const std::wstring& label() const { return label_; }

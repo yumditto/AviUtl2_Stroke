@@ -91,14 +91,14 @@ void draw_placed(FILTER_PROC_VIDEO& video, RenderGate& gate, Shot& shot) {
     const ScreenArea area = gate.placer().picture(drawing.bounds);
     shot.width = area.width;
     shot.height = area.height;
-    shot.placed = true;
+    shot.placed = shot.params.depth = true;
     draw_picture(video, gate, static_cast<float>(area.left), static_cast<float>(area.top), shot);
     if (!shot.ok) return;
     // 本体のアンカー枠は、オブジェクトの原点が真ん中になる
     const Bounds& line = drawing.area;
     const auto side = [](float a, float b) { return static_cast<int>(std::clamp(std::ceil(std::max(std::abs(a), std::abs(b)) * 2.0f), 0.0f, 16384.0f)); };
     video.set_default_anchor(side(line.left, line.right), side(line.top, line.bottom));
-    shot.ok = gate.placer().place(video, drawing.space, drawing.style, area, shot.error);
+    shot.ok = gate.placer().place(video, gate.renderer(), drawing.space, area, shot.error);
 }
 
 bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
@@ -126,7 +126,8 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
             placed = gate.placer().open(*video, inst.log, space_error);
             if (!placed) warning += L"「3D配置」ができないので、正面から見た平らな画像にします (" + space_error + L")。";
         }
-        compose_space(drawing, inst.cache, input, items, look, gradient, past, tolerance, placed ? gate.placer().view() : View{}, !placed);
+        const Bounds screen = placed ? gate.placer().screen() : Bounds{};
+        compose_space(drawing, inst.cache, input, items, look, gradient, past, tolerance, placed ? gate.placer().view() : View{}, placed ? &screen : nullptr);
     }
     Shot shot;
     shot.params = draw_params(drawing, items, color_ramp(inst.ramp, gradient), best);
@@ -165,6 +166,7 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
                                  draw_label(drawing, shot.params, shot.report, shot.target) + items.repeat.label();
         std::wstring extra = format(L" フレーム=%d", video->object->frame);
         if (source.read_ms > 0.0) extra += format(L" 軌跡を読む時間=%.2fms", source.read_ms);
+        if (in_space) extra += format(L" 形=%.2fms 並べ=%.2fms", drawing.shape_ms, drawing.sort_ms);
         if (placed) extra += gate.placer().times();
         if (placed) log_space(inst, gate.placer().label());
         log_drawing(inst, now, extra, t0, shot.report);

@@ -131,7 +131,6 @@ void SpaceMesh::clear() {
     places.clear();
     pieces.clear();
     ranks.clear();
-    bodies.clear();
     solid = 0;
     bounds = {};
 }
@@ -209,6 +208,7 @@ void arrange(SpaceMesh& all, std::span<SpacePart> parts, const StrokeStyle& styl
 
     // 奥行き → 深度。0〜1 に収め、順位の分を空けておく
     const double front = std::max(w.low + base_w, base_w * 1e-6 + 1e-3);
+    all.front_w = static_cast<float>(front);
     double room = std::max(w.high + base_w - front, 0.0);
     room = std::max(room, front * 1e-3) * 1.02;
     const double back = front + room - room * 0.01;
@@ -226,7 +226,7 @@ void arrange(SpaceMesh& all, std::span<SpacePart> parts, const StrokeStyle& styl
         double nearness = 0;
         std::size_t part = 0;
         uint first = 0, count = 0;     // part の中の部品
-        std::size_t piece = 0, body = 0;  // 書き込む場所
+        std::size_t piece = 0;         // 書き込む場所
     };
     std::vector<Block> blocks;
     for (std::size_t i = 0; i < parts.size(); ++i) {
@@ -241,35 +241,30 @@ void arrange(SpaceMesh& all, std::span<SpacePart> parts, const StrokeStyle& styl
     }
 
     // 濃さ 1 の中身は、深度だけで前後が決まるので、初めにまとめて描く。その後が、残りの中身と縁の帯
-    constexpr float kSeen = 1.0f / 512.0f;
     const bool layers = overlap == Overlap::Layers;
     std::vector<std::size_t> first_solid{0};
     for (const std::vector<Trait>& t : traits) {
         first_solid.push_back(first_solid.back() + (layers ? 0 : static_cast<std::size_t>(std::count_if(t.begin(), t.end(), [](const Trait& v) { return v.solid; }))));
     }
     all.solid = first_solid.back();
-    std::size_t pieces = all.solid, bodies = all.solid;
+    std::size_t pieces = all.solid;
     for (Block& b : blocks) {
         b.piece = pieces;
-        b.body = bodies;
         for (uint i = b.first; i < b.first + b.count; ++i) {
             const Trait& t = traits[b.part][i];
             pieces += t.two ? 2 : 1;
             if (!layers && t.solid) continue;
             ++pieces;
-            bodies += t.density > kSeen ? 1 : 0;
         }
     }
     all.pieces.resize(pieces);
     all.ranks.resize(pieces);
-    all.bodies.resize(bodies);
 
     const auto put = [&](Block& to, uint i, uint kind, uint rank) {
         Piece p = parts[to.part].pieces[i];
         p.kind |= kind;
         all.pieces[to.piece] = p;
         all.ranks[to.piece] = rank;
-        if (kind == 0 && traits[to.part][i].density > kSeen) all.bodies[to.body++] = static_cast<std::uint32_t>(to.piece);
         ++to.piece;
     };
     const auto put_bands = [&](Block& to, uint i, uint rank) {
@@ -278,7 +273,7 @@ void arrange(SpaceMesh& all, std::span<SpacePart> parts, const StrokeStyle& styl
     };
     if (!layers) {
         share_work(parts.size(), workers, [&](std::size_t i) {
-            Block to{0.0, i, 0, 0, first_solid[i], first_solid[i]};
+            Block to{0.0, i, 0, 0, first_solid[i]};
             for (uint k = 0; k < parts[i].pieces.size(); ++k) {
                 if (traits[i][k].solid) put(to, k, 0, static_cast<uint>(first_piece[i]) + k);
             }

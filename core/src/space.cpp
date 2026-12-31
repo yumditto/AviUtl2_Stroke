@@ -1,6 +1,7 @@
 #include "stroke/space.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <numbers>
@@ -132,14 +133,48 @@ namespace {
 struct Deep {
     FlatPoint p;
     double w = 1;
+    bool on = true;  // 画面に出る区間の端
 };
 
 double fade_at(double w, const View& view, const SpaceLook& look) {
     double f = 1.0;
     const double front = view.near_w * kClipRoom;
-    if (look.fade_near > front) f = std::clamp((w - front) / (look.fade_near - front), 0.0, 1.0);
-    if (look.fade_far > 0.0) f *= std::clamp((look.fade_far - w) / (look.fade_far * 0.5), 0.0, 1.0);
+    if (look.fade_near.on() && look.fade_near.full > front) {
+        const double clear = std::max(look.fade_near.clear, front);
+        f = std::clamp((w - clear) / (look.fade_near.full - clear), 0.0, 1.0);
+    }
+    if (look.fade_far.on()) f *= std::clamp((look.fade_far.clear - w) / (look.fade_far.clear - look.fade_far.full), 0.0, 1.0);
     return f;
+}
+
+// 画面に出ない区間だけにつながる点を、on = false にする。区間の両端が、画面の同じ辺の外にあれば出ない
+void mark_off_screen(std::vector<Deep>& points, bool closed, const View& view, const SpaceLook& look) {
+    double width = 0.0;
+    for (const Deep& d : points) width = std::max(width, d.p.width);
+    const double reach = look.half * width * look.reach;
+    const auto length = [](const Row& r) { return norm(Vec3{r.x, r.y, r.z}); };
+    // 辺の外側へ何 px 出ているか × 奥行き
+    const auto side = [&](const Row& r, double at, double sign) {
+        const Row out{(r.x - view.w.x * at) * sign, (r.y - view.w.y * at) * sign, (r.z - view.w.z * at) * sign, (r.k - view.w.k * at) * sign};
+        return std::pair{out, reach * std::max(length(r) + std::abs(at) * length(view.w), view.zoom)};
+    };
+    const std::array sides{side(view.x, static_cast<double>(look.screen.left), -1.0), side(view.x, static_cast<double>(look.screen.right), 1.0),
+                           side(view.y, static_cast<double>(look.screen.top), -1.0), side(view.y, static_cast<double>(look.screen.bottom), 1.0)};
+    const auto outside = [&](const Deep& d) {
+        unsigned bits = 0;
+        for (std::size_t i = 0; i < sides.size(); ++i) bits |= (sides[i].first.at(d.p.p) > sides[i].second ? 1u : 0u) << i;
+        return bits;
+    };
+    unsigned before = outside(points.front());
+    points.front().on = points.size() == 1 && before == 0u;
+    for (std::size_t i = 1; i < points.size(); ++i) {
+        const unsigned here = outside(points[i]);
+        const bool shown = (before & here) == 0u;
+        points[i].on = shown;
+        points[i - 1].on = points[i - 1].on || shown;
+        before = here;
+    }
+    if (closed) points.front().on = points.back().on = points.front().on || points.back().on;
 }
 
 // 1 本の線を、見える所だけの折れ線に分ける。フェードの変わり目には点を足す
@@ -148,16 +183,19 @@ struct Run {
     bool closed = false, cut_start = false, cut_end = false;
 };
 std::vector<Run> visible_runs(const FlatContour& line, const View& view, const SpaceLook& look) {
-    const double front = view.near_w * kClipRoom;
-    std::vector<double> marks{front};
-    double back = 1e30;
+    double front = view.near_w * kClipRoom, back = 1e30;
     // 「面に固定」では、面がちょうど真横に見える所でも切る (そこで、面の表と裏が入れ替わる)
     const double edge_on = look.facing == Facing::Plane ? view.place(0, 0, 0).z : std::numeric_limits<double>::quiet_NaN();
-    if (look.fade_near > front) marks.push_back(look.fade_near);
-    if (look.fade_far > 0.0) {
-        marks.push_back(look.fade_far * 0.5);
-        marks.push_back(look.fade_far);
-        back = look.fade_far;
+    std::vector<double> marks;
+    if (look.fade_near.on() && look.fade_near.full > front) {
+        front = std::max(front, look.fade_near.clear);
+        marks.push_back(look.fade_near.full);
+    }
+    marks.push_back(front);
+    if (look.fade_far.on()) {
+        back = look.fade_far.clear;
+        marks.push_back(look.fade_far.full);
+        marks.push_back(back);
     }
     std::vector<Deep> all;
     all.reserve(line.points.size() + 4);
@@ -186,7 +224,8 @@ std::vector<Run> visible_runs(const FlatContour& line, const View& view, const S
         }
         all.push_back(d);
     }
-    const auto seen = [&](const Deep& d) { return d.w >= front && d.w <= back; };
+    if (look.reach > 0.0) mark_off_screen(all, line.closed, view, look);
+    const auto seen = [&](const Deep& d) { return d.on && d.w >= front && d.w <= back; };
     if (std::all_of(all.begin(), all.end(), seen)) return {{std::move(all), line.closed}};
     if (line.closed) {  // 隠れている点から始まるように回す (初めと終わりの同じ点は 1 つにする)
         const auto first = std::find_if_not(all.begin(), all.end(), seen);
