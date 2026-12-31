@@ -455,7 +455,7 @@ TEST_CASE("輪郭に沿わせる: 線の片側が輪郭にぴったり付き、�
                 CAPTURE(share);
                 const std::vector<FlatContour> made = ParallelLines(lines, Join::Round, 4, 0.05).hug(half * share, half);
                 CHECK(made.size() == lines.size());
-                int missing = 0, extra = 0, seen = 0;
+                int missing = 0, extra = 0;
                 Vec3 where;
                 for (double y = -120.3; y < 130; y += 2.3) {
                     for (double x = -120.2; x < 130; x += 2.3) {
@@ -463,7 +463,6 @@ TEST_CASE("輪郭に沿わせる: 線の片側が輪郭にぴったり付き、�
                         const bool in = filled_at(lines, q);
                         const double from = distance_from(lines, q), depth = depth_in(made, q, half);
                         const double reach = half * (1.0 + (in ? -share : share));  // こちら側に出ている太さ
-                        ++seen;
                         if (from < reach - 0.15 && depth < 0.0) {
                             ++missing;
                             where = q;
