@@ -111,7 +111,8 @@ Frame as_frame(const Picture& picture, float cx = 0, float cy = 0) {
     return f;
 }
 
-// 決まった式で重ねた絵と比べる。line = 「線だけ」で描いた絵
+// 決まった式で重ねた絵と比べる。line = 「線だけ」で描いた絵。
+// 画像の縁の画素で、まわりの線の濃さが違う所は、線がどちら側を覆うかで式が変わるので、ここでは見ない (edge_mix_scene() が正解の形と比べる)
 void check_mix(const char* name, const Frame& out, const Frame& line, const Frame& image, int mode) {
     const auto at = [](const Frame& f, float x, float y) {
         const int px = static_cast<int>(std::lround(x - f.left())), py = static_cast<int>(std::lround(y - f.top()));
@@ -123,12 +124,17 @@ void check_mix(const char* name, const Frame& out, const Frame& line, const Fram
         for (int x = 0; x < out.picture.width; ++x) {
             const float px = out.left() + static_cast<float>(x), py = out.top() + static_cast<float>(y);
             const Pixel o = out.picture.at(x, y), l = at(line, px, py), i = at(image, px, py);
+            bool even = i.a <= 0 || i.a >= 1;
+            if (!even) {
+                even = true;
+                for (int k = 0; k < 9; ++k) even = even && at(line, px + static_cast<float>(k % 3 - 1), py + static_cast<float>(k / 3 - 1)).a == l.a;
+            }
             const auto mix = [&](float a, float b) {
                 if (mode == kOver) return a + b * (1 - l.a);
                 if (mode == kUnder) return b + a * (1 - i.a);
                 return a * i.a + b * (1 - l.a);
             };
-            const float d = std::max({std::abs(o.a - mix(l.a, i.a)), std::abs(o.r - mix(l.r, i.r)), std::abs(o.g - mix(l.g, i.g)), std::abs(o.b - mix(l.b, i.b))});
+            const float d = !even ? 0 : std::max({std::abs(o.a - mix(l.a, i.a)), std::abs(o.r - mix(l.r, i.r)), std::abs(o.g - mix(l.g, i.g)), std::abs(o.b - mix(l.b, i.b))});
             if (d > worst) {
                 worst = d;
                 bad_x = px;
@@ -241,6 +247,116 @@ void circle_scenes(FakeHost& host, Panel& p) {
     save(host.render_on(ringed), L"90_effect_ring_order.png");
 }
 
+// 線と画像の境目。画素の中を細かく数えた正解と比べる。線が画像にちょうど沿う「位置」100 と -100 でも、すき間や濃い所ができない
+void edge_mix_scene(FakeHost& host, Panel& p) {
+    p.reset();
+    const float radius = 70.3f, half = 5;
+    const Picture image = disc(200, 190, radius, {0, 0, 1, 1});
+    set_colors(p.color(), {{0xff0000}});
+    p.track(L"太さ") = half * 2;
+    const float slack = edge_slack() + 0.05f;
+    for (const float opacity : {1.0f, 0.6f}) {
+        p.track(L"不透明度") = opacity * 100;
+        for (const int mode : {+kOver, +kUnder, +kInside}) {
+            float worst = 0, gap = 0, at = 0;
+            for (const float position : {-100.0f, -97.0f, -90.0f, -40.0f, -3.0f, -0.5f, 0.0f, 0.5f, 3.0f, 40.0f, 90.0f, 97.0f, 100.0f}) {
+                p.track(L"位置") = position;
+                p.select(L"合成") = mode;
+                const Frame f = host.render_on(image);
+                const float middle = radius + half * position / 100;
+                for (int y = 0; y < f.picture.height; ++y) {
+                    for (int x = 0; x < f.picture.width; ++x) {
+                        const float px = f.left() + static_cast<float>(x), py = f.top() + static_cast<float>(y);
+                        const float r = std::hypot(px + 0.5f, py + 0.5f);
+                        if (std::abs(r - radius) > half * 2 + 3) continue;
+                        // 赤 = 見えている線、青 = 見えている画像
+                        float red = 0, blue = 0;
+                        for (int k = 0; k < 64; ++k) {
+                            const float q = std::hypot(px + (static_cast<float>(k % 8) + 0.5f) / 8, py + (static_cast<float>(k / 8) + 0.5f) / 8);
+                            const bool in = q <= radius, on = std::abs(q - middle) <= half;
+                            const float line = !on || (mode == kInside && !in) || (mode == kUnder && in) ? 0 : opacity;
+                            red += line / 64;
+                            blue += in ? (1 - line) / 64 : 0;
+                        }
+                        const Pixel& got = f.picture.at(x, y);
+                        const float d = std::max({std::abs(got.r - red), std::abs(got.b - blue), std::abs(got.a - red - blue)});
+                        if (d > worst) {
+                            worst = d;
+                            at = position;
+                        }
+                        if (mode == kInside || opacity < 1) continue;
+                        // 線の外の縁より内側は、全部つながっている。画像より内側の線は、画像の縁を太らせない
+                        if (r < std::max(radius, middle + half) - 1.5f) gap = std::max(gap, 1 - got.a);
+                        if (position == -100) gap = std::max(gap, std::abs(got.a - blue - red));
+                    }
+                }
+            }
+            check(worst < slack, "境目の濃さが正解と %.3f 違う (合成 %d 位置 %.1f 不透明度 %.1f)", worst, mode, at, opacity);
+            // 残りは、輪郭の場所のずれ (0.1px ほど) の分。ふつうの重ね方では 0.25 になる
+            check(gap < 0.12f, "画像と線の境目の濃さが、正解と %.3f 違う (合成 %d)", gap, mode);
+        }
+    }
+    // タイルのつなぎ目でも同じ。円の画像に、円の縁をまたぐ線を重ねる
+    render::Renderer renderer;
+    render::DrawReport report;
+    const Ramp white = make_ramp(Gradient{});
+    StrokeStyle style;
+    style.width = 9;
+    const StrokeMesh mesh = build_mesh(flatten({make_shape({ShapeKind::Circle, 400, 400})}, 0.05, 32), style, 0.05);
+    const Picture round = disc(420, 420, 198);
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width = static_cast<UINT>(round.width);
+    d.Height = static_cast<UINT>(round.height);
+    d.MipLevels = d.ArraySize = 1;
+    d.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    d.SampleDesc.Count = 1;
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    const D3D11_SUBRESOURCE_DATA data{round.pixels.data(), static_cast<UINT>(sizeof(Pixel) * d.Width), 0};
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+    check(SUCCEEDED(host.device()->CreateTexture2D(&d, &data, &texture)), "画像を作れない");
+    for (const int scale : {1, 2}) {
+        render::DrawParams params;
+        params.ramp = &white;
+        params.style = style;
+        params.scale = scale;
+        params.blend = render::Blend::Over;
+        std::vector<std::uint8_t> alpha;
+        std::wstring error;
+        Frame drawn[2];
+        for (const int tile : {2048, 128}) {
+            renderer.reset();
+            renderer.max_tile = tile;
+            check(renderer.capture(texture.Get(), round.width, round.height, alpha, error), "画像を写せない");
+            drawn[tile == 128] = render_direct(host, renderer, mesh, params, report);
+        }
+        const Difference apart = differ(drawn[0], drawn[1]);
+        check(drawn[0].ok && drawn[1].ok && report.tiles > 8 && apart.worst < 0.26f / static_cast<float>(scale * scale), "タイルに分けると、重ねた絵が %.3f 違う (%d 倍、%d 枚)", apart.worst, scale,
+              report.tiles);
+    }
+}
+
+// 「位置」を -100 から 100 まで動かしたとき、途中で線が消えたり、急に変わったりしない
+void position_scene(FakeHost& host, Panel& p) {
+    p.reset();
+    const Picture white = written(L"永遠の光 Stroke", 100, {1, 1, 1, 1});
+    if (white.pixels.empty()) return;
+    p.track(L"太さ") = 8;
+    for (const int join : {0, 1, 2}) {
+        p.select(L"角") = join;
+        double before = 0, jump = 0, at = 0;
+        for (double v = -10; v <= 10; v += 0.5) {
+            p.track(L"位置") = v;
+            const double area = span_of(host.render_on(white)).area;
+            if (v > -10 && std::abs(area - before) > jump) {
+                jump = std::abs(area - before);
+                at = v;
+            }
+            before = area;
+        }
+        check(jump < before * 0.01, "「位置」が %.1f の所で、線の面積が %.1f%% 変わる (角 %d)", at, jump / before * 100, join);
+    }
+}
+
 void threshold_scenes(FakeHost& host, Panel& p) {
     p.reset();
     p.select(L"合成") = kAlone;
@@ -344,6 +460,8 @@ void effect_scenes(FakeHost& host) {
     Panel p{host};
     register_checks(host);
     circle_scenes(host, p);
+    edge_mix_scene(host, p);
+    position_scene(host, p);
     threshold_scenes(host, p);
     state_scene(host, p);
     text_samples(host, p);

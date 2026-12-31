@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <initializer_list>
+#include <string>
 
 #include "stroke/bezier.hpp"
 #include "stroke/layout.hpp"
@@ -368,4 +369,135 @@ TEST_CASE("平行をまとめる: 縁がわずかに交わった輪もまとめ�
     const std::vector<FlatContour> made = ParallelLines(lines, Join::Miter, 4, 0.02).at(10, true);
     REQUIRE(made.size() == 1);
     CHECK(area(made[0]) == doctest::Approx(230 * 120).epsilon(1e-3));
+}
+
+// --- 輪郭に沿わせた線 ---
+
+namespace {
+
+// 点 q が、線の中にどれだけ入っているか (負なら外)
+double depth_in(const std::vector<FlatContour>& lines, const Vec3& q, double half) {
+    double best = -1e9;
+    for (const FlatContour& c : lines) {
+        for (std::size_t i = 0; i + 1 < c.points.size(); ++i) {
+            const FlatPoint &a = c.points[i], &b = c.points[i + 1];
+            const Vec3 e = b.p - a.p, v = q - a.p;
+            const double length = norm(e), r0 = a.width * half, slope = (b.width * half - r0) / length;
+            double x = (v.x * e.x + v.y * e.y) / length;
+            const double y = std::abs(v.x * e.y - v.y * e.x) / length;
+            if (std::abs(slope) < 1.0) x += y * slope / std::sqrt(1.0 - slope * slope);  // 太さの変わる円の並びを包む形
+            else x = slope > 0 ? length : 0.0;
+            x = std::clamp(x, 0.0, length);
+            const Vec3 w = v - e * (x / length);
+            best = std::max(best, r0 + slope * x - norm(w));
+        }
+    }
+    return best;
+}
+
+double distance_from(const std::vector<FlatContour>& lines, const Vec3& q) {
+    double best = 1e9;
+    for (const FlatContour& c : lines) {
+        for (std::size_t i = 0; i + 1 < c.points.size(); ++i) {
+            const Vec3 a = c.points[i].p, e = c.points[i + 1].p - a, v = q - a;
+            const double t = std::clamp((v.x * e.x + v.y * e.y) / (e.x * e.x + e.y * e.y), 0.0, 1.0);
+            best = std::min(best, norm(v - e * t));
+        }
+    }
+    return best;
+}
+
+bool filled_at(const std::vector<FlatContour>& lines, const Vec3& q) {
+    bool in = false;
+    for (const FlatContour& c : lines) {
+        for (std::size_t i = 0; i + 1 < c.points.size(); ++i) {
+            const Vec3 &a = c.points[i].p, &b = c.points[i + 1].p;
+            if ((a.y > q.y) != (b.y > q.y) && q.x < a.x + (b.x - a.x) * (q.y - a.y) / (b.y - a.y)) in = !in;
+        }
+    }
+    return in;
+}
+
+Contour polygon(std::initializer_list<std::pair<double, double>> spots) {
+    Contour c;
+    c.closed = true;
+    for (const auto& [x, y] : spots) {
+        PathPoint p;
+        p.x = static_cast<float>(x);
+        p.y = static_cast<float>(y);
+        c.points.push_back(p);
+    }
+    return c;
+}
+
+}  // namespace
+
+TEST_CASE("輪郭に沿わせる: 線の片側が輪郭にぴったり付き、狭いすき間もへこんだ角も埋まる") {
+    struct Case {
+        std::string name;
+        Path path;
+    };
+    const Contour comb = polygon({{0, 0}, {100, 0}, {100, 80}, {90, 80}, {90, 20}, {82, 20}, {82, 80}, {60, 80}, {60, 14}, {57, 14}, {40, 80}, {0, 80}});
+    const Case cases[] = {{"十字", {polygon({{40, 0}, {60, 0}, {60, 40}, {100, 40}, {100, 60}, {60, 60}, {60, 100}, {40, 100}, {40, 60}, {0, 60}, {0, 40}, {40, 40}})}},
+                          {"くし", {comb}},
+                          {"星と近くの円", {make_shape({ShapeKind::Star, 160, 160}), circle(95, 0, 20)}},
+                          {"穴", with_letters({circle(0, 0, 60), circle(0, 0, 12, false), circle(75, 0, 12)}, {0, 0, 1})},
+                          {"ハート", {make_shape({ShapeKind::Heart, 120, 120})}},
+                          {"長い辺のすき間が途中で終わる", with_letters({polygon({{-90, -40}, {80, -40}, {80, 0}, {-90, 0}}), polygon({{-70, 5}, {76, 5}, {76, 50}, {-70, 50}})}, {0, 1})},
+                          // 画像の輪郭にある、先がわずかに交わった細い切れ込み。向きが逆に見える
+                          {"切れ込み", {polygon({{0, 0}, {49.9, 0}, {49.98, 39.8}, {50.03, 39.9}, {50, 40}, {49.97, 39.9}, {50.02, 39.8}, {50.1, 0}, {100, 0}, {100, 80}, {0, 80}})}}};
+    for (const Case& c : cases) {
+        CAPTURE(c.name);
+        const std::vector<FlatContour> lines = flatten(c.path, 0.05, 60);
+        for (const double half : {2.0, 5.0, 14.0}) {
+            for (const double share : {1.0, -1.0, 0.5}) {
+                CAPTURE(half);
+                CAPTURE(share);
+                const std::vector<FlatContour> made = ParallelLines(lines, Join::Round, 4, 0.05).hug(half * share, half);
+                CHECK(made.size() == lines.size());
+                int missing = 0, extra = 0, seen = 0;
+                Vec3 where;
+                for (double y = -120.3; y < 130; y += 2.3) {
+                    for (double x = -120.2; x < 130; x += 2.3) {
+                        const Vec3 q{x, y};
+                        const bool in = filled_at(lines, q);
+                        const double from = distance_from(lines, q), depth = depth_in(made, q, half);
+                        const double reach = half * (1.0 + (in ? -share : share));  // こちら側に出ている太さ
+                        ++seen;
+                        if (from < reach - 0.15 && depth < 0.0) {
+                            ++missing;
+                            where = q;
+                        }
+                        if (from > reach + 0.15 && depth > 0.0) {
+                            ++extra;
+                            where = q;
+                        }
+                    }
+                }
+                CAPTURE(where.x);
+                CAPTURE(where.y);
+                CHECK(missing == 0);
+                CHECK(extra == 0);
+            }
+        }
+    }
+}
+
+TEST_CASE("輪郭に沿わせる: 寄せる量を少しずつ変えても、線が急に変わらない") {
+    const Path path = with_letters({polygon({{0, 0}, {100, 0}, {100, 80}, {90, 80}, {90, 20}, {82, 20}, {82, 80}, {0, 80}}), circle(50, 40, 10, false), make_shape({ShapeKind::Star, 60, 60})}, {0, 0, 1});
+    const std::vector<FlatContour> lines = flatten(path, 0.1, 60);
+    for (const Join join : {Join::Round, Join::Miter, Join::Bevel}) {
+        const ParallelLines parallel(lines, join, 4, 0.1);
+        double before = 0;
+        for (double d = -8; d <= 8; d += 0.05) {
+            CAPTURE(d);
+            // 線の面積の目安
+            double area = 0;
+            for (const FlatContour& c : parallel.hug(d, 8)) {
+                for (std::size_t i = 0; i + 1 < c.points.size(); ++i) area += norm(c.points[i + 1].p - c.points[i].p) * (c.points[i].width + c.points[i + 1].width) * 8;
+            }
+            if (before > 0) CHECK(std::abs(area - before) < before * 0.02);
+            before = area;
+        }
+    }
 }

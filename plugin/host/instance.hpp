@@ -29,6 +29,7 @@ struct MoveKey {
     Join join = Join::Round;
     float miter_limit = 0;
     double tolerance = 0;
+    double half = 0;  // すき間に合わせて細くするときの、線の太さの半分 (0 = 細くしない)
     bool operator==(const MoveKey&) const = default;
 };
 

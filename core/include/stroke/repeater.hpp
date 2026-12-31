@@ -51,6 +51,9 @@ public:
     // merge = ずらした輪どうしが重なる所を、1 つの線につなぐ (隣の文字や、画数の多い字の中)。
     // ほかのまとまりの塗りの中に初めから入っている輪 (アイコンの中の丸など) は、消えないように別に扱う
     std::vector<FlatContour> at(double distance, bool merge = false) const;
+    // 太さ half * 2 の線を、輪郭の片側へ distance (half まで) だけ寄せる。線より狭いすき間では、線を細くしてすき間の真ん中を通すので、
+    // distance が half のとき、輪郭との間がちょうど埋まる。輪の数は変わらない (hug_outline.cpp)
+    std::vector<FlatContour> hug(double distance, double half) const;
 
 private:
     struct Source {

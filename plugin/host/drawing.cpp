@@ -45,10 +45,12 @@ const std::vector<FlatContour>& flat_lines(LineCache& cache, const Path& path, d
 // 線全体を外側へ shift だけずらしたもの (フィルタ効果の「位置」)。lines は flat_lines() の返したもの
 const std::vector<FlatContour>& moved_lines(LineCache& cache, const std::vector<FlatContour>& lines, const Look& look, double shift, double tolerance) {
     if (shift == 0.0) return lines;
-    const MoveKey key{shift, look.style.join, look.style.miter_limit, tolerance};
+    const MoveKey key{shift, look.style.join, look.style.miter_limit, tolerance, look.style.pen == Pen::Round ? look.half : 0.0};
     if (!cache.moved_valid || !(cache.move == key)) {
         cache.moved_valid = false;
-        cache.moved = ParallelLines(lines, key.join, key.miter_limit, tolerance).at(shift);
+        const ParallelLines parallel(lines, key.join, key.miter_limit, tolerance);
+        // 平たいペンは、向きで太さが変わるので、すき間に合わせて細くすることができない
+        cache.moved = key.half > 0.0 ? parallel.hug(shift, key.half) : parallel.at(shift);
         cache.move = key;
         cache.moved_valid = true;
     }

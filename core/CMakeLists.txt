@@ -4,6 +4,7 @@ add_library(stroke_core STATIC
   src/canvas.cpp
   src/dash.cpp
   src/gradient.cpp
+  src/hug_outline.cpp
   src/image_outline.cpp
   src/layout.cpp
   src/morph.cpp

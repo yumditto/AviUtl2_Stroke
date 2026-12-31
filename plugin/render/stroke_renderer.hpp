@@ -33,12 +33,12 @@ struct Copy {
 static_assert(sizeof(Copy) == 48);
 inline constexpr std::size_t kMaxCopies = 65535;  // 深度で見分けられる数
 
-// 元の画像との重ね方。本体と同じ、ガンマ済み・乗算済み α のまま重ねる
-enum class Blend {
-    Alone,   // 線だけ
-    Over,    // 線を上に
-    Under,   // 線を下に
-    Inside,  // 線を、元の画像の不透明な所だけに
+// 元の画像との重ね方。本体と同じ、ガンマ済み・乗算済み α のまま重ねる。番号は stroke_resolve.hlsl と同じ
+enum class Blend : std::uint32_t {
+    Alone = 0,   // 線だけ
+    Over = 1,    // 線を上に
+    Under = 2,   // 線を下に
+    Inside = 3,  // 線を、元の画像の不透明な所だけに
 };
 
 struct DrawParams {
@@ -97,11 +97,11 @@ private:
     ComPtr<ID3D11DeviceContext1> context_;
     ComPtr<ID3DDeviceContextState> state_;  // 自前の状態
     ComPtr<ID3D11VertexShader> mesh_vs_, resolve_vs_, alpha_vs_;
-    ComPtr<ID3D11PixelShader> mesh_ps_, resolve_ps_, alpha_ps_;
+    ComPtr<ID3D11PixelShader> mesh_ps_, resolve_ps_, mix_ps_, alpha_ps_;
     ComPtr<ID3D11Buffer> mesh_constants_, resolve_constants_;
     ComPtr<ID3D11RasterizerState> raster_;
     ComPtr<ID3D11DepthStencilState> newer_copy_, no_depth_;
-    ComPtr<ID3D11BlendState> over_, densest_, under_, inside_;
+    ComPtr<ID3D11BlendState> over_, densest_;
     ComPtr<ID3D11Query> disjoint_, begin_, end_;
     List nodes_, pieces_, copies_, ramp_;
     std::uint64_t ramp_id_ = 0;  // ramp_ に入っている表の番号

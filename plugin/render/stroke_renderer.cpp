@@ -44,10 +44,12 @@ constexpr int kPattern4[4][2] = {{-2, -6}, {6, -2}, {-6, 2}, {2, 6}};
 
 // stroke_resolve.hlsl の cbuffer と同じ並び
 struct ResolveConstants {
-    std::uint32_t target_origin[2];
+    std::int32_t target_origin[2];
     std::uint32_t samples, scale;
+    std::int32_t image_place[2], image_size[2];
+    std::uint32_t mode, unused[3];
 };
-static_assert(sizeof(ResolveConstants) == 16);
+static_assert(sizeof(ResolveConstants) == 48);
 
 std::wstring hr_text(const wchar_t* what, HRESULT hr) {
     wchar_t buf[160];
@@ -163,11 +165,11 @@ bool Renderer::ensure(ID3D11Device* device, std::wstring& error) {
         error = hr_text(L"ID3D11Device1 が使えません", hr);
         return false;
     }
-    ComPtr<ID3DBlob> mesh_vs, mesh_ps, resolve_vs, resolve_ps, alpha_vs, alpha_ps;
+    ComPtr<ID3DBlob> mesh_vs, mesh_ps, resolve_vs, resolve_ps, mix_ps, alpha_vs, alpha_ps;
     if (!load_shader("stroke_mesh", "vsmain", "vs_5_0", mesh_vs, error) || !load_shader("stroke_mesh", "psmain", "ps_5_0", mesh_ps, error) ||
         !load_shader("stroke_resolve", "vsmain", "vs_5_0", resolve_vs, error) ||
-        !load_shader("stroke_resolve", "psmain", "ps_5_0", resolve_ps, error) || !load_shader("stroke_alpha", "vsmain", "vs_5_0", alpha_vs, error) ||
-        !load_shader("stroke_alpha", "psmain", "ps_5_0", alpha_ps, error)) {
+        !load_shader("stroke_resolve", "psmain", "ps_5_0", resolve_ps, error) || !load_shader("stroke_resolve", "psmix", "ps_5_0", mix_ps, error) ||
+        !load_shader("stroke_alpha", "vsmain", "vs_5_0", alpha_vs, error) || !load_shader("stroke_alpha", "psmain", "ps_5_0", alpha_ps, error)) {
         return false;
     }
     Renderer r;
@@ -187,6 +189,7 @@ bool Renderer::ensure(ID3D11Device* device, std::wstring& error) {
     if (SUCCEEDED(hr)) hr = device->CreatePixelShader(mesh_ps->GetBufferPointer(), mesh_ps->GetBufferSize(), nullptr, &r.mesh_ps_);
     if (SUCCEEDED(hr)) hr = device->CreateVertexShader(resolve_vs->GetBufferPointer(), resolve_vs->GetBufferSize(), nullptr, &r.resolve_vs_);
     if (SUCCEEDED(hr)) hr = device->CreatePixelShader(resolve_ps->GetBufferPointer(), resolve_ps->GetBufferSize(), nullptr, &r.resolve_ps_);
+    if (SUCCEEDED(hr)) hr = device->CreatePixelShader(mix_ps->GetBufferPointer(), mix_ps->GetBufferSize(), nullptr, &r.mix_ps_);
     if (SUCCEEDED(hr)) hr = device->CreateVertexShader(alpha_vs->GetBufferPointer(), alpha_vs->GetBufferSize(), nullptr, &r.alpha_vs_);
     if (SUCCEEDED(hr)) hr = device->CreatePixelShader(alpha_ps->GetBufferPointer(), alpha_ps->GetBufferSize(), nullptr, &r.alpha_ps_);
 
@@ -222,12 +225,6 @@ bool Renderer::ensure(ID3D11Device* device, std::wstring& error) {
     blend.RenderTarget[0] = {TRUE, D3D11_BLEND_ONE, D3D11_BLEND_ONE, D3D11_BLEND_OP_MAX, D3D11_BLEND_ONE,
                              D3D11_BLEND_ONE, D3D11_BLEND_OP_MAX, D3D11_COLOR_WRITE_ENABLE_ALL};
     if (SUCCEEDED(hr)) hr = device->CreateBlendState(&blend, &r.densest_);
-    blend.RenderTarget[0] = {TRUE, D3D11_BLEND_INV_DEST_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_INV_DEST_ALPHA,
-                             D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL};
-    if (SUCCEEDED(hr)) hr = device->CreateBlendState(&blend, &r.under_);
-    blend.RenderTarget[0] = {TRUE, D3D11_BLEND_DEST_ALPHA, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_BLEND_DEST_ALPHA,
-                             D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL};
-    if (SUCCEEDED(hr)) hr = device->CreateBlendState(&blend, &r.inside_);
     if (FAILED(hr)) {
         error = hr_text(L"描画の準備に失敗", hr);
         return false;
@@ -421,7 +418,8 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
         ctx->End(begin_.Get());
     }
     ctx->ClearRenderTargetView(rtv.Get(), clear);
-    if (params.blend != Blend::Alone && captured_.width > 0) {  // 線の無い所には、元の画像がそのまま残る
+    const bool mix = params.blend != Blend::Alone && captured_.width > 0;
+    if (mix) {  // 線の無い所には、元の画像がそのまま残る
         const int x = std::max(params.image_x, 0), y = std::max(params.image_y, 0);
         const int w = std::min(captured_.width, static_cast<int>(desc.Width) - x), h = std::min(captured_.height, static_cast<int>(desc.Height) - y);
         if (w > 0 && h > 0 && captured_.format == desc.Format) {
@@ -429,17 +427,14 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
             ctx->CopySubresourceRegion(target, 0, static_cast<UINT>(x), static_cast<UINT>(y), 0, captured_.image.Get(), 0, &all);
         }
     }
-    ID3D11BlendState* const blend = params.blend == Blend::Over     ? over_.Get()
-                                    : params.blend == Blend::Under  ? under_.Get()
-                                    : params.blend == Blend::Inside ? inside_.Get()
-                                                                    : nullptr;
-
     const StrokeMesh& mesh = *params.mesh;
     const int scale = std::clamp(params.scale, 1, 2);
     const int width = static_cast<int>(desc.Width) * scale, height = static_cast<int>(desc.Height) * scale;
     if (!mesh.pieces.empty() && params.opacity > 0.0f && params.ramp) {
-        const int tile = std::max(max_tile / 128 * 128, 128);
-        hr = ensure_surface(std::min(width, tile), std::min(height, tile), report.note);
+        const int room = std::max(max_tile / 128 * 128, 128);
+        const int margin = mix ? scale : 0;  // 重ねるときは隣の画素も見るので、まわりを 1px 広く描く
+        const int tile = room - margin * 2;
+        hr = ensure_surface(std::min(width + margin * 2, room), std::min(height + margin * 2, room), report.note);
         const Copy one;
         const std::span<const Copy> copies = params.copies.empty() ? std::span(&one, 1) : params.copies.first(std::min(params.copies.size(), kMaxCopies));
         if (SUCCEEDED(hr)) hr = fill(nodes_, mesh.nodes.data(), mesh.nodes.size(), sizeof(expand::Node));
@@ -462,9 +457,10 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
         for (int top = 0; top < height && SUCCEEDED(hr); top += tile) {
             for (int left = 0; left < width && SUCCEEDED(hr); left += tile) {
                 const int w = std::min(tile, width - left), h = std::min(tile, height - top);
+                const int x0 = left - margin, y0 = top - margin, x1 = left + w + margin, y1 = top + h + margin;  // 線を描く範囲
                 ++report.tiles;
                 if (!rects.empty() && std::none_of(rects.begin(), rects.end(), [&](const Rect& r) {
-                        return r.touches(static_cast<float>(left), static_cast<float>(top), static_cast<float>(left + w), static_cast<float>(top + h));
+                        return r.touches(static_cast<float>(x0), static_cast<float>(y0), static_cast<float>(x1), static_cast<float>(y1));
                     })) {
                     continue;  // 線が無い
                 }
@@ -472,7 +468,7 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                 std::size_t begin = 0, end = copies.size();
                 if (split && !areas.empty()) {
                     const auto here = [&](const CopyArea& a) {
-                        return a.rect.touches(static_cast<float>(left), static_cast<float>(top), static_cast<float>(left + w), static_cast<float>(top + h));
+                        return a.rect.touches(static_cast<float>(x0), static_cast<float>(y0), static_cast<float>(x1), static_cast<float>(y1));
                     };
                     begin = static_cast<std::size_t>(std::find_if(areas.begin(), areas.end(), here) - areas.begin());
                     end = static_cast<std::size_t>(areas.rend() - std::find_if(areas.rbegin(), areas.rend(), here));
@@ -486,10 +482,10 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                 m.color = params.color;
                 std::copy(params.ramp->sums.back().begin(), params.ramp->sums.back().end(), m.ramp_total);
                 m.opacity = std::min(params.opacity, 1.0f);
-                m.origin[0] = params.origin_x - static_cast<float>(left) / s;
-                m.origin[1] = params.origin_y - static_cast<float>(top) / s;
-                m.tile_size[0] = static_cast<float>(w) / s;
-                m.tile_size[1] = static_cast<float>(h) / s;
+                m.origin[0] = params.origin_x - static_cast<float>(x0) / s;
+                m.origin[1] = params.origin_y - static_cast<float>(y0) / s;
+                m.tile_size[0] = static_cast<float>(x1 - x0) / s;
+                m.tile_size[1] = static_cast<float>(y1 - y0) / s;
                 m.look = look_of(params.style, best_soft(samples_) / s);
                 m.samples = static_cast<std::uint32_t>(samples_);
                 for (int i = 0; samples_ > 1 && i < samples_; ++i) {
@@ -497,8 +493,8 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                     m.sample_at[i][0] = static_cast<float>(at[0]) / 16.0f;
                     m.sample_at[i][1] = static_cast<float>(at[1]) / 16.0f;
                 }
-                ID3D11ShaderResourceView* none = nullptr;
-                ctx->PSSetShaderResources(0, 1, &none);
+                ID3D11ShaderResourceView* const none[2] = {};
+                ctx->PSSetShaderResources(0, 2, none);
                 ctx->ClearRenderTargetView(color_.Get(), clear);
                 ctx->ClearDepthStencilView(depth_.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);
                 ctx->OMSetRenderTargets(1, color_.GetAddressOf(), depth_.Get());
@@ -506,7 +502,7 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                 // 1 本だけなら、縁の帯どうしが重なる所 (交差・角・曲線のつなぎ目) は濃い方を残す。
                 // コピーがあるときは、コピーどうしを重ねるので、そこだけわずかに濃くなる (docs/s4-dash-repeater.md)
                 ctx->OMSetBlendState((copies.size() > 1 ? over_ : densest_).Get(), nullptr, 0xFFFFFFFFu);
-                const D3D11_VIEWPORT area{0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h), 0.0f, 1.0f};
+                const D3D11_VIEWPORT area{0.0f, 0.0f, static_cast<float>(x1 - x0), static_cast<float>(y1 - y0), 0.0f, 1.0f};
                 ctx->RSSetViewports(1, &area);
                 ID3D11ShaderResourceView* const lists[3] = {nodes_.view.Get(), pieces_.view.Get(), copies_.view.Get()};
                 ctx->VSSetShader(mesh_vs_.Get(), nullptr, 0);
@@ -537,20 +533,26 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                 if (FAILED(hr)) break;
 
                 // 2. 画素ごとに平均して、本体の画像へ写す
-                const ResolveConstants r{{static_cast<std::uint32_t>(left / scale), static_cast<std::uint32_t>(top / scale)},
-                                         static_cast<std::uint32_t>(samples_), static_cast<std::uint32_t>(scale)};
+                const ResolveConstants r{{x0 / scale, y0 / scale},
+                                         static_cast<std::uint32_t>(samples_),
+                                         static_cast<std::uint32_t>(scale),
+                                         {params.image_x, params.image_y},
+                                         {captured_.width, captured_.height},
+                                         static_cast<std::uint32_t>(params.blend),
+                                         {}};
                 hr = set_constants(resolve_constants_.Get(), &r, sizeof(r));
                 if (FAILED(hr)) break;
                 ctx->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
                 ctx->OMSetDepthStencilState(no_depth_.Get(), 0);
-                ctx->OMSetBlendState(blend, nullptr, 0xFFFFFFFFu);
+                ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
                 const D3D11_VIEWPORT place{static_cast<float>(left / scale), static_cast<float>(top / scale), static_cast<float>(w / scale),
                                            static_cast<float>(h / scale), 0.0f, 1.0f};
                 ctx->RSSetViewports(1, &place);
                 ctx->VSSetShader(resolve_vs_.Get(), nullptr, 0);
-                ctx->PSSetShader(resolve_ps_.Get(), nullptr, 0);
+                ctx->PSSetShader((mix ? mix_ps_ : resolve_ps_).Get(), nullptr, 0);
                 ctx->PSSetConstantBuffers(0, 1, resolve_constants_.GetAddressOf());
-                ctx->PSSetShaderResources(0, 1, color_view_.GetAddressOf());
+                ID3D11ShaderResourceView* const pictures[2] = {color_view_.Get(), mix ? captured_.view.Get() : nullptr};
+                ctx->PSSetShaderResources(0, 2, pictures);
                 ctx->Draw(3, 0);
             }
         }
