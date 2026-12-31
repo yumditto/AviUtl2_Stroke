@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "repeat_items.hpp"
+#include "space_items.hpp"
 #include "stroke/canvas.hpp"
 #include "stroke/gradient.hpp"
 #include "stroke/layout.hpp"
@@ -17,15 +18,19 @@
 namespace stroke::host {
 
 enum class Quality : int { Auto = 0, Preview = 1, Best = 2 };
-// 色の基準。番号 5 は「奥行き Z」(S6) のために空けておく
-enum class Basis : int { Whole = 0, Visible = 1, Dash = 2, ScreenX = 3, ScreenY = 4 };
+// 色の基準。奥行きは、メディアオブジェクトだけが選べる (docs/s6-3d.md)
+enum class Basis : int { Whole = 0, Visible = 1, Dash = 2, ScreenX = 3, ScreenY = 4, Depth = 5 };
+// ペン。球は、メディアオブジェクトだけが選べる
+enum class PenChoice : int { Round = 0, Flat = 1, Ball = 2 };
 using ColorList = FILTER_ITEM_COLOR_LIST<kMaxColors>;
 
 inline FILTER_ITEM_SELECT::ITEM cap_list[] = {
     {L"丸", static_cast<int>(Cap::Round)}, {L"四角", static_cast<int>(Cap::Square)}, {L"切り落とし", static_cast<int>(Cap::Butt)}, {nullptr, 0}};
 inline FILTER_ITEM_SELECT::ITEM join_list[] = {
     {L"マイター", static_cast<int>(Join::Miter)}, {L"丸", static_cast<int>(Join::Round)}, {L"ベベル", static_cast<int>(Join::Bevel)}, {nullptr, 0}};
-inline FILTER_ITEM_SELECT::ITEM pen_list[] = {{L"丸", static_cast<int>(Pen::Round)}, {L"平", static_cast<int>(Pen::Flat)}, {nullptr, 0}};
+inline FILTER_ITEM_SELECT::ITEM pen_list[] = {{L"丸", static_cast<int>(PenChoice::Round)}, {L"平", static_cast<int>(PenChoice::Flat)}, {nullptr, 0}};
+inline FILTER_ITEM_SELECT::ITEM space_pen_list[] = {
+    {L"丸", static_cast<int>(PenChoice::Round)}, {L"平", static_cast<int>(PenChoice::Flat)}, {L"球", static_cast<int>(PenChoice::Ball)}, {nullptr, 0}};
 inline FILTER_ITEM_SELECT::ITEM width_mode_list[] = {{L"一定", static_cast<int>(WidthMode::Constant)},
                                                      {L"始終", static_cast<int>(WidthMode::Ends)},
                                                      {L"始中終", static_cast<int>(WidthMode::Three)},
@@ -42,6 +47,13 @@ inline FILTER_ITEM_SELECT::ITEM basis_list[] = {{L"パス全体", static_cast<in
                                                 {L"画面のX", static_cast<int>(Basis::ScreenX)},
                                                 {L"画面のY", static_cast<int>(Basis::ScreenY)},
                                                 {nullptr, 0}};
+inline FILTER_ITEM_SELECT::ITEM space_basis_list[] = {{L"パス全体", static_cast<int>(Basis::Whole)},
+                                                      {L"見えている範囲", static_cast<int>(Basis::Visible)},
+                                                      {L"破線ごと", static_cast<int>(Basis::Dash)},
+                                                      {L"画面のX", static_cast<int>(Basis::ScreenX)},
+                                                      {L"画面のY", static_cast<int>(Basis::ScreenY)},
+                                                      {L"奥行きZ", static_cast<int>(Basis::Depth)},
+                                                      {nullptr, 0}};
 inline FILTER_ITEM_SELECT::ITEM mix_list[] = {{L"Oklab", static_cast<int>(ColorMix::Oklab)}, {L"OkLCh", static_cast<int>(ColorMix::Oklch)},
                                               {L"リニアRGB", static_cast<int>(ColorMix::Linear)}, {L"sRGB", static_cast<int>(ColorMix::Srgb)},
                                               {L"HSL", static_cast<int>(ColorMix::Hsl)}, {nullptr, 0}};
@@ -62,10 +74,16 @@ struct Look {
     Ribbon ribbon;
     double half = 0;  // 太さの半分 (px)
     double wide = 1;  // 太さのモードの、一番太い所の倍率
+    // 立体 (docs/s6-3d.md)
+    Facing facing = Facing::Plane;
+    double fade_near = 0, fade_far = 0;
 };
 
 // 名前と選択肢の番号はプロジェクトに保存されるキーになる (docs/PROJECT.md 6.1)
 struct LookItems {
+    // with_space = 立体の項目を出す (メディアオブジェクト)。「輪郭ストローク」は平らなまま (docs/s6-3d.md)
+    explicit LookItems(bool with_space);
+
     FILTER_ITEM_GROUP group_line{L"線"};
     FILTER_ITEM_TRACK width_item{L"太さ", 20.0, 0.0, 2000.0, 0.1, nullptr, 0.25};
     FILTER_ITEM_SELECT start_cap_item{L"始点の端", static_cast<int>(Cap::Round), cap_list};
@@ -118,6 +136,7 @@ struct LookItems {
     FILTER_ITEM_CHECK log_item{L"ログ出力", false};
 
     RepeatItems repeat;
+    SpaceItems space;  // 立体の項目を出さないときは、初めの値のまま
 
     // 値を読む
     Look read(const Values& v) const;
@@ -131,6 +150,9 @@ struct LookItems {
 
     void add_to(std::vector<void*>& items);
     void add_hides(std::vector<void*>& items);
+
+private:
+    bool with_space_;
 };
 
 // ファイルの出力中かどうかを知るために使う

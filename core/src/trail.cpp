@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "stroke/bezier.hpp"
 #include "stroke/path_edit.hpp"
@@ -14,7 +15,9 @@ constexpr double kStill = 0.01;       // これより近い 2 つの場所は、
 constexpr double kCornerTurn = 0.15;  // 角とみなす、一番小さい曲がり (ラジアン)
 constexpr double kCornerRatio = 2.5;  // 前後の曲がりの何倍なら、角とみなすか
 
-double turn_between(const Vec3& a, const Vec3& b) { return std::atan2(a.x * b.y - a.y * b.x, dot(a, b)); }
+double turn_between(const Vec3& a, const Vec3& b) {
+    return std::atan2(norm({a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}), dot(a, b));
+}
 
 Contour connect(const std::vector<Vec3>& spots) {
     Contour c;
@@ -30,7 +33,7 @@ Contour connect(const std::vector<Vec3>& spots) {
     }
     for (std::size_t i = 1; i + 1 < n; ++i) turn[i] = turn_between(way[i - 1], way[i]);
     const auto corner = [&](std::size_t i) {
-        const double here = std::abs(turn[i]), near = std::max(std::abs(turn[i - 1]), std::abs(turn[i + 1]));
+        const double here = turn[i], near = std::max(turn[i - 1], turn[i + 1]);
         return here > kCornerTurn && (here > near * kCornerRatio || here > 2.6);
     };
     // 3 つの場所を通る円の、真ん中の場所での向き。handle の長さは、区間の 1/3
@@ -57,15 +60,38 @@ Contour connect(const std::vector<Vec3>& spots) {
 
 }  // namespace
 
-Vec3 GroupMove::apply(const Vec3& p) const {
-    const double a = angle * 3.14159265358979323846 / 180.0, c = std::cos(a) * scale, s = std::sin(a) * scale;
-    return {p.x * c - p.y * s + x, p.x * s + p.y * c + y, p.z};
-}
-
-Vec3 GroupMove::undo(const Vec3& p) const {
-    const double a = angle * 3.14159265358979323846 / 180.0, by = scale != 0.0 ? 1.0 / scale : 1.0, c = std::cos(a) * by, s = std::sin(a) * by;
-    const double px = p.x - x, py = p.y - y;
-    return {px * c + py * s, py * c - px * s, p.z};
+TurnMatch match_turn_order(const float (&m)[4][4], std::span<const GroupMove> outer_first) {
+    constexpr Vec3 kProbes[] = {{0, 0, 0}, {100, 0, 0}, {0, 100, 0}, {0, 0, 100}};
+    // 行列は、列に点を掛ける並びと、行に点を掛ける並び (DirectXMath) のどちらか。合う方を使う
+    const auto placed = [&](const Vec3& p, bool rows) {
+        const auto at = [&](int r) {
+            const auto v = [&](int c) { return static_cast<double>(rows ? m[c][r] : m[r][c]); };
+            return v(0) * p.x + v(1) * p.y + v(2) * p.z + v(3);
+        };
+        return Vec3{at(0), at(1), at(2)};
+    };
+    TurnMatch best;
+    double second = std::numeric_limits<double>::infinity();
+    best.error = second;
+    for (int i = 0; i < kTurnOrderCount; ++i) {
+        const auto order = static_cast<TurnOrder>(i);
+        Move3 all;
+        for (const GroupMove& g : outer_first) all = all * g.move(order);
+        double error = std::numeric_limits<double>::infinity();
+        for (const bool rows : {false, true}) {
+            double most = 0.0;
+            for (const Vec3& p : kProbes) most = std::max(most, norm(placed(p, rows) - all.at(p)));
+            if (std::isfinite(most)) error = std::min(error, most);
+        }
+        if (error < best.error - 0.01) {
+            second = best.error;
+            best = {order, error, false};
+        } else {
+            second = std::min(second, error);
+        }
+    }
+    best.only = second > best.error + 0.5;
+    return best;
 }
 
 Path trail_path(const std::vector<TrailSpot>& spots) {
@@ -80,11 +106,11 @@ Path trail_path(const std::vector<TrailSpot>& spots) {
     };
     for (const TrailSpot& s : spots) {
         if (s.cut) finish();
-        if (!std::isfinite(s.x) || !std::isfinite(s.y) || std::abs(s.x) > 1.0e6 || std::abs(s.y) > 1.0e6) {
+        if (!(std::abs(s.x) <= 1.0e6 && std::abs(s.y) <= 1.0e6 && std::abs(s.z) <= 1.0e6)) {
             finish();
             continue;
         }
-        const Vec3 p{s.x, s.y, 0.0};
+        const Vec3 p{s.x, s.y, s.z};
         if (line.empty() || norm(p - line.back()) > kStill) line.push_back(p);
     }
     finish();

@@ -34,8 +34,11 @@ struct MeshConstants {
     float opacity;
     std::uint32_t first_copy, first_piece;
     float sample_at[8][4];
+    expand::DepthLook depth_look;
+    float base_w;
+    float unused[3];
 };
-static_assert(sizeof(MeshConstants) == 224);
+static_assert(sizeof(MeshConstants) == 256);
 static_assert(kRampOne == 524288);  // stroke_mesh.hlsl の ramp_color() と同じ
 
 // 画素の中の点の場所 (1/16px)。D3D11_STANDARD_MULTISAMPLE_PATTERN で決まっている並び
@@ -153,6 +156,8 @@ std::vector<CopyArea> copy_areas(const DrawParams& p, std::span<const Copy> copi
 
 // 1 回の命令で描くコピーの数。1 回の仕事が長すぎると Windows が GPU を止めるので、分けて送る (docs/PROJECT.md 8.3)
 constexpr std::size_t kCopiesPerDraw = 100;
+// 立体の線では、1 回の命令で描く部品の数
+constexpr std::size_t kPiecesPerDraw = 50000;
 
 }  // namespace
 
@@ -165,8 +170,9 @@ bool Renderer::ensure(ID3D11Device* device, std::wstring& error) {
         error = hr_text(L"ID3D11Device1 が使えません", hr);
         return false;
     }
-    ComPtr<ID3DBlob> mesh_vs, mesh_ps, resolve_vs, resolve_ps, mix_ps, alpha_vs, alpha_ps;
+    ComPtr<ID3DBlob> mesh_vs, space_vs, mesh_ps, resolve_vs, resolve_ps, mix_ps, alpha_vs, alpha_ps;
     if (!load_shader("stroke_mesh", "vsmain", "vs_5_0", mesh_vs, error) || !load_shader("stroke_mesh", "psmain", "ps_5_0", mesh_ps, error) ||
+        !load_shader("stroke_mesh", "vsspace", "vs_5_0", space_vs, error) ||
         !load_shader("stroke_resolve", "vsmain", "vs_5_0", resolve_vs, error) ||
         !load_shader("stroke_resolve", "psmain", "ps_5_0", resolve_ps, error) || !load_shader("stroke_resolve", "psmix", "ps_5_0", mix_ps, error) ||
         !load_shader("stroke_alpha", "vsmain", "vs_5_0", alpha_vs, error) || !load_shader("stroke_alpha", "psmain", "ps_5_0", alpha_ps, error)) {
@@ -186,6 +192,7 @@ bool Renderer::ensure(ID3D11Device* device, std::wstring& error) {
         hr = device1->CreateDeviceContextState(flags, &level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device), nullptr, &r.state_);
     }
     if (SUCCEEDED(hr)) hr = device->CreateVertexShader(mesh_vs->GetBufferPointer(), mesh_vs->GetBufferSize(), nullptr, &r.mesh_vs_);
+    if (SUCCEEDED(hr)) hr = device->CreateVertexShader(space_vs->GetBufferPointer(), space_vs->GetBufferSize(), nullptr, &r.space_vs_);
     if (SUCCEEDED(hr)) hr = device->CreatePixelShader(mesh_ps->GetBufferPointer(), mesh_ps->GetBufferSize(), nullptr, &r.mesh_ps_);
     if (SUCCEEDED(hr)) hr = device->CreateVertexShader(resolve_vs->GetBufferPointer(), resolve_vs->GetBufferSize(), nullptr, &r.resolve_vs_);
     if (SUCCEEDED(hr)) hr = device->CreatePixelShader(resolve_ps->GetBufferPointer(), resolve_ps->GetBufferSize(), nullptr, &r.resolve_ps_);
@@ -217,6 +224,8 @@ bool Renderer::ensure(ID3D11Device* device, std::wstring& error) {
     dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
     dd.DepthFunc = D3D11_COMPARISON_GREATER;  // stroke_mesh.hlsl の頭を見る
     if (SUCCEEDED(hr)) hr = device->CreateDepthStencilState(&dd, &r.newer_copy_);
+    dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+    if (SUCCEEDED(hr)) hr = device->CreateDepthStencilState(&dd, &r.behind_);
 
     D3D11_BLEND_DESC blend{};
     blend.RenderTarget[0] = {TRUE, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_BLEND_ONE,
@@ -427,18 +436,22 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
             ctx->CopySubresourceRegion(target, 0, static_cast<UINT>(x), static_cast<UINT>(y), 0, captured_.image.Get(), 0, &all);
         }
     }
-    const StrokeMesh& mesh = *params.mesh;
+    const SpaceMesh* const space = params.space;
+    const std::vector<expand::Node>& nodes = space ? space->nodes : params.mesh->nodes;
+    const std::vector<expand::Piece>& pieces = space ? space->pieces : params.mesh->pieces;
     const int scale = std::clamp(params.scale, 1, 2);
     const int width = static_cast<int>(desc.Width) * scale, height = static_cast<int>(desc.Height) * scale;
-    if (!mesh.pieces.empty() && params.opacity > 0.0f && params.ramp) {
+    if (!pieces.empty() && params.opacity > 0.0f && params.ramp) {
         const int room = std::max(max_tile / 128 * 128, 128);
         const int margin = mix ? scale : 0;  // 重ねるときは隣の画素も見るので、まわりを 1px 広く描く
         const int tile = room - margin * 2;
         hr = ensure_surface(std::min(width + margin * 2, room), std::min(height + margin * 2, room), report.note);
         const Copy one;
         const std::span<const Copy> copies = params.copies.empty() ? std::span(&one, 1) : params.copies.first(std::min(params.copies.size(), kMaxCopies));
-        if (SUCCEEDED(hr)) hr = fill(nodes_, mesh.nodes.data(), mesh.nodes.size(), sizeof(expand::Node));
-        if (SUCCEEDED(hr)) hr = fill(pieces_, mesh.pieces.data(), mesh.pieces.size(), sizeof(expand::Piece));
+        if (SUCCEEDED(hr)) hr = fill(nodes_, nodes.data(), nodes.size(), sizeof(expand::Node));
+        if (SUCCEEDED(hr)) hr = fill(pieces_, pieces.data(), pieces.size(), sizeof(expand::Piece));
+        if (SUCCEEDED(hr) && space) hr = fill(places_, space->places.data(), space->places.size(), sizeof(expand::Place));
+        if (SUCCEEDED(hr) && space) hr = fill(ranks_, space->ranks.data(), space->ranks.size(), sizeof(std::uint32_t));
         if (SUCCEEDED(hr)) hr = fill(copies_, copies.data(), copies.size(), sizeof(Copy));
         if (SUCCEEDED(hr) && ramp_id_ != params.ramp->id) {
             ramp_id_ = 0;
@@ -450,8 +463,8 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                         static_cast<std::uint64_t>(samples_) * kBytesPerSample;
 
         const bool split = width > tile || height > tile;
-        const std::vector<Rect> rects = split && params.copies.empty() ? piece_rects(params) : std::vector<Rect>();
-        const std::vector<CopyArea> areas = copies.size() > 1 && (split || params.separate) ? copy_areas(params, copies) : std::vector<CopyArea>();
+        const std::vector<Rect> rects = split && !space && params.copies.empty() ? piece_rects(params) : std::vector<Rect>();
+        const std::vector<CopyArea> areas = copies.size() > 1 && !space && (split || params.separate) ? copy_areas(params, copies) : std::vector<CopyArea>();
         ctx->RSSetState(raster_.Get());
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         for (int top = 0; top < height && SUCCEEDED(hr); top += tile) {
@@ -504,16 +517,31 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                 ctx->OMSetBlendState((copies.size() > 1 ? over_ : densest_).Get(), nullptr, 0xFFFFFFFFu);
                 const D3D11_VIEWPORT area{0.0f, 0.0f, static_cast<float>(x1 - x0), static_cast<float>(y1 - y0), 0.0f, 1.0f};
                 ctx->RSSetViewports(1, &area);
-                ID3D11ShaderResourceView* const lists[3] = {nodes_.view.Get(), pieces_.view.Get(), copies_.view.Get()};
-                ctx->VSSetShader(mesh_vs_.Get(), nullptr, 0);
-                ctx->VSSetShaderResources(0, 3, lists);
+                ID3D11ShaderResourceView* const lists[6] = {nodes_.view.Get(), pieces_.view.Get(), copies_.view.Get(), nullptr, places_.view.Get(), ranks_.view.Get()};
+                ctx->VSSetShader((space ? space_vs_ : mesh_vs_).Get(), nullptr, 0);
+                ctx->VSSetShaderResources(0, space ? 6 : 3, lists);
                 ctx->VSSetConstantBuffers(0, 1, mesh_constants_.GetAddressOf());
                 ctx->PSSetShader(mesh_ps_.Get(), nullptr, 0);
                 ctx->PSSetConstantBuffers(0, 1, mesh_constants_.GetAddressOf());
                 ctx->PSSetShaderResources(3, 1, ramp_.view.GetAddressOf());
-                for (std::size_t from = begin; from < end && SUCCEEDED(hr); from += kCopiesPerDraw) {
+                // 立体の線。濃さ 1 の中身は、手前のもので上書きする。残り (縁の帯と、半透明のもの) は space_mesh.hpp の Overlap を見る
+                for (std::size_t from = 0; space && from < pieces.size() && SUCCEEDED(hr);) {
+                    const bool solid = from < space->solid;
+                    const std::size_t count = std::min((solid ? space->solid : pieces.size()) - from, kPiecesPerDraw);
+                    m.first_piece = static_cast<std::uint32_t>(from);
+                    m.depth_look = solid ? space->solid_depth : space->soft_depth;
+                    m.base_w = space->base_w;
+                    hr = set_constants(mesh_constants_.Get(), &m, sizeof(m));
+                    if (FAILED(hr)) break;
+                    ctx->OMSetBlendState(solid ? nullptr : (space->overlap == Overlap::Line ? densest_ : over_).Get(), nullptr, 0xFFFFFFFFu);
+                    ctx->OMSetDepthStencilState((!solid && space->overlap == Overlap::Solid ? behind_ : newer_copy_).Get(), 0);
+                    ctx->Draw(static_cast<UINT>(count * expand::kVerticesPerPiece), 0);
+                    if (pieces.size() > kPiecesPerDraw) ctx->Flush();
+                    from += count;
+                }
+                for (std::size_t from = begin; !space && from < end && SUCCEEDED(hr); from += kCopiesPerDraw) {
                     const std::size_t to = std::min(from + kCopiesPerDraw, end);
-                    std::size_t first = 0, count = mesh.pieces.size();
+                    std::size_t first = 0, count = pieces.size();
                     if (params.separate && !areas.empty()) {
                         count = 0;
                         for (std::size_t i = from; i < to; ++i) {

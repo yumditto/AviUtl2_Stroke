@@ -283,6 +283,65 @@ TEST_CASE("点ごとの太さとねじれ") {
     CHECK(d.points[0].twist == doctest::Approx(160));
 }
 
+TEST_CASE("点の奥行き: 前後がなめらかにつながり、元に戻せばハンドルも戻る") {
+    PathData d;
+    CHECK(set_point_depth(d, 0, 300));
+    CHECK(d.points[0].z == 300);
+    CHECK(d.selected == 0);
+    CHECK(d.points[1].z == 0);
+    // 奥行きは、端から端まで一方向に変わる
+    const auto depths = [](const PathData& path) {
+        std::vector<double> z;
+        const std::vector<FlatContour> flat = flatten(to_path(path), 0.01, 0);
+        for (const FlatPoint& p : flat[0].points) z.push_back(p.p.z);
+        return z;
+    };
+    const std::vector<double> z = depths(d);
+    CHECK(z.front() == doctest::Approx(300));
+    CHECK(std::is_sorted(z.rbegin(), z.rend()));
+    CHECK(set_point_depth(d, 0, 0));
+    const PathData fresh;
+    for (int i = 0; i < 2; ++i) {
+        CHECK(std::abs(d.points[i].iz) < 1e-3);
+        CHECK(std::abs(d.points[i].oz) < 1e-3);
+        CHECK(d.points[i].oy == fresh.points[i].oy);
+    }
+
+    // なめらかな点では、線の向きが奥行きも含めて続く。奥行きの山では、前後が山を越えない
+    d = path_of({pt(0, 0, 0, 0, 40, -30), pt(200, 0, -60, 20, 90, -30, kPointSmooth), pt(300, 100, -20, -60, 30, 90, kPointSmooth), pt(100, 300)});
+    CHECK(set_point_depth(d, 1, -100));
+    CHECK(set_point_depth(d, 2, -260));
+    CHECK(set_point_depth(d, 3, -400));
+    for (int i = 1; i < 3; ++i) CHECK(norm(unit(in_handle(d.points[i])) + unit(out_handle(d.points[i]))) < 0.02);
+    CHECK(d.points[1].oz < -10);
+    const std::vector<double> down = depths(d);
+    CHECK(std::is_sorted(down.rbegin(), down.rend()));
+    CHECK(set_point_depth(d, 2, 500));
+    const std::vector<double> hill = depths(d);
+    CHECK(*std::max_element(hill.begin(), hill.end()) == doctest::Approx(500).epsilon(1e-6));
+
+    // 角と、ハンドルの無い点では、まっすぐ
+    d = path_of({pt(0, 0), pt(100, 0), pt(100, 100)}, true);
+    CHECK(set_point_depth(d, 1, 80));
+    CHECK(d.points[1].iz == 0);
+    CHECK(d.points[0].oz == 0);
+    CHECK_FALSE(set_point_depth(d, 3, 1));
+    CHECK_FALSE(set_point_depth(d, 0, std::numeric_limits<float>::infinity()));
+    CHECK(set_point_depth(d, 0, 1e9f));
+    CHECK(d.points[0].z == kMaxDepth);
+
+    // ハンドルを縮めても、奥行きの傾きは変わらない。伸ばした先の点は、端と同じ奥行き
+    d = path_of({pt(0, 0, 0, 0, 100, 0), pt(300, 0)});
+    CHECK(set_point_depth(d, 0, 90));
+    const float oz = d.points[0].oz;
+    CHECK(oz < 0);
+    CHECK(move_handle(d, 0, Side::Out, 0, 50, false));
+    CHECK(d.points[0].oz == doctest::Approx(oz * 0.5));
+    const auto made = extend_line(d, 0, -200, 0);
+    REQUIRE(made);
+    CHECK(d.points[*made].z == 90);
+}
+
 TEST_CASE("点での向きと、線の上の場所") {
     const PathData d = path_of({pt(0, 0), pt(100, 0), pt(100, 300)});
     const double r = std::sqrt(0.5);

@@ -18,6 +18,7 @@ add_executable(stroke_core_tests
   test_repeater.cpp
   test_shapes.cpp
   test_sources.cpp
+  test_space.cpp
   test_stroke_mesh.cpp
   test_width.cpp
 )

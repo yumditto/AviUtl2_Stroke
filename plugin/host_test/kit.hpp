@@ -394,5 +394,7 @@ void repeat_limits(FakeHost& host);
 void source_scenes(FakeHost& host);
 // S5 の場面 (フィルタ効果)。effect_scenes.cpp
 void effect_scenes(FakeHost& host);
+// 3D (S6)
+void space_scenes(FakeHost& host);
 
 }  // namespace stroke::host_test

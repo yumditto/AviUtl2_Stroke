@@ -2,6 +2,8 @@
 // プレビューの上のアンカー (docs/s3-path-edit.md)。SDK のアンカーの関数は変わりやすい (11/28 と 12/12 に引数が変わった) ので、呼ぶのはこのファイルだけにする
 #include "aviutl2_sdk.hpp"
 
+#include <optional>
+
 #include "stroke/path.hpp"
 #include "stroke/path_data.hpp"
 #include "stroke/width.hpp"
@@ -23,6 +25,7 @@ enum class Grab : int {
     Width = 5,      // 点の太さ (右の縁)
     WidthLeft = 6,  // 点の太さ (左の縁)
     Twist = 7,      // 点のねじれ
+    Depth = 8,      // 点の奥行き (Z)
 };
 inline constexpr int kGrabStep = 1000;
 
@@ -36,6 +39,8 @@ struct EditView {
     Ribbon ribbon;           // 平らなペンなら、ねじれの印も出す
     double unit = 1;         // 印どうしの間隔の倍率。大きいシーンほど、プレビューでは小さく見える
     bool snap = true;        // 吸着先を出す
+    bool depth = false;      // 奥行きの印を出す
+    std::optional<Vec3> eye; // オブジェクトの座標での、カメラの場所。無ければ、正面から見ているとみなす
 };
 
 // 点・ハンドルなどをつかめるようにする。動かした結果は、その形の保存データに書く。つかめる印の数を返す

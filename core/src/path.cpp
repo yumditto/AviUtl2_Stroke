@@ -13,6 +13,7 @@ namespace {
 
 constexpr double kTiny = 1e-3;    // これより短い区間は、点とみなす (px)
 constexpr int kMaxDepth = 18;     // 1 つの曲線を分ける回数の上限 (その前に kTiny で止まる)
+constexpr double kTwistStep = 6.0;  // 立体の帯の 1 区間で、ねじれてよい角度 (度)
 constexpr double kMaxTurn = 0.6;  // 折れ線の 1 区間で曲がってよい角度 (細い線でも形が分かるように)
 
 double angle_between(const Vec3& a, const Vec3& b) {
@@ -98,12 +99,14 @@ void apply_point_widths(std::vector<FlatPoint>& pts, const PointWidths& widths, 
     const auto twist = [&](double s) { return widths.twist(s) + ribbon.at(length > 0.0 ? s / length : 0.0); };
     const auto at = [&](double s) {
         const double w = std::max(widths.width(s), 0.0);
-        return ribbon.on ? w * std::abs(std::cos(twist(s) * std::numbers::pi / 180.0)) : w;
+        return ribbon.on && !ribbon.solid ? w * std::abs(std::cos(twist(s) * std::numbers::pi / 180.0)) : w;
     };
+    const auto turned = [&](double s) { return ribbon.solid ? twist(s) : 0.0; };
     std::vector<FlatPoint> out;
     out.reserve(pts.size());
     for (std::size_t i = 0; i < pts.size(); ++i) {
         pts[i].width = at(pts[i].s);
+        pts[i].twist = turned(pts[i].s);
         if (i == 0) {
             out.push_back(pts[0]);
             continue;
@@ -117,11 +120,12 @@ void apply_point_widths(std::vector<FlatPoint>& pts, const PointWidths& widths, 
             self(self, s0, w0, m, wm, depth + 1);
             out.push_back(between(a, b, m));
             out.back().width = wm;
+            out.back().twist = turned(m);
             self(self, m, wm, s1, w1, depth + 1);
         };
         // 何度も回るねじれを飛ばさないように、初めから区切っておく
         const double turn = ribbon.on ? std::abs(twist(b.s) - twist(a.s)) : 0.0;
-        const int count = std::clamp(static_cast<int>(std::ceil(turn / 45.0)), 1, 256);
+        const int count = std::clamp(static_cast<int>(std::ceil(turn / (ribbon.solid ? kTwistStep : 45.0))), 1, ribbon.solid ? 1024 : 256);
         double s0 = a.s, w0 = a.width;
         for (int k = 1; k <= count; ++k) {
             const double s1 = k == count ? b.s : a.s + (b.s - a.s) * k / count, w1 = k == count ? b.width : at(s1);
@@ -129,6 +133,7 @@ void apply_point_widths(std::vector<FlatPoint>& pts, const PointWidths& widths, 
             if (k < count) {
                 out.push_back(between(a, b, s1));
                 out.back().width = w1;
+                out.back().twist = turned(s1);
             }
             s0 = s1;
             w0 = w1;
@@ -171,6 +176,9 @@ FlatPoint between(const FlatPoint& a, const FlatPoint& b, double s) {
     m.in = m.out = norm(d) > 1e-6 ? unit(d) : a.out;
     m.s = s;
     m.width = a.width + (b.width - a.width) * t;
+    m.twist = a.twist + (b.twist - a.twist) * t;
+    const Vec3 side = a.side + (b.side - a.side) * t;
+    m.side = norm(side) > 1e-6 ? unit(side) : a.side;
     return m;
 }
 

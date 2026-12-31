@@ -38,7 +38,10 @@ struct RepeatItems {
     FILTER_ITEM_CHECK mirror_item{L"リピーター::対称", false};
     FILTER_ITEM_TRACK x_item{L"リピーター::X", 0.0, -4000.0, 4000.0, 0.01, nullptr, 0.05};
     FILTER_ITEM_TRACK y_item{L"リピーター::Y", 0.0, -4000.0, 4000.0, 0.01, nullptr, 0.05};
+    FILTER_ITEM_TRACK z_item{L"リピーター::Z", 0.0, -4000.0, 4000.0, 0.01, nullptr, 0.05};
     FILTER_ITEM_TRACK rotation_item{L"リピーター::回転", 0.0, -3600.0, 3600.0, 0.01, nullptr, 0.05};
+    FILTER_ITEM_TRACK rotation_x_item{L"リピーター::X軸回転", 0.0, -3600.0, 3600.0, 0.01, nullptr, 0.05};
+    FILTER_ITEM_TRACK rotation_y_item{L"リピーター::Y軸回転", 0.0, -3600.0, 3600.0, 0.01, nullptr, 0.05};
     FILTER_ITEM_TRACK scale_item{L"リピーター::拡大率", 100.0, 0.0, 200.0, 0.01};
     FILTER_ITEM_TRACK growth_item{L"リピーター::倍率", 100.0, 0.0, 200.0, 0.01};
     FILTER_ITEM_TRACK parallel_item{L"リピーター::平行", 30.0, -1000.0, 1000.0, 0.01, nullptr, 0.1};
@@ -55,7 +58,8 @@ struct RepeatItems {
     Repeater repeater() const;
     std::wstring label() const;  // ログ用
 
-    void add_to(std::vector<void*>& items);
+    // space = 立体の項目 (Z、X軸回転、Y軸回転) も出す
+    void add_to(std::vector<void*>& items, bool space);
     void add_hides(std::vector<void*>& items);
 
 private:

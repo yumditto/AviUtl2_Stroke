@@ -54,6 +54,34 @@ bool attempt(PathData& path, Change change) {
     return false;
 }
 
+// 点の前と後ろの、線を平面で 1px 進む間の奥行きの変わり方。なめらかな点では同じ値にする。
+// 行き過ぎて波打たないように、奥行きの山と谷では 0 にし、前後の区間の傾きの 2 倍までにする
+struct DepthSlopes {
+    double in = 0, out = 0;
+};
+DepthSlopes depth_slopes(const PathData& path, std::uint32_t index) {
+    const PathPoint& p = path.points[index];
+    // to へ向かう区間の、平面での長さと、奥行きの差
+    const auto run = [&](std::optional<std::uint32_t> from, std::optional<std::uint32_t> to) {
+        PathPoint a = path.points[*from], b = path.points[*to];
+        const double rise = static_cast<double>(b.z) - a.z;
+        a.z = b.z = 0;
+        a.oz = b.iz = 0;
+        return std::pair{std::max(ArcLength(segment_between(a, b)).total(), 1.0), rise};
+    };
+    const auto before = previous_point(path, index), after = next_point(path, index);
+    DepthSlopes s;
+    const auto [in_length, in_rise] = before ? run(before, index) : std::pair{0.0, 0.0};
+    const auto [out_length, out_rise] = after ? run(index, after) : std::pair{0.0, 0.0};
+    if (before) s.in = in_rise / in_length;
+    if (after) s.out = out_rise / out_length;
+    if (!before || !after || (p.flags & kPointSmooth) == 0) return s;
+    if (s.in * s.out <= 0.0) return {};
+    const double even = (in_rise + out_rise) / (in_length + out_length);
+    const double most = 2.0 * std::min(std::abs(s.in), std::abs(s.out));
+    return {std::clamp(even, -most, most), std::clamp(even, -most, most)};
+}
+
 }  // namespace
 
 std::optional<std::uint32_t> previous_point(const PathData& path, std::uint32_t index) {
@@ -114,8 +142,10 @@ bool move_handle(PathData& path, std::uint32_t index, Side side, float x, float 
     return attempt(path, [&] {
         PathPoint& p = path.points[index];
         Vec3 v = handle(p, side);
+        const double before = std::hypot(v.x, v.y);
         v.x = static_cast<double>(x) - p.x;
         v.y = static_cast<double>(y) - p.y;
+        if (before > kNoHandle) v.z *= std::hypot(v.x, v.y) / before;
         set_handle(p, side, v);
         path.selected = index;
         if (single) {
@@ -171,6 +201,7 @@ std::optional<std::uint32_t> extend_line(PathData& path, std::uint32_t index, fl
     const std::uint32_t at = index == l.last ? index + 1 : index;
     const bool done = attempt(path, [&] {
         PathPoint p;
+        p.z = path.points[index].z;
         p.width = path.points[index].width;
         p.twist = path.points[index].twist;
         if (at == index) {  // 線の初めに足すとき、「ここから新しい線」の印は新しい点へ移す
@@ -198,6 +229,28 @@ bool move_new_end(PathData& path, std::uint32_t index, float x, float y) {
         }
         set_handle(near, side, leave);
         set_handle(p, other(side), norm(leave) > kNoHandle ? (leave - gap) * 0.5 : Vec3{});
+        return true;
+    });
+}
+
+bool set_point_depth(PathData& path, std::uint32_t index, float z) {
+    if (index >= path.count || !std::isfinite(z)) return false;
+    return attempt(path, [&] {
+        const std::optional<std::uint32_t> around[3] = {previous_point(path, index), index, next_point(path, index)};
+        DepthSlopes before[3], after[3];
+        for (std::size_t i = 0; i < 3; ++i) before[i] = around[i] ? depth_slopes(path, *around[i]) : DepthSlopes{};
+        path.points[index].z = std::clamp(z, -kMaxDepth, kMaxDepth);
+        path.selected = index;
+        for (std::size_t i = 0; i < 3; ++i) after[i] = around[i] ? depth_slopes(path, *around[i]) : DepthSlopes{};
+        for (std::size_t i = 0; i < 3; ++i) {
+            if (!around[i] || (i == 2 && around[0] == around[2])) continue;  // 点が 2 個の閉じた線では、前と次が同じ点
+            PathPoint& p = path.points[*around[i]];
+            Vec3 in = in_handle(p), out = out_handle(p);
+            in.z -= (after[i].in - before[i].in) * std::hypot(in.x, in.y);
+            out.z += (after[i].out - before[i].out) * std::hypot(out.x, out.y);
+            set_in_handle(p, in);
+            set_out_handle(p, out);
+        }
         return true;
     });
 }

@@ -173,8 +173,16 @@ std::map<int, int> depths(const std::vector<FlatContour>& lines) {
 
 }  // namespace
 
-ParallelLines::ParallelLines(const std::vector<FlatContour>& lines, Join join, double miter_limit, double tolerance)
+ParallelLines::ParallelLines(const std::vector<FlatContour>& original, Join join, double miter_limit, double tolerance)
     : join_(join), miter_limit_(std::max(miter_limit, 1.0)), tolerance_(std::max(tolerance, 1e-3)) {
+    const bool sloped = std::any_of(original.begin(), original.end(), [](const FlatContour& c) {
+        return std::any_of(c.points.begin(), c.points.end(), [](const FlatPoint& p) { return p.in.z != 0.0 || p.out.z != 0.0; });
+    });
+    if (sloped) {
+        pressed_ = original;
+        press_flat(pressed_);
+    }
+    const std::vector<FlatContour>& lines = sloped ? pressed_ : original;
     const std::map<int, int> layers = depths(lines);
     for (const FlatContour& line : lines) {
         Source s{&line, false, 1.0};
@@ -196,6 +204,7 @@ std::vector<FlatContour> ParallelLines::at(double distance, bool merge) const {
     std::vector<FlatContour> out;
     if (!merge || std::abs(distance) < 1e-6) {
         for (const Source& source : sources_) move(source, distance, out);
+        if (!pressed_.empty()) restore_slope(out);
         return out;
     }
     std::map<int, int> rings;  // 組ごとの、輪の数
@@ -220,7 +229,9 @@ std::vector<FlatContour> ParallelLines::at(double distance, bool merge) const {
         };
         moved.push_back(std::move(m));
     }
-    return merge_moved(std::move(moved), distance < 0.0);
+    out = merge_moved(std::move(moved), distance < 0.0);
+    if (!pressed_.empty()) restore_slope(out);
+    return out;
 }
 
 // 点を、線に垂直な方へずらしただけの並び。曲がりの内側には、折り返しの輪ができる。

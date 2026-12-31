@@ -8,6 +8,7 @@ include(shaders.cmake)
 
 add_library(stroke_render STATIC
   shader_code.cpp
+  host_matrix.cpp
   stroke_renderer.cpp
 )
 target_include_directories(stroke_render

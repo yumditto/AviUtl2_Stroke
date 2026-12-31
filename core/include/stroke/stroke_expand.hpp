@@ -35,11 +35,17 @@ using std::sqrt;
 
 static_assert(sizeof(Node) == 64);
 static_assert(sizeof(Piece) == 32);
+static_assert(sizeof(Place) == 48);
+static_assert(sizeof(DepthLook) == 16);
 
 // HLSL の #define を、C++ の中で使いやすい名前にする
 inline constexpr uint kBody = PIECE_BODY, kArc = PIECE_ARC, kMiter = PIECE_MITER, kBevel = PIECE_BEVEL, kSquare = PIECE_SQUARE;
 inline constexpr uint kOut = REF_OUT, kMinus = REF_MINUS, kNormal = REF_NORMAL;
 inline constexpr uint kSoft = PIECE_SOFT, kSecond = PIECE_SECOND, kHardClip = PIECE_HARD_CLIP;
+inline constexpr uint kNearest = DEPTH_NEAREST, kDensest = DEPTH_DENSEST, kRanked = DEPTH_RANKED;
+#undef DEPTH_NEAREST
+#undef DEPTH_DENSEST
+#undef DEPTH_RANKED
 #undef PIECE_BODY
 #undef PIECE_ARC
 #undef PIECE_MITER

@@ -1,4 +1,5 @@
 // 線を描く (docs/s1-renderer.md)。頂点バッファは使わず、部品の番号から三角形を作る
+// 頂点シェーダは、平らな線の vsmain と、立体の線の vsspace の 2 つ
 //
 // 深度には「コピーの番号 + 濃さ」を入れ、大きいものだけ通す。同じコピーの中では、中身は先に描いた 1 枚だけが残り、
 // 縁の帯は中身の外にだけ出るので、角の内側・自分との交差・半透明でも濃くならない。
@@ -24,6 +25,9 @@ cbuffer Draw : register(b0) {
     uint first_copy;   // 0 番目の instance の、コピーの番号
     uint first_piece;  // 0 番目の頂点の、部品の番号
     float4 sample_at[8];  // 画素の真ん中から見た、点の場所 (px)
+    DepthLook depth_look;  // 立体の線 (vsspace) だけで使う
+    float base_w;          // 立体の線: Place::w から引いてある奥行き
+    float3 unused;
 };
 
 struct Copy {
@@ -41,6 +45,8 @@ StructuredBuffer<Node> nodes : register(t0);
 StructuredBuffer<Piece> pieces : register(t1);
 StructuredBuffer<Copy> copies : register(t2);
 StructuredBuffer<uint4> ramp : register(t3);  // 色の表 (初めからの合計。stroke_color.hlsl)
+StructuredBuffer<Place> places : register(t4);  // 立体の線: 点の写し方
+StructuredBuffer<uint> ranks : register(t5);    // 立体の線: 部品の順位
 
 struct Varying {
     float4 position : SV_Position;
@@ -101,6 +107,56 @@ VertexOut vsmain(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     const float depth = (float(number) + (level + 1.0) / 256.0) / 65536.0;
     o.v.position = float4(q.x / tile_size.x * 2.0 - 1.0, 1.0 - q.y / tile_size.y * 2.0, depth, 1.0);
     if (copy.opacity < 0.0001) o.v.position = float4(0.0, 0.0, 0.0, 1.0);  // 見えないコピーは、1 点につぶして画素を塗らない
+    return o;
+}
+
+// 立体の線 (docs/s6-3d.md)。遠近は GPU に任せる (position.w = カメラからの奥行き)
+VertexOut vsspace(uint vertex : SV_VertexID) {
+    const uint number = vertex / 12u + first_piece;
+    const Piece piece = pieces[number];
+    const uint next = (piece.kind & 255u) == PIECE_BODY ? piece.next : piece.node;
+    const Node a = nodes[piece.node], b = nodes[next];
+    const SpaceCorner c = expand_in_space(piece, a, b, places[piece.node], places[next], base_w, vertex % 12u, look);
+    const Copy copy = copies[uint(a.copy)];
+
+    VertexOut o;
+    o.v.edge = float3(c.edge, 1.0, 1.0);
+    o.inside = float2(1.0, 1.0);
+    const bool hard = (piece.kind & PIECE_HARD_CLIP) != 0u;
+    if (piece.clip_start != 0u) {
+        const float d = inside_end(nodes[piece.clip_start - 1u], c.p, true);
+        o.inside.x = hard ? d : d + c.end_soft;
+        o.v.edge.y = hard ? 1.0 : 0.5 + d / (2.0 * c.end_soft);
+    }
+    if (piece.clip_end != 0u) {
+        const float d = inside_end(nodes[piece.clip_end - 1u], c.p, false);
+        o.inside.y = hard ? d : d + c.end_soft;
+        o.v.edge.z = hard ? 1.0 : 0.5 + d / (2.0 * c.end_soft);
+    }
+    const bool soft = (piece.kind & PIECE_SOFT) != 0u;
+    o.v.soft = soft || (!hard && (piece.clip_start | piece.clip_end) != 0u) ? 1u : 0u;
+    const float strength = lerp(a.strength * a.fade, b.strength * b.fade, c.forward);
+    o.v.strength = strength;
+    o.v.copy = float3(copy.opacity, copy.hue, copy.shift);
+    if (color.basis == COLOR_ALONG) {
+        Corner flat_corner;
+        flat_corner.p = c.p;
+        flat_corner.edge = c.edge;
+        flat_corner.forward = c.forward;
+        const float2 ends = color_at(piece, a, b);
+        o.v.at = color_place(piece, a, b, flat_corner);
+        o.v.limit = a.at_beyond == 0.0 ? float2(min(ends.x, ends.y), max(ends.x, ends.y)) : float2(0.0, 1.0);
+    } else {
+        // 画面の X・Y・奥行きが基準。点での位置と、幅の中での変わり方 (コピーを動かす前の場所で決めてある)
+        const uint from = c.forward > 0.5 ? next : piece.node;
+        const Place q = places[from];
+        o.v.at = nodes[from].at_in + q.color_x * (c.p.x - nodes[from].x) + q.color_y * (c.p.y - nodes[from].y);
+        o.v.limit = float2(0.0, 1.0);
+    }
+    const float deep = c.w + base_w;
+    const float2 q = float2(c.x, c.y) + origin * deep;
+    const float level = c.edge * strength * (soft ? 250.0 : 254.0);
+    o.v.position = float4(q.x / tile_size.x * 2.0 - deep, deep - q.y / tile_size.y * 2.0, space_depth(depth_look, base_w, c.w, float(ranks[number]), level), deep);
     return o;
 }
 

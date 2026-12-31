@@ -16,6 +16,7 @@ inline constexpr std::uint32_t kPointClosed = 4u;   // PathPoint::flags: その�
 inline constexpr std::uint32_t kPointSameShape = 8u;  // PathPoint::flags: 手前の線と同じまとまり (文字の穴など。線の初めの点に付ける)
 inline constexpr std::uint32_t kPathClosed = 1u;    // PathData::flags: 全部の線を閉じる
 inline constexpr float kMaxPointWidth = 100.0f;     // 点ごとの太さの倍率の上限
+inline constexpr float kMaxDepth = 20000.0f;        // 点の奥行きの上限 (px)
 inline constexpr float kMaxTwist = 3600.0f;         // 点ごとのねじれの上限 (度)
 
 enum class Side : int { In = 0, Out = 1 };  // 入るハンドル・出るハンドル
@@ -39,7 +40,7 @@ double place_of(const PathData& path, std::uint32_t index);
 // 点 index から次の点までの曲線の、t の所。次の点が無ければ番号なし
 std::optional<Vec3> segment_point(const PathData& path, std::uint32_t index, double t);
 
-// ハンドルの先を (x, y) へ動かす。なめらかな点では、反対側のハンドルが長さを変えずに一直線になる。
+// ハンドルの先を (x, y) へ動かす。奥行きの傾きは変えない。なめらかな点では、反対側のハンドルが長さを変えずに一直線になる。
 // single = この側だけを動かす (その後は、なめらかな点ではなくなる)
 bool move_handle(PathData& path, std::uint32_t index, Side side, float x, float y, bool single);
 
@@ -50,6 +51,10 @@ std::optional<std::uint32_t> insert_point(PathData& path, std::uint32_t index, d
 std::optional<std::uint32_t> extend_line(PathData& path, std::uint32_t index, float x, float y);
 // extend_line() で足した端の点を動かす。端の手前の点がなめらかなら、流れに合わせてハンドルも決め直す
 bool move_new_end(PathData& path, std::uint32_t index, float x, float y);
+
+// 点の奥行きを変える。前後の点との間の奥行きがなめらかに変わるように、ハンドルの奥行きも、変えた分だけ直す
+// (元の値に戻せば、ハンドルも元に戻る)
+bool set_point_depth(PathData& path, std::uint32_t index, float z);
 
 bool set_point_width(PathData& path, std::uint32_t index, float width);
 // 今のねじれから、近い方へ回して degrees の向きに合わせる (何周もできる)

@@ -31,11 +31,12 @@ Hide hides[] = {
     {L"トリム::ずらし", L"トリム::順番", kEqual, static_cast<int>(OrderMode::Together)},
     {L"トリム::シード", L"トリム::順番", kOther, static_cast<int>(OrderMode::Random)},
 };
+Hide space_hide{L"3D::帯の向き", L"ペン", kEqual, static_cast<int>(PenChoice::Ball)};
 
 StrokeStyle stroke_style(const LookItems& i, const Values& v) {
     StrokeStyle s;
     s.width = static_cast<float>(v(i.width_item));
-    s.pen = static_cast<Pen>(std::clamp(i.pen_item.value, 0, 1));
+    s.pen = i.pen_item.value == static_cast<int>(PenChoice::Flat) ? Pen::Flat : Pen::Round;  // 球は、カメラに向けた丸
     s.start = static_cast<Cap>(std::clamp(i.start_cap_item.value, 0, 2));
     s.end = static_cast<Cap>(std::clamp(i.end_cap_item.value, 0, 2));
     s.join = static_cast<Join>(std::clamp(i.join_item.value, 0, 2));
@@ -66,12 +67,24 @@ Layout layout_params(const LookItems& i, const Values& v) {
 
 void look_items_set_edit(EDIT_HANDLE* edit) { g_edit = edit; }
 
+LookItems::LookItems(bool with_space) : with_space_(with_space) {
+    if (!with_space) return;
+    pen_item.list = space_pen_list;
+    color_basis_item.list = space_basis_list;
+}
+
 Look LookItems::read(const Values& v) const {
     Look l;
     l.style = stroke_style(*this, v);
     l.layout = layout_params(*this, v);
     l.layout.dash = repeat.dash_params(v, l.style);
     if (l.style.pen == Pen::Flat) l.ribbon = {true, v(twist_start_item), v(twist_end_item)};
+    if (with_space_) {
+        l.facing = pen_item.value == static_cast<int>(PenChoice::Ball) ? Facing::Camera : static_cast<Facing>(std::clamp(space.facing_item.value, 0, 2));
+        l.fade_near = std::max(v(space.fade_near_item), 0.0);
+        l.fade_far = std::max(v(space.fade_far_item), 0.0);
+        l.ribbon.solid = l.facing == Facing::Ribbon;
+    }
     l.half = std::max(static_cast<double>(l.style.width), 0.0) * 0.5;
     l.wide = widest(l.layout.width);
     return l;
@@ -105,6 +118,11 @@ expand::ColorLook LookItems::color_look(const Bounds& area) const {
         c.from = x ? area.left : area.top;
         c.scale = 1.0f / std::max(x ? area.right - area.left : area.bottom - area.top, 1e-3f);
     }
+    // 平らな線では、どこも同じ奥行きなので、始めの色になる。立体の線では、色の位置は点に入っている (drawing.cpp の compose_space())
+    if (color_basis_item.value == static_cast<int>(Basis::Depth)) {
+        c.basis = expand::kColorX;
+        c.scale = 0.0f;
+    }
     // ミラーは、1 回の中で行って戻る。オフセットは、1 回分 (ミラーなら行って戻るまで) が 100%
     const double turns = color_mirror_item.value ? 2.0 : 1.0;
     c.mirror = color_mirror_item.value ? 1 : 0;
@@ -123,12 +141,15 @@ bool LookItems::best_quality() const {
 std::wstring LookItems::label(const Look& look) const {
     const StrokeStyle& style = look.style;
     std::wstring s = format(L"太さ=%.1f(%ls) ペン=%ls(ねじれ %.1f→%.1f) 端=%ls/%ls 角=%ls(%.2f) トリム=%.2f-%.2f%+.2f", style.width,
-                            width_mode_list[static_cast<int>(look.layout.width.mode)].name, pen_list[static_cast<int>(style.pen)].name, look.ribbon.start,
+                            width_mode_list[static_cast<int>(look.layout.width.mode)].name, space_pen_list[std::clamp(pen_item.value, 0, 2)].name, look.ribbon.start,
                             look.ribbon.end, cap_list[static_cast<int>(style.start)].name, cap_list[static_cast<int>(style.end)].name,
                             join_list[static_cast<int>(style.join)].name, style.miter_limit, trim_start_item.value, trim_end_item.value, trim_offset_item.value);
     const Order& order = look.layout.order;
     if (order.mode != OrderMode::Together) {
         s += format(L"(%ls %ls %.0f%% %u)", order_list[static_cast<int>(order.mode)].name, order_unit_list[static_cast<int>(order.unit)].name, order.shift * 100, order.seed);
+    }
+    if (with_space_ && (look.facing != Facing::Plane || look.fade_near > 0.0 || look.fade_far > 0.0)) {
+        s += format(L" 帯の向き=%ls フェード=%.0f/%.0f", facing_list[static_cast<int>(look.facing)].name, look.fade_near, look.fade_far);
     }
     return s + format(L" 不透明度=%.1f 品質=%ls%ls", opacity_item.value, quality_list[std::clamp(quality_item.value, 0, 2)].name,
                       best_quality() ? L"(最高)" : L"(プレビュー)");
@@ -156,13 +177,15 @@ void LookItems::add_to(std::vector<void*>& items) {
         &color_loop_item, &color_blend_item, &color_mix_item, &color_hue_item, &color_glow_item,                                                              //
         &group_trim, &trim_start_item, &trim_end_item, &trim_offset_item, &trim_loop_item, &order_item, &order_unit_item, &order_shift_item, &order_seed_item,  //
     });
-    repeat.add_to(items);
+    repeat.add_to(items, with_space_);
+    if (with_space_) space.add_to(items);
     items.insert(items.end(), {&group_draw, &quality_item, &log_item});
 }
 
 void LookItems::add_hides(std::vector<void*>& items) {
     repeat.add_hides(items);
     for (Hide& h : hides) items.push_back(&h);
+    if (with_space_) items.push_back(&space_hide);
 }
 
 }  // namespace stroke::host

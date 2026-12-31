@@ -18,6 +18,9 @@ add_library(stroke_core STATIC
   src/path_edit.cpp
   src/repeater.cpp
   src/shapes.cpp
+  src/space.cpp
+  src/space_cover.cpp
+  src/space_mesh.cpp
   src/stroke_mesh.cpp
   src/svg.cpp
   src/text_shape.cpp

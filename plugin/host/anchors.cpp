@@ -19,6 +19,8 @@ namespace {
 // 印を置く間隔 (px。EditView::unit を掛ける)
 constexpr double kWidthGap = 36;    // 線の縁から太さの印まで
 constexpr double kTwistGap = 80;    // 線の縁からねじれの印まで
+constexpr double kDepthGap = 60;    // 点から、奥行き 0 の印まで
+constexpr double kDepthReach = 400; // 奥行きの印の動かしやすさ。大きいほど、同じだけ引っ張ったときの変わり方が小さい
 constexpr double kExtendGap = 60;   // 線の端から、伸ばす印まで
 constexpr double kInsertRoom = 60;  // これより短い区間には、点を足す印を出さない
 constexpr double kApart = 16;       // ほかの印にこれより近ければ、後から置く印を出さない
@@ -30,6 +32,7 @@ constexpr std::size_t kMaxOutline = 1500;      // 形をなぞる線の数の上
 constexpr PIXEL_RGBA kHandleColor = PIXEL_RGBA::FROM_CODE(0x7fb8ff);
 constexpr PIXEL_RGBA kWidthColor = PIXEL_RGBA::FROM_CODE(0xffa040);
 constexpr PIXEL_RGBA kTwistColor = PIXEL_RGBA::FROM_CODE(0xd890ff);
+constexpr PIXEL_RGBA kDepthColor = PIXEL_RGBA::FROM_CODE(0xff6090);
 constexpr PIXEL_RGBA kInsertColor = PIXEL_RGBA::FROM_CODE(0x70e090);
 constexpr PIXEL_RGBA kSelectedColor = PIXEL_RGBA::FROM_CODE(0xffd040);
 
@@ -45,6 +48,9 @@ struct DragStart {
     float normal_x = 0, normal_y = 0;  // 太さとねじれの、0 度の向き
     float half_width = 1, gap = 0;     // 太さの印: 点からの距離 = half_width × 倍率 + gap
     float twist = 0;                   // トラックバーの分のねじれ (度)
+    float unit = 1;
+    bool turned = false;               // カメラの場所が分かっているか
+    float eye_x = 0, eye_y = 0, eye_z = 0;
     float nudge = 0;
 };
 
@@ -63,17 +69,35 @@ const wchar_t* grab_name(Grab g) {
         case Grab::Width: return L"太さの印(右)";
         case Grab::WidthLeft: return L"太さの印(左)";
         case Grab::Twist: return L"ねじれの印";
+        case Grab::Depth: return L"奥行きの印";
     }
     return L"";
 }
 
+// 奥行きの印は、奥なら点の右上、手前なら左下に出す。点からの長さと奥行きの関係。
+// 印が遠くへ行きすぎないように、大きい奥行きほど、少し動かすだけで大きく変わる
+constexpr double kDiagonal = std::numbers::sqrt2 / 2.0;
+double depth_away(double z, double unit) { return (kDepthGap + kDepthReach * std::log1p(std::abs(z) / (kDepthReach * 2.0))) * unit * (z < 0.0 ? -1.0 : 1.0); }
+double depth_from(double away, double unit) {
+    const double over = std::abs(away) / unit - kDepthGap;
+    return over <= 0.0 ? 0.0 : std::copysign(std::min(std::expm1(over / kDepthReach) * kDepthReach * 2.0, static_cast<double>(kMaxDepth)), away);
+}
+
 // ドラッグの始めと、キーの状態が変わったときだけ出す
 void log_drag(const ANCHOR_SECTION& a, const DragStart& s, Instance& inst) {
-    const std::wstring line = format(L"アンカー 形%d %ls%u つかんだ所=(%.1f, %.1f) 中心=(%.0f, %.0f) Shift=%d Alt=%d", s.slot + 1, grab_name(s.grab), s.point + 1,
-                                     a.origin_x + s.center.x, a.origin_y + s.center.y, s.center.x, s.center.y, down(VK_SHIFT), down(VK_MENU));
+    const std::wstring line = format(L"アンカー 形%d %ls%u つかんだ所=(%.1f, %.1f, %.1f) 中心=(%.0f, %.0f) Shift=%d Alt=%d", s.slot + 1, grab_name(s.grab), s.point + 1,
+                                     a.origin_x + s.center.x, a.origin_y + s.center.y, a.origin_z, s.center.x, s.center.y, down(VK_SHIFT), down(VK_MENU));
     if (line == inst.last_drag) return;
     inst.last_drag = line;
-    log_info(line + format(L" 今=(%.1f, %.1f)", a.x + s.center.x, a.y + s.center.y));
+    log_info(line + format(L" 今=(%.1f, %.1f, %.1f)", a.x + s.center.x, a.y + s.center.y, a.z));
+}
+
+// ドラッグ先を、つかんだ印と同じ奥行きの面の上にそろえる。カメラを回しているときも、点がマウスに付いてきて、奥行きは変わらない
+Vec3 on_same_depth(const ANCHOR_SECTION& a, const DragStart& s) {
+    const Vec3 to{a.x + s.center.x, a.y + s.center.y, a.z}, eye{s.eye_x, s.eye_y, s.eye_z};
+    const double all = to.z - eye.z, part = static_cast<double>(a.origin_z) - eye.z;
+    if (!s.turned || a.z == a.origin_z || all * part <= 0.0 || std::abs(all) < 1e-3) return to;
+    return eye + (to - eye) * (part / all);
 }
 
 // from から見て、縦と横のうち大きく動いた方だけを残す
@@ -131,6 +155,12 @@ void drag_to(PathData& path, const DragStart& s, float from_x, float from_y, flo
             turn_point_twist(path, s.point, angle - s.twist);
             return;
         }
+        case Grab::Depth: {
+            double z = depth_from(((x - p.x) - (y - p.y)) * kDiagonal, s.unit);
+            if (straight) z = std::round(z / 10.0) * 10.0;
+            set_point_depth(path, s.point, static_cast<float>(z));
+            return;
+        }
     }
 }
 
@@ -145,7 +175,8 @@ void on_drag(ANCHOR_SECTION* a) {
         path->flags = s.closed;
         auto* inst = static_cast<Instance*>(a->userdata);
         if (inst) inst->straight = down(VK_SHIFT);
-        drag_to(*path, s, a->origin_x + s.center.x, a->origin_y + s.center.y, a->x + s.center.x, a->y + s.center.y);
+        const Vec3 to = on_same_depth(*a, s);
+        drag_to(*path, s, a->origin_x + s.center.x, a->origin_y + s.center.y, static_cast<float>(to.x), static_cast<float>(to.y));
         if (inst && inst->log) log_drag(*a, s, *inst);
     } catch (...) {
         // 本体へ例外を漏らさない
@@ -162,12 +193,20 @@ public:
         start_.closed = path_.flags;
         start_.gap = f(kWidthGap * view.unit);
         start_.nudge = f(kNudge * view.unit);
+        start_.unit = f(view.unit);
+        if (view.eye) {
+            start_.turned = true;
+            start_.eye_x = f(view.eye->x);
+            start_.eye_y = f(view.eye->y);
+            start_.eye_z = f(view.eye->z);
+        }
         selected_ = std::min(path_.selected, path_.count - 1);
     }
 
     void draw() {
         outline();
         edge_marks(selected_);
+        if (view_.depth) depth_mark(selected_);
         for (std::uint32_t i = 0; i < path_.count; ++i) handles(i);
         for (std::uint32_t i = 0; i < path_.count && path_.count <= kShowAllMarks; ++i) {
             if (i != selected_) edge_marks(i);
@@ -256,6 +295,16 @@ private:
         if (!view_.ribbon.on) return;
         const double a = (p.twist + view_.ribbon.at(place)) * std::numbers::pi / 180.0, c = std::cos(a), sn = std::sin(a);
         put(Grab::Twist, {normal.x * c - normal.y * sn, normal.x * sn + normal.y * c, 0}, kTwistGap, kTwistColor);
+    }
+
+    // 点の奥行き。正面からは見えないので、面の上のななめの長さで表す
+    void depth_mark(std::uint32_t i) {
+        const PathPoint& p = path_.points[i];
+        const double away = depth_away(p.z, view_.unit) * kDiagonal;
+        const Vec3 at = position(p) + Vec3{away, -away, 0};
+        line(position(p), at, &kDepthColor);
+        small_grab(Grab::Depth, i, at);
+        ring(at, kDepthColor);
     }
 
     bool crowded(const Vec3& at) const {

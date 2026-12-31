@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "stroke/gradient.hpp"
+#include "stroke/space_mesh.hpp"
 #include "stroke/stroke_mesh.hpp"
 
 namespace stroke::render {
@@ -43,12 +44,13 @@ enum class Blend : std::uint32_t {
 
 struct DrawParams {
     const StrokeMesh* mesh = nullptr;
+    const SpaceMesh* space = nullptr;  // 立体の線 (docs/s6-3d.md)。あれば mesh の代わりに描く。原点は、画面の (0, 0) の場所になる
     StrokeStyle style;             // mesh を作ったときと同じもの
     const Ramp* ramp = nullptr;    // 色の表
     expand::ColorLook color{expand::kColorAlong, 0, 0, 1, 0, 0, static_cast<expand::uint>(kRampCells), 1};
     float opacity = 1;
     float origin_x = 0, origin_y = 0;  // 画像の左上から見た、オブジェクトの原点 (px)
-    std::span<const Copy> copies;  // 空なら、そのまま 1 つ
+    std::span<const Copy> copies;  // 空なら、そのまま 1 つ。立体の線では、不透明度・色相・色の位置だけを使う
     bool separate = false;         // コピーごとに形が違う (点に番号が付いていて、番号の順に並んでいる。merge_meshes())
     int scale = 1;                 // 縦横に何倍で描いて縮めるか (1 か 2)
     bool measure = false;          // GPU の時間を測る (終わるまで待つ)
@@ -96,14 +98,14 @@ private:
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext1> context_;
     ComPtr<ID3DDeviceContextState> state_;  // 自前の状態
-    ComPtr<ID3D11VertexShader> mesh_vs_, resolve_vs_, alpha_vs_;
+    ComPtr<ID3D11VertexShader> mesh_vs_, space_vs_, resolve_vs_, alpha_vs_;
     ComPtr<ID3D11PixelShader> mesh_ps_, resolve_ps_, mix_ps_, alpha_ps_;
     ComPtr<ID3D11Buffer> mesh_constants_, resolve_constants_;
     ComPtr<ID3D11RasterizerState> raster_;
-    ComPtr<ID3D11DepthStencilState> newer_copy_, no_depth_;
+    ComPtr<ID3D11DepthStencilState> newer_copy_, behind_, no_depth_;
     ComPtr<ID3D11BlendState> over_, densest_;
     ComPtr<ID3D11Query> disjoint_, begin_, end_;
-    List nodes_, pieces_, copies_, ramp_;
+    List nodes_, pieces_, copies_, ramp_, places_, ranks_;
     std::uint64_t ramp_id_ = 0;  // ramp_ に入っている表の番号
 
     // MSAA の描き込み先。使い回す

@@ -23,6 +23,7 @@ set(_shader_variants
   "stroke_alpha|vsmain|vs_5_0"
   "stroke_alpha|psmain|ps_5_0"
   "stroke_mesh|vsmain|vs_5_0"
+  "stroke_mesh|vsspace|vs_5_0"
   "stroke_mesh|psmain|ps_5_0"
   "stroke_resolve|vsmain|vs_5_0"
   "stroke_resolve|psmain|ps_5_0"

@@ -4,6 +4,7 @@
 
 #include "../host/source_cache.hpp"
 #include "../host/trail_reader.hpp"
+#include "../host/space_items.hpp"
 #include "panel.hpp"
 #include "stroke/svg.hpp"
 #include "stroke/trail.hpp"
@@ -195,7 +196,7 @@ void trail_scenes(FakeHost& host, Panel& p) {
     // 半径 200 の円を、2 秒 (120 フレーム) で 1 周する
     const auto turning = [](double frame) {
         const double a = frame * 3.14159265358979 / 60.0;
-        return std::pair{static_cast<float>(200 * std::cos(a)), static_cast<float>(200 * std::sin(a))};
+        return Vec3{200 * std::cos(a), 200 * std::sin(a), 0};
     };
     host.movers = {{1, 50, 2000, turning}};
     set_colors(p.color(), {{0x000000, 0, 0}, {0x40c0ff, 100}});
@@ -211,8 +212,8 @@ void trail_scenes(FakeHost& host, Panel& p) {
     f = host.render();
     std::vector<TrailSpot> spots;
     for (int i = 130; i <= 190; ++i) {
-        const auto [x, y] = turning(i);
-        spots.push_back({x, y, false});
+        const Vec3 at = turning(i);
+        spots.push_back({at.x, at.y, at.z, false});
     }
     check_mesh("軌跡 (1 秒)", f, trail_path(spots), p.style(), 0.25f);
     check(same(f.picture, host.render().picture), "軌跡が描くたびに変わる");
@@ -236,46 +237,91 @@ void trail_scenes(FakeHost& host, Panel& p) {
     p.track(L"軌跡::長さ") = 1;
     p.track(L"軌跡::レイヤー") = 4;
     host.frame = 90;
-    host.movers = {{3, 50, 2000, [](double) { return std::pair{60.0f, 0.0f}; }}};
-    const auto slide = [](double frame) { return GroupMove{(frame - 160) * 5, 40, 0, 1}; };
-    const auto spin = [](double frame) { return GroupMove{0, 0, frame * 6, 1 + (frame - 130) / 60}; };
+    host.movers = {{3, 50, 2000, [](double) { return Vec3{60, 0, 0}; }}};
+    const auto slide_items = [](double frame) { return GroupMove{(frame - 160) * 5, 40, 0, 1}; };
+    const auto spin_items = [](double frame) { return GroupMove{0, 0, frame * 6, 1 + (frame - 130) / 60}; };
+    const auto slide = [&](double frame) { return slide_items(frame).move(); };
+    const auto spin = [&](double frame) { return spin_items(frame).move(); };
     const auto expect = [&](const char* name, const std::function<Vec3(double)>& place) {
         host.warnings.clear();
         std::vector<TrailSpot> want;
         for (int i = 130; i <= 190; ++i) {
             const Vec3 at = place(i);
-            want.push_back({at.x, at.y, false});
+            want.push_back({at.x, at.y, at.z, false});
         }
         const Frame got = host.render();
         check(host.warnings.empty(), "%s: 警告が出た", name);
         check_mesh(name, got, trail_path(want), p.style(), 0.25f);
         return got;
     };
-    host.groups = {{2, 0, 5000, 1, slide}};
-    expect("グループ制御で動く", [&](double t) { return slide(t).apply({60, 0}); });
-    host.groups = {{2, 0, 5000, 0, spin}, {0, 0, 5000, 0, slide}, {1, 0, 5000, 1, slide}};
+    host.groups = {{2, 0, 5000, 1, slide_items}};
+    expect("グループ制御で動く", [&](double t) { return slide(t).at({60, 0}); });
+    host.groups = {{2, 0, 5000, 0, spin_items}, {0, 0, 5000, 0, slide_items}, {1, 0, 5000, 1, slide_items}};
     host.groups[2].place = [](double) { return GroupMove{1000, 1000, 0, 1}; };
     host.groups[2].start = 1000;  // まだ始まっていない
-    save(expect("入れ子のグループ制御", [&](double t) { return slide(t).apply(spin(t).apply({60, 0})); }), L"84_trail_group.png", 960, 640);
+    save(expect("入れ子のグループ制御", [&](double t) { return slide(t).at(spin(t).at({60, 0})); }), L"84_trail_group.png", 960, 640);
     // 自分にも効いている分は、本体が後で掛けるので、今の分を戻す
     host.own_groups = {1};
-    expect("同じグループ制御の中", [&](double t) { return slide(190).undo(slide(t).apply(spin(t).apply({60, 0}))); });
+    expect("同じグループ制御の中", [&](double t) { return slide(190).inverse().at(slide(t).at(spin(t).at({60, 0}))); });
     host.own_groups = {0, 1};
-    expect("入れ子のグループ制御の中", [&](double t) { return spin(190).undo(slide(190).undo(slide(t).apply(spin(t).apply({60, 0})))); });
+    expect("入れ子のグループ制御の中", [&](double t) { return spin(190).inverse().at(slide(190).inverse().at(slide(t).at(spin(t).at({60, 0})))); });
     host.own_groups.clear();
+    // Z 軸の移動と、X 軸・Y 軸の回転
+    host.own_groups.clear();
+    p.select(L"3D::3D配置") = static_cast<int>(host::Placement::On);
+    host.movers[0].place = [](double t) { return Vec3{60, (t - 160) * 2, 100 * std::sin(t * 0.1)}; };
+    const auto tip_items = [](double frame) { return GroupMove{20, 0, 30, 1, frame - 150, (frame - 140) * 2, 40}; };
+    host.groups[0].place = tip_items;
+    const auto expect_deep = [&](const char* name, const std::function<Vec3(double)>& place) {
+        host.warnings.clear();
+        host.space.clear();
+        host.render();
+        check(host.warnings.empty(), "%s: 警告が出た", name);
+        const Picture screen = host.space.screen();
+        const View view = host.space.view().moved(host.space.object({0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 1}));
+        // 通った場所が、線の芯になっている
+        int missed = 0;
+        float deepest = 0;
+        for (int i = 130; i <= 190; ++i) {
+            const Vec3 at = place(i);
+            deepest = std::max(deepest, static_cast<float>(std::abs(at.z)));
+            const int x = static_cast<int>(view.x.at(at) / view.w.at(at)), y = static_cast<int>(view.y.at(at) / view.w.at(at));
+            const bool lost = x < 0 || y < 0 || x >= screen.width || y >= screen.height || screen.at(x, y).a < 0.5f;
+            missed += lost ? 1 : 0;
+        }
+        check(missed == 0 && deepest > 60, "%s: 通った 61 か所のうち %d か所に線が無い (奥行きは %.0f まで)", name, missed, static_cast<double>(deepest));
+    };
+    for (const TurnOrder order : {TurnOrder::ZYX, TurnOrder::YXZ}) {
+        host.space.order = order;
+        const auto tip = [&](double t) { return tip_items(t).move(order); };
+        const auto far_mover = host.movers[0].place;
+        host.own_groups = {0};  // 自分にも効いているときに、本体の行列から回転の順番が分かる
+        host.space.group = slide(190) * tip(190);
+        host.own_groups = {0, 1};
+        expect_deep("奥行きと回転のあるグループ制御の中", [&](double t) { return tip(190).inverse().at(slide(190).inverse().at(slide(t).at(tip(t).at(far_mover(t))))); });
+        host.space.group.reset();
+        host.own_groups.clear();
+        if (order != TurnOrder::YXZ) continue;  // 本体の順番は変わらないので、プラグインは 1 回だけ調べて覚えている
+        expect_deep("奥行きと回転のあるグループ制御の外", [&](double t) { return slide(t).at(tip(t).at(far_mover(t))); });
+    }
+    p.select(L"3D::3D配置") = 0;
+    host.space.reset();
+    host.movers[0].place = [](double) { return Vec3{60, 0, 0}; };
+    host.groups[0].place = spin_items;
+
     // 効かないもの: 届かないレイヤー・隠したレイヤー・上を受けない設定・対象にしない設定
     host.groups[1].layers = 1;
-    expect("届かないグループ制御", [&](double t) { return spin(t).apply({60, 0}); });
+    expect("届かないグループ制御", [&](double t) { return spin(t).at({60, 0}); });
     host.groups[1].layers = 2;
-    expect("内側のグループ制御に届く", [&](double t) { return slide(t).apply(spin(t).apply({60, 0})); });
+    expect("内側のグループ制御に届く", [&](double t) { return slide(t).at(spin(t).at({60, 0})); });
     host.hidden_layers = {0};
-    expect("隠したグループ制御", [&](double t) { return spin(t).apply({60, 0}); });
+    expect("隠したグループ制御", [&](double t) { return spin(t).at({60, 0}); });
     host.hidden_layers.clear();
     host.groups[0].follows = false;
-    expect("上のグループ制御を受けない", [&](double t) { return spin(t).apply({60, 0}); });
+    expect("上のグループ制御を受けない", [&](double t) { return spin(t).at({60, 0}); });
     host.movers_in_group = false;
     host.movers[0].place = turning;
-    expect("グループ制御の対象にしない", [&](double t) { return Vec3{turning(t).first, turning(t).second}; });
+    expect("グループ制御の対象にしない", [&](double t) { return turning(t); });
     host.movers_in_group = true;
     host.groups.clear();
     p.track(L"軌跡::レイヤー") = 2;
@@ -284,8 +330,8 @@ void trail_scenes(FakeHost& host, Panel& p) {
     p.select(L"軌跡::範囲") = static_cast<int>(TrailRange::UpToNow);
     p.track(L"軌跡::長さ") = 1;
     host.frame = 60;
-    host.movers = {{1, 100, 129, [](double frame) { return std::pair{static_cast<float>(-300 + (frame - 100) * 8), -80.0f}; }},
-                   {1, 130, 400, [](double frame) { return std::pair{static_cast<float>(-100 + (frame - 130) * 8), 80.0f}; }}};
+    host.movers = {{1, 100, 129, [](double frame) { return Vec3{-300 + (frame - 100) * 8, -80, 0}; }},
+                   {1, 130, 400, [](double frame) { return Vec3{-100 + (frame - 130) * 8, 80, 0}; }}};
     f = host.render();
     save(f, L"84_trail_cut.png");
     double between = 0;
@@ -366,7 +412,7 @@ void convert_scenes(FakeHost& host, Panel& p) {
     p.track(L"軌跡::レイヤー") = 2;
     p.track(L"軌跡::長さ") = 0.5;
     host.frame = 60;
-    host.movers = {{1, 0, 400, [](double frame) { return std::pair{static_cast<float>((frame - 145) * 12), static_cast<float>(80 * std::sin(frame * 0.3))}; }}};
+    host.movers = {{1, 0, 400, [](double frame) { return Vec3{(frame - 145) * 12, 80 * std::sin(frame * 0.3), 0}; }}};
     convert("軌跡", 1, false);
     p.reset();
 }

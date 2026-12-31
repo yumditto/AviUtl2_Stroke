@@ -114,20 +114,49 @@ TEST_CASE("文字の並び: 空と壊れた値") {
 }
 
 TEST_CASE("グループ制御: 拡大・回転・移動の順に掛け、元に戻せる") {
-    const GroupMove g{100, -20, 90, 2};
-    const Vec3 moved = g.apply({10, 0, 3});  // 90 度で、右のものが下へ来る
+    const Vec3 moved = GroupMove{100, -20, 90, 2, 7}.move().at({10, 0, 3});  // 90 度で、右のものが下へ来る
     CHECK(moved.x == doctest::Approx(100));
     CHECK(moved.y == doctest::Approx(0));
-    CHECK(moved.z == 3);
-    const Vec3 back = GroupMove{3, 5, 33, 0.7}.undo(GroupMove{3, 5, 33, 0.7}.apply({-40, 12}));
+    CHECK(moved.z == doctest::Approx(13));
+    const Move3 g = GroupMove{3, 5, 33, 0.7, 50, 20, -40}.move();
+    const Vec3 back = g.inverse().at(g.at({-40, 12, 8}));
     CHECK(back.x == doctest::Approx(-40));
     CHECK(back.y == doctest::Approx(12));
-    CHECK(std::isfinite(GroupMove{3, 5, 33, 0}.undo({1, 2}).x));
+    CHECK(back.z == doctest::Approx(8));
+    CHECK(std::isfinite(GroupMove{3, 5, 33, 0}.move().inverse().at({1, 2}).x));
+}
+
+TEST_CASE("グループ制御: 本体の行列と比べて、回転の順番が分かる") {
+    const std::vector<GroupMove> groups{{50, 20, 30, 1.2, -80, 25, 40}, {-10, 5, -15, 1, 30, -35, 10}};
+    for (int i = 0; i < kTurnOrderCount; ++i) {
+        const auto order = static_cast<TurnOrder>(i);
+        const Move3 all = groups[0].move(order) * groups[1].move(order);
+        float rows[4][4] = {}, columns[4][4] = {};
+        const Row* const r[3] = {&all.x, &all.y, &all.z};
+        for (int a = 0; a < 3; ++a) {
+            const double v[4] = {r[a]->x, r[a]->y, r[a]->z, r[a]->k};
+            for (int b = 0; b < 4; ++b) columns[a][b] = rows[b][a] = static_cast<float>(v[b]);
+        }
+        columns[3][3] = rows[3][3] = 1;
+        for (const auto* m : {&rows, &columns}) {
+            const TurnMatch found = match_turn_order(*m, groups);
+            CHECK(found.order == order);
+            CHECK(found.error < 0.01);
+            CHECK(found.only);
+        }
+    }
+    // 1 つの軸だけなら、どの順番でも同じ
+    const GroupMove flat{100, 0, 45, 1};
+    const Move3 m = flat.move(TurnOrder::XZY);
+    const float one[4][4] = {{static_cast<float>(m.x.x), static_cast<float>(m.x.y), 0, 100}, {static_cast<float>(m.y.x), static_cast<float>(m.y.y), 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}};
+    const TurnMatch any = match_turn_order(one, std::span(&flat, 1));
+    CHECK(any.order == TurnOrder::ZYX);
+    CHECK_FALSE(any.only);
 }
 
 TEST_CASE("軌跡: 円を回る動きは、ほぼ円になる") {
     std::vector<TrailSpot> spots;
-    for (int i = 0; i <= 30; ++i) spots.push_back({200 * std::cos(i * 0.2), 200 * std::sin(i * 0.2), false});
+    for (int i = 0; i <= 30; ++i) spots.push_back({200 * std::cos(i * 0.2), 200 * std::sin(i * 0.2), 0, false});
     const Path p = trail_path(spots);
     REQUIRE(p.size() == 1);
     CHECK_FALSE(p[0].closed);
@@ -137,9 +166,9 @@ TEST_CASE("軌跡: 円を回る動きは、ほぼ円になる") {
 
 TEST_CASE("軌跡: 折れた所は角のまま、止まっている間は 1 つの点") {
     std::vector<TrailSpot> spots;
-    for (int i = 0; i <= 10; ++i) spots.push_back({i * 10.0, 0, false});
-    for (int i = 0; i < 5; ++i) spots.push_back({100, 0, false});
-    for (int i = 1; i <= 10; ++i) spots.push_back({100, i * 10.0, false});
+    for (int i = 0; i <= 10; ++i) spots.push_back({i * 10.0, 0, 0, false});
+    for (int i = 0; i < 5; ++i) spots.push_back({100, 0, 0, false});
+    for (int i = 1; i <= 10; ++i) spots.push_back({100, i * 10.0, 0, false});
     const Path p = trail_path(spots);
     REQUIRE(p.size() == 1);
     CHECK(p[0].points.size() == 21);
@@ -150,8 +179,8 @@ TEST_CASE("軌跡: 折れた所は角のまま、止まっている間は 1 つ�
 
 TEST_CASE("軌跡: 来た道を戻っても、はみ出さない") {
     std::vector<TrailSpot> spots;
-    for (int i = 0; i <= 10; ++i) spots.push_back({i * 10.0, 0, false});
-    for (int i = 9; i >= 0; --i) spots.push_back({i * 10.0, 0, false});
+    for (int i = 0; i <= 10; ++i) spots.push_back({i * 10.0, 0, 0, false});
+    for (int i = 9; i >= 0; --i) spots.push_back({i * 10.0, 0, 0, false});
     for (const FlatPoint& f : flat_points(trail_path(spots))) {
         CHECK(std::abs(f.p.y) < 1e-6);
         CHECK(f.p.x < 100.001);
@@ -160,11 +189,30 @@ TEST_CASE("軌跡: 来た道を戻っても、はみ出さない") {
 
 TEST_CASE("軌跡: 切れ目と壊れた値で、線を分ける") {
     const double nan = std::numeric_limits<double>::quiet_NaN();
-    const Path p = trail_path({{0, 0, false}, {10, 0, false}, {50, 0, true}, {60, 0, false}, {nan, 0, false}, {70, 0, false}, {80, 5, false}});
+    const Path p = trail_path({{0, 0, 0, false}, {10, 0, 0, false}, {50, 0, 0, true}, {60, 0, 0, false}, {nan, 0, 0, false}, {70, 0, 0, false}, {80, 5, 0, false}});
     REQUIRE(p.size() == 3);
     CHECK(p[0].points.size() == 2);
     CHECK(p[1].letter == 1);
     CHECK(p[2].points[0].x == 70);
     CHECK(trail_path({}).empty());
-    CHECK(trail_path({{5, 5, false}}).size() == 1);
+    CHECK(trail_path({{5, 5, 0, false}}).size() == 1);
+}
+
+TEST_CASE("軌跡: 奥行きの動きにも付いていき、奥への折り返しは角になる") {
+    std::vector<TrailSpot> spots;
+    for (int i = 0; i <= 20; ++i) spots.push_back({200 * std::cos(i * 0.2), 50, 200 * std::sin(i * 0.2), false});
+    Path p = trail_path(spots);
+    REQUIRE(p.size() == 1);
+    for (std::size_t i = 0; i + 1 < p[0].points.size(); ++i) {
+        const Vec3 mid = point_at(segment_between(p[0].points[i], p[0].points[i + 1]), 0.5);
+        CHECK(std::hypot(mid.x, mid.z) == doctest::Approx(200).epsilon(0.001));
+        CHECK(mid.y == doctest::Approx(50));
+    }
+    spots.clear();
+    for (int i = 0; i <= 10; ++i) spots.push_back({i * 10.0, 0, 0, false});
+    for (int i = 1; i <= 10; ++i) spots.push_back({100, 0, i * 10.0, false});
+    p = trail_path(spots);
+    REQUIRE(p[0].points.size() == 21);
+    CHECK((p[0].points[10].flags & kPointSmooth) == 0);
+    CHECK((p[0].points[9].flags & kPointSmooth) != 0);
 }
