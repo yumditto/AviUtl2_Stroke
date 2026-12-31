@@ -45,7 +45,7 @@ struct SpaceMesh {
     std::vector<expand::Node> nodes;    // Node::copy = コピーの番号
     std::vector<expand::Place> places;  // 点ごと
     std::vector<expand::Piece> pieces;  // 描く順
-    std::vector<std::uint32_t> ranks;   // 部品ごとの順位
+    std::vector<std::uint32_t> ranks;   // 部品ごとの順位 (「やわらか」では空。奥から順に並んでいる)
     Overlap overlap = Overlap::Line;
     std::size_t solid = 0;              // 初めからこの数の部品は、濃さ 1 の中身。手前のもので上書きする (Overlap::Layers では 0)
     expand::DepthLook solid_depth{}, soft_depth{};  // 初めの solid 個と、残りの、深度の決め方

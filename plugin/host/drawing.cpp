@@ -391,10 +391,10 @@ void compose_space(Drawing& d, LineCache& cache, const LineInput& line, const Lo
         return {m.z.x * by, m.z.y * by, m.z.z * by, (m.z.k - front) * by};
     };
 
-    d.opaque = clear && !fades;
+    d.opaque = clear && !fades && !look.style.soft;
     const Overlap overlap = fades || (places.size() > 1 && !clear) ? Overlap::Layers : places.size() > 1 ? Overlap::Solid : Overlap::Line;
     SpaceFrame frame{std::max(view.w.k, view.near_w), view.zoom};
-    if (overlap == Overlap::Layers) {
+    if (overlap == Overlap::Layers || look.style.soft) {
         const double seen = view.zoom / frame.base_w, all = total_length(lines) * static_cast<double>(places.size()) * seen;
         frame.section = std::max({kLeastSection, look.half * 2.0 * seen, all / kMostSections});
     }
@@ -452,6 +452,11 @@ render::DrawParams draw_params(const Drawing& d, const LookItems& items, const R
     p.space = d.in_space ? &d.space : nullptr;
     p.opaque = d.in_space && d.opaque;
     p.style = d.style;
+    if (d.style.soft) {
+        const auto share = [](const FILTER_ITEM_TRACK& item) { return static_cast<float>(std::clamp(item.value / 100.0, 0.0, 1.0)); };
+        p.soft = {share(items.soft_blur_item), share(items.soft_inner_item), static_cast<float>(items.soft_hue_item.value / 360.0), share(items.soft_saturation_item),
+                  share(items.soft_light_item)};
+    }
     p.copies = d.copies;
     p.separate = d.separate;
     p.ramp = &ramp;

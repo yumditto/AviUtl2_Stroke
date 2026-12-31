@@ -397,5 +397,7 @@ void effect_scenes(FakeHost& host);
 // 3D (S6)
 void space_scenes(FakeHost& host);
 void space_limits(FakeHost& host);
+// S7 の場面 (やわらか)。soft_scenes.cpp
+void soft_scenes(FakeHost& host);
 
 }  // namespace stroke::host_test

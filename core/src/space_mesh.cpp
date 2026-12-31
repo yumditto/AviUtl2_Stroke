@@ -233,11 +233,32 @@ void arrange(SpaceMesh& all, std::span<SpacePart> parts, const StrokeStyle& styl
         const uint count = static_cast<uint>(parts[i].pieces.size());
         if (count == 0) continue;
         // 同じ面の上のコピーは、コピーの順に重ねる
-        if (flat || overlap == Overlap::Line) blocks.push_back({0.0, i, 0, count});
+        if (flat || (overlap == Overlap::Line && !style.soft)) blocks.push_back({0.0, i, 0, count});
         else for (const SpaceSection& s : parts[i].sections) blocks.push_back({s.nearness, i, s.first, s.count});
     }
-    if (overlap != Overlap::Line && !flat) {
+    if ((overlap != Overlap::Line || style.soft) && !flat) {
         std::stable_sort(blocks.begin(), blocks.end(), [](const Block& a, const Block& b) { return a.nearness < b.nearness; });
+    }
+
+    if (style.soft) {
+        // 深度は使わず、奥から順に重ねる。まとまりの中は線の順で、奥へ向かうまとまりだけ、逆の順
+        all.solid = 0;
+        all.ranks.clear();
+        all.pieces.resize(total);
+        std::size_t piece = 0;
+        for (Block& b : blocks) {
+            b.piece = piece;
+            piece += b.count;
+        }
+        share_work(blocks.size(), workers, [&](std::size_t k) {
+            const Block& b = blocks[k];
+            const SpacePart& part = parts[b.part];
+            const Piece* const from = part.pieces.data() + b.first;
+            const uint base = static_cast<uint>(first_node[b.part]);
+            const bool away = !flat && part.places[from[b.count - 1].next - base].w > part.places[from[0].node - base].w;
+            for (uint i = 0; i < b.count; ++i) all.pieces[b.piece + i] = from[away ? b.count - 1 - i : i];
+        });
+        return;
     }
 
     // 濃さ 1 の中身は、深度だけで前後が決まるので、初めにまとめて描く。その後が、残りの中身と縁の帯

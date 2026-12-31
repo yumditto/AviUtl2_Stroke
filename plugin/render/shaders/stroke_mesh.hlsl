@@ -30,6 +30,9 @@ cbuffer Draw : register(b0) {
     float front_w;         // vscover だけで使う。一番手前の奥行き
     float cover_band;      // vscover だけで使う。線のまわりの帯の幅の半分 (px)
     float cover_least;     // pscover だけで使う。cover_share() がこれより大きければ、その線の画素とみなす
+    float soft_blur;       // 「やわらか」(stroke_soft.hlsl) だけで使う。ぼかし (0〜1)
+    float soft_inner;      // 同じく、内部の濃さ (0〜1)
+    float2 unused_2;
 };
 
 struct Copy {
@@ -247,16 +250,22 @@ float4 ramp_color(float at, float width, float shift) {
     return min((float4(b.whole - a.whole) + b.rest - a.rest) * (unit / wide * 1.000001), 1.0);
 }
 
-float4 psmain(Varying v) : SV_Target {
-    float4 c = ramp_color(clamp(v.at, v.limit.x, v.limit.y), length(float2(ddx(v.at), ddy(v.at))), v.copy.z);
-    if (v.copy.y != 0.0 && c.a > 0.0) {
+// 線の色 (乗算済みα)。turn = 色相をずらす量
+float4 line_color(float at, float width, float turn, float shift) {
+    float4 c = ramp_color(at, width, shift);
+    if (turn != 0.0 && c.a > 0.0) {
         Tint t;
         t.r = c.r / c.a;
         t.g = c.g / c.a;
         t.b = c.b / c.a;
-        t = turned_hue(t, v.copy.y);
+        t = turned_hue(t, turn);
         c.rgb = float3(t.r, t.g, t.b) * c.a;
     }
+    return c;
+}
+
+float4 psmain(Varying v) : SV_Target {
+    const float4 c = line_color(clamp(v.at, v.limit.x, v.limit.y), length(float2(ddx(v.at), ddy(v.at))), v.copy.y, v.copy.z);
     float cover = v.strength;
     if (v.soft != 0u) {
         const float3 dx = ddx(v.edge), dy = ddy(v.edge);

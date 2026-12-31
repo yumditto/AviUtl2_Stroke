@@ -4,8 +4,15 @@
 // 1.0 を超える点は、明るさの分だけ軽く数える (docs/PROJECT.md 5.6)。ふつうに平均すると、線が半分しか無い画素も 1.0 を超え、
 // 画面では縁がギザギザに見えるため。1.0 以下の色だけなら、ふつうの平均と同じ
 
+//
+// 「やわらか」(pssoft・pssoftmix) は、1 画素に 1 点の絵から写す。重なり終わった濃さから、薄い所と濃い所の色を変える (docs/s7-soft-deform.md)
+
+#define STROKE_FN
+#include "stroke_color.hlsl"
+
 Texture2DMS<float4> source : register(t0);
 Texture2D<float4> image : register(t1);  // フィルタ効果の元の画像 (乗算済みα)
+Texture2D<float4> soft_source : register(t2);
 
 cbuffer Resolve : register(b0) {
     int2 target_origin;  // source の左上が、本体の画像のどこか (px)
@@ -14,7 +21,12 @@ cbuffer Resolve : register(b0) {
     int2 image_place;    // 元の画像の左上が、本体の画像のどこか (px)
     int2 image_size;
     uint mode;           // 重ね方 (stroke_renderer.hpp の Blend)
-    uint3 unused;
+    // ここから下は「やわらか」だけ
+    float soft_opacity;     // 線全体の不透明度
+    float thin_hue;         // 薄い所の色相をずらす量 (1 = 1 周)
+    float thin_saturation;  // 薄い所をあざやかにする量 (0〜1)
+    float dense_light;      // 濃い所を白く光らせる量 (0〜1)
+    float3 unused;
 };
 
 float4 vsmain(uint id : SV_VertexID) : SV_Position {
@@ -28,7 +40,7 @@ float3 encode(float3 v) {
 }
 
 // 本体の画像の画素 p での、線の色 (乗算済みα)
-float4 line_at(int2 p) {
+float4 crisp_at(int2 p) {
     const int2 base = (p - target_origin) * int(scale);
     float4 sum = 0.0;
     float count = 0.0;
@@ -48,7 +60,46 @@ float4 line_at(int2 p) {
     return float4(encode(sum.rgb / sum.a) * alpha, alpha);
 }
 
-float4 psmain(float4 position : SV_Position) : SV_Target { return line_at(int2(position.xy)); }
+// 1 枚を分けて重ねるために、濃さは 1 より少し下で止めてある (soft_shape.hlsl の SOFT_DENSEST)
+static const float kSoftFull = 1.0 / 0.9998;
+
+float4 soft_at(int2 p) {
+    const int2 base = (p - target_origin) * int(scale);
+    float4 sum = 0.0;
+    float count = 0.0;
+    for (uint y = 0u; y < scale; ++y) {
+        for (uint x = 0u; x < scale; ++x) {
+            const float4 c = soft_source.Load(int3(base + int2(x, y), 0));
+            const float weight = 1.0 / max(max(c.r, max(c.g, c.b)) / max(c.a, 1e-6), 1.0);
+            sum += float4(c.rgb * weight, c.a);
+            count += weight;
+        }
+    }
+    if (sum.a <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
+    const float dense = sum.a / float(scale * scale), alpha = min(dense * kSoftFull, 1.0), thin = 1.0 - alpha;
+    float3 color = sum.rgb / (count * dense);
+    if (thin_hue != 0.0) {
+        Tint t;
+        t.r = color.r;
+        t.g = color.g;
+        t.b = color.b;
+        t = turned_hue(t, thin_hue * thin);
+        color = float3(t.r, t.g, t.b);
+    }
+    const float most = max(color.r, max(color.g, color.b)), least = min(color.r, min(color.g, color.b));
+    if (most > least) color = lerp(color, (color - least) * (most / (most - least)), thin_saturation * thin);  // 白が混ざった分を抜く
+    color = lerp(color, max(most, 1.0), dense_light * alpha * alpha * alpha);
+    return float4(encode(color) * alpha, alpha) * soft_opacity;
+}
+
+// soft は、コンパイルのときに決まる
+float4 line_at(int2 p, bool soft) {
+    if (soft) return soft_at(p);
+    return crisp_at(p);
+}
+
+float4 psmain(float4 position : SV_Position) : SV_Target { return line_at(int2(position.xy), false); }
+float4 pssoft(float4 position : SV_Position) : SV_Target { return line_at(int2(position.xy), true); }
 
 float4 image_at(int2 p) {
     p -= image_place;
@@ -64,9 +115,8 @@ float4 image_at(int2 p) {
 static const uint kOver = 1u;
 static const uint kUnder = 2u;
 
-float4 psmix(float4 position : SV_Position) : SV_Target {
-    const int2 p = int2(position.xy);
-    const float4 stroke = line_at(p), base = image_at(p);
+float4 mixed(int2 p, bool soft) {
+    const float4 stroke = line_at(p, soft), base = image_at(p);
     if (stroke.a <= 0.0) discard;  // 元の画像がそのまま残る
     const float c = base.a;
     float outside = c > 0.0 ? 0.0 : stroke.a, inside = stroke.a - outside;
@@ -79,7 +129,7 @@ float4 psmix(float4 position : SV_Position) : SV_Target {
         [loop] for (int i = 0; i < 9; ++i) {
             if (i == 4) continue;
             const int2 q = p + int2(i % 3 - 1, i / 3 - 1);
-            const float a = line_at(q).a, step = image_at(q).a - c;
+            const float a = line_at(q, soft).a, step = image_at(q).a - c;
             const float2 w = float2(max(-step, 0.0), max(step, 0.0));
             most = max(most, a);
             sum += a * w;
@@ -96,3 +146,6 @@ float4 psmix(float4 position : SV_Position) : SV_Target {
     const float4 rest = c > 0.0 ? base * (1.0 - inside / c) : base;
     return rest + float4(color, 1.0) * (mode == kOver ? inside + outside : inside);
 }
+
+float4 psmix(float4 position : SV_Position) : SV_Target { return mixed(int2(position.xy), false); }
+float4 pssoftmix(float4 position : SV_Position) : SV_Target { return mixed(int2(position.xy), true); }

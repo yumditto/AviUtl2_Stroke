@@ -49,7 +49,8 @@ int main() {
         std::printf("動かせません: %s\n", error.c_str());
         return 2;
     }
-    if (part == L"style" || part == L"path" || part == L"repeat" || part == L"limits" || part == L"source" || part == L"effect" || part == L"space" || part == L"space_limits") {
+    if (part == L"style" || part == L"path" || part == L"repeat" || part == L"limits" || part == L"source" || part == L"effect" || part == L"space" || part == L"space_limits" ||
+        part == L"soft") {
         if (part == L"style") style_scenes(host);
         else if (part == L"path") path_scenes(host);
         else if (part == L"repeat") repeat_scenes(host);
@@ -57,6 +58,7 @@ int main() {
         else if (part == L"effect") effect_scenes(host);
         else if (part == L"space") space_scenes(host);
         else if (part == L"space_limits") space_limits(host);
+        else if (part == L"soft") soft_scenes(host);
         else repeat_limits(host);
         host.unload();
         std::printf("%d 個の確認のうち %d 個が NG\n", g_checks, g_failures);
@@ -549,6 +551,7 @@ int main() {
         effect_scenes(host);
         space_scenes(host);
         space_limits(host);
+        soft_scenes(host);
     }
     host.unload();
     std::printf("%d 個の確認のうち %d 個が NG (1 回の描画と読み戻し %.2f ms、WARP)\n", g_checks, g_failures, ms);

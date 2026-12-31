@@ -21,12 +21,14 @@ struct StrokeStyle {
     float miter_limit = 4;    // 角の先までの距離の上限 (太さの半分に対する倍率。1 以上)
     bool clip_miter = false;  // 限界を超えた角の先だけを切る (偽なら、斜めに落とした角にする)
     float spread = 1;         // この形を太くして描くコピーがあるとき、その倍率の一番大きい値 (1 以上)
+    // 描き方「やわらか」(docs/s7-soft-deform.md)。部品は 1 区間に 1 つで、線の初めから順に並ぶ。端と角は、いつも丸い
+    bool soft = false;
 };
 
 struct StrokeMesh {
     std::vector<expand::Node> nodes;
     // 描く順番に並んでいる (先に描いたものが手前)。線の終わりの方が先で、「後から描いた線が上」になる。
-    // 前半が中身、後半が縁の帯
+    // 前半が中身、後半が縁の帯。「やわらか」では、後のものが手前
     std::vector<expand::Piece> pieces;
     Bounds bounds;  // 全部の部品が入る範囲。部品が無ければ大きさ 0
 };

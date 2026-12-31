@@ -12,7 +12,7 @@ struct Node {
     float out_x, out_y;         // 出る向き
     float radius;               // 太さの半分 (px)
     float strength;             // 濃さ (0〜1)
-    float slope_in, slope_out;  // 長さ 1px あたりの radius の増え方。ペン「丸」の縁の向きに使う
+    float slope_in, slope_out;  // 長さ 1px あたりの radius の増え方。ペン「丸」の縁の向きに使う (「やわらか」の slope_in は、soft_shape.hlsl の fold)
     float at_out;               // 色の位置。出る側 (閉じ目でだけ、入る側と違う)
     float at_beyond;            // 線の端の、丸や四角の中での、色の位置の増え方 (1px あたり)
     float fade;                 // 濃さに掛ける値

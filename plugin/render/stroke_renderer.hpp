@@ -1,5 +1,5 @@
 #pragma once
-// 本体の D3D11 デバイスで線を描く (描き方「くっきり」。docs/s1-renderer.md)。SDK には触らない (画像を受け取って描き込むだけ)
+// 本体の D3D11 デバイスで線を描く (描き方「くっきり」は docs/s1-renderer.md、「やわらか」は docs/s7-soft-deform.md)。SDK には触らない (画像を受け取って描き込むだけ)
 //
 // 本体の状態を壊さないように、ID3D11DeviceContext1::SwapDeviceContextState で状態を丸ごと入れ替えてから描き、元に戻す
 // (yumditto/AviUtl2_Element3D plugin/render/d3d_renderer.cpp (024efc0) と同じ方法。実機で動いた実績がある)
@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "stroke/gradient.hpp"
+#include "stroke/soft_shape.hpp"
 #include "stroke/space_cover.hpp"
 #include "stroke/space_mesh.hpp"
 #include "stroke/stroke_mesh.hpp"
@@ -43,10 +44,21 @@ enum class Blend : std::uint32_t {
     Inside = 3,  // 線を、元の画像の不透明な所だけに
 };
 
+// 描き方「やわらか」(docs/s7-soft-deform.md)。どれも 0〜1。色相だけは 1 = 1 周
+struct SoftLook {
+    float blur = 1;             // ぼかし
+    float inner = 1;            // 内部 (芯の濃さ)
+    float thin_hue = 0;         // 薄い所の色相
+    float thin_saturation = 0;  // 薄い所の彩度
+    float dense_light = 0;      // 濃い所の明るさ
+    bool operator==(const SoftLook&) const = default;
+};
+
 struct DrawParams {
     const StrokeMesh* mesh = nullptr;
     const SpaceMesh* space = nullptr;  // 立体の線 (docs/s6-3d.md)。あれば mesh の代わりに描く。原点は、画面の (0, 0) の場所になる
     StrokeStyle style;             // mesh を作ったときと同じもの
+    SoftLook soft;                 // style.soft のときだけ使う
     const Ramp* ramp = nullptr;    // 色の表
     expand::ColorLook color{expand::kColorAlong, 0, 0, 1, 0, 0, static_cast<expand::uint>(kRampCells), 1};
     float opacity = 1;
@@ -99,6 +111,7 @@ private:
 
     bool ensure(ID3D11Device* device, std::wstring& error);
     HRESULT ensure_surface(int width, int height, std::wstring& note);
+    HRESULT ensure_soft_surface(int width, int height);
     HRESULT draw_depth(const SpaceMesh& space, const DrawParams& params, int width, int height);
     HRESULT fill(List& list, const void* data, std::size_t count, std::size_t stride);
     HRESULT set_constants(ID3D11Buffer* buffer, const void* data, std::size_t size);
@@ -106,8 +119,8 @@ private:
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext1> context_;
     ComPtr<ID3DDeviceContextState> state_;  // 自前の状態
-    ComPtr<ID3D11VertexShader> mesh_vs_, space_vs_, cover_vs_, resolve_vs_, alpha_vs_;
-    ComPtr<ID3D11PixelShader> mesh_ps_, cover_ps_, resolve_ps_, mix_ps_, alpha_ps_;
+    ComPtr<ID3D11VertexShader> mesh_vs_, space_vs_, cover_vs_, soft_vs_, soft_space_vs_, resolve_vs_, alpha_vs_;
+    ComPtr<ID3D11PixelShader> mesh_ps_, cover_ps_, soft_ps_, soft_cover_ps_, resolve_ps_, mix_ps_, soft_resolve_ps_, soft_mix_ps_, alpha_ps_;
     ComPtr<ID3D11Buffer> mesh_constants_, resolve_constants_;
     ComPtr<ID3D11RasterizerState> raster_;
     ComPtr<ID3D11DepthStencilState> newer_copy_, behind_, no_depth_;
@@ -121,6 +134,11 @@ private:
     ComPtr<ID3D11ShaderResourceView> color_view_;
     ComPtr<ID3D11DepthStencilView> depth_;
     int surface_width_ = 0, surface_height_ = 0, samples_ = 0;
+
+    // 「やわらか」の描き込み先 (1 画素に 1 点)。使い回す
+    ComPtr<ID3D11RenderTargetView> soft_color_;
+    ComPtr<ID3D11ShaderResourceView> soft_color_view_;
+    int soft_width_ = 0, soft_height_ = 0;
 
     // 元の画像の写しと、その不透明度。足りなくなったら大きくする
     struct Captured {

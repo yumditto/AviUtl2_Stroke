@@ -3,12 +3,14 @@
 # 元: yumditto/AviUtl2_Element3D plugin/render/shaders.cmake (024efc0)。一覧と名前を変え、core と共用のファイルを読めるようにした
 
 # shaders/ の .hlsl。#include されるだけのものも入れる
-# stroke_expand と stroke_color は core の C++ と共用なので、core/include/stroke/ にある
+# stroke_expand・stroke_color・soft_shape は core の C++ と共用なので、core/include/stroke/ にある
 set(_shader_files
   stroke_expand
   stroke_color
+  soft_shape
   stroke_alpha
   stroke_mesh
+  stroke_soft
   stroke_resolve)
 set(_shared_dir ${PROJECT_SOURCE_DIR}/core/include/stroke)
 foreach(_name IN LISTS _shader_files)
@@ -27,9 +29,15 @@ set(_shader_variants
   "stroke_mesh|vscover|vs_5_0"
   "stroke_mesh|psmain|ps_5_0"
   "stroke_mesh|pscover|ps_5_0"
+  "stroke_soft|vssoft|vs_5_0"
+  "stroke_soft|vssoftspace|vs_5_0"
+  "stroke_soft|pssoft|ps_5_0"
+  "stroke_soft|pssoftcover|ps_5_0"
   "stroke_resolve|vsmain|vs_5_0"
   "stroke_resolve|psmain|ps_5_0"
   "stroke_resolve|psmix|ps_5_0"
+  "stroke_resolve|pssoft|ps_5_0"
+  "stroke_resolve|pssoftmix|ps_5_0"
 )
 
 # --- .hlsl を C++ の文字列として埋め込む (実行時にコンパイルするとき用) ---

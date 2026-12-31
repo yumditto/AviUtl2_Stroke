@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "stroke/soft_shape.hpp"
 #include "stroke/space.hpp"
 #include "stroke/stroke_mesh.hpp"
 
@@ -158,7 +159,7 @@ public:
     void add(const FlatContour& line, const SpaceLine* space) {
         std::vector<P> pts = prepare(line, space);
         if (pts.empty()) return;
-        if (pts.size() == 1 && style_.start == Cap::Butt && style_.end == Cap::Butt) return;  // 長さの無い線
+        if (pts.size() == 1 && !style_.soft && style_.start == Cap::Butt && style_.end == Cap::Butt) return;  // 長さの無い線
         const uint base = static_cast<uint>(mesh.nodes.size());
         for (const P& p : pts) {
             Node n{};
@@ -185,7 +186,13 @@ public:
         const bool cut_start = space && space->cut_start, cut_end = space && space->cut_end;
         if constexpr (kSpace) {
             open_section(pts.front());
-            sum_turns(pts);
+            if (!style_.soft) sum_turns(pts);
+        }
+        if (style_.soft) {
+            measure_folds(pts, base, line.closed);
+            add_soft(pts, base, line.closed, cut_start, cut_end);
+            if constexpr (kSpace) close_section();
+            return;
         }
         if (!line.closed && !cut_start) cap(base, pts.front(), true);
         for (uint i = 0; i < last; ++i) {
@@ -209,6 +216,11 @@ public:
     }
 
     StrokeMesh finish(const StrokeStyle& style) {
+        if (style_.soft) {
+            mesh.pieces = std::move(pieces_);
+            measure(style);
+            return std::move(mesh);
+        }
         // 線の終わりの方を先に描く (先に描いたものが手前に残る)。1px より細くて薄い所は、濃い所を隠さないように後へ回す
         std::reverse(pieces_.begin(), pieces_.end());
         const auto strength = [&](const Piece& p) {
@@ -276,7 +288,7 @@ private:
     }
     void next_section(const std::vector<P>& pts, std::size_t i) {
         const double length = sections.back().length;
-        if (length < section_length || (length < section_length * 8.0 && bends_near(pts, i))) return;
+        if (length < section_length || (!style_.soft && length < section_length * 8.0 && bends_near(pts, i))) return;
         close_section();
         open_section(pts[i]);
     }
@@ -329,7 +341,8 @@ private:
     // 前後の区間を、縁の 1 点でつなぐ (なめらかな所) か、角として間を埋めるかを決める
     void connect(P& p) const {
         const double turn = std::atan2(cross(p.in, p.out), dot(p.in, p.out));
-        const double tilt = style_.pen == Pen::Round ? tilt_angle(p.slope_in) - tilt_angle(p.slope_out) : 0.0;
+        // 「やわらか」の縁は、太さの変わり方で傾けない
+        const double tilt = style_.pen == Pen::Round && !style_.soft ? tilt_angle(p.slope_in) - tilt_angle(p.slope_out) : 0.0;
         const double bend = std::abs(turn) + std::abs(tilt);
         if (!p.round && bend < 0.1 && p.radius() * p.zoom * spread_ * bend * bend / 8.0 <= tolerance_ * 0.5) {
             const Dir d{p.in.x + p.out.x, p.in.y + p.out.y};
@@ -342,6 +355,50 @@ private:
     }
 
     void push(const Piece& p) { pieces_.push_back(p); }
+
+    // 角から、線がほぼまっすぐに続く長さ (前と後の短い方)。鋭い角の内側では、2 つの区間がこの長さまで重なる
+    void measure_folds(const std::vector<P>& pts, uint base, bool closed) {
+        const std::size_t n = pts.size();
+        const auto straight = [&](std::size_t i, bool forward) {
+            const double most = pts[i].radius() * 40.0;  // これより先では、鋭い角でも重ならない
+            const Dir way = forward ? pts[i].out : pts[i].in;
+            double length = 0.0;
+            for (std::size_t k = 0; k + 1 < n && length < most; ++k) {
+                if (forward ? i + 1 >= n : i == 0) {
+                    if (!closed) break;
+                    i = forward ? 0 : n - 1;
+                }
+                const std::size_t next = forward ? i + 1 : i - 1;
+                if (dot(way, forward ? pts[next].in : pts[next].out) < 0.94) break;
+                length += std::abs(pts[next].s - pts[i].s);
+                if (dot(way, forward ? pts[next].out : pts[next].in) < 0.94) break;
+                i = next;
+            }
+            return length;
+        };
+        for (std::size_t i = 0; i < n; ++i) {
+            mesh.nodes[base + i].slope_in = pts[i].corner ? static_cast<float>(std::min(straight(i, false), straight(i, true))) : 0.0f;
+        }
+    }
+
+    // 「やわらか」の部品。1 区間に 1 つ
+    void add_soft(const std::vector<P>& pts, uint base, bool closed, bool cut_start, bool cut_end) {
+        const std::size_t count = std::max<std::size_t>(pts.size() - 1, 1);
+        const auto end = [&](const P& p, bool at_end, bool cut, uint round, uint hard) { return at_end ? (cut ? hard : round) : p.corner ? round | hard : 0u; };
+        for (std::size_t i = 0; i < count; ++i) {
+            const std::size_t next = std::min(i + 1, pts.size() - 1);  // 点だけの線では、同じ点
+            Piece body{};
+            body.kind = expand::kBody | end(pts[i], !closed && i == 0, cut_start, expand::kSoftRoundA, expand::kSoftHardA) |
+                        end(pts[next], !closed && i + 1 == count, cut_end, expand::kSoftRoundB, expand::kSoftHardB);
+            body.node = base + static_cast<uint>(i);
+            body.next = base + static_cast<uint>(next);
+            push(body);
+            if constexpr (kSpace) {
+                run_section(pts[i], pts[next]);
+                if (i + 1 < count) next_section(pts, i + 1);
+            }
+        }
+    }
 
     // from の向きから sweep だけ回って to の向きまでの扇形。radius = 画面での半径
     void arc(uint node, double radius, uint from, uint to, double sweep) {

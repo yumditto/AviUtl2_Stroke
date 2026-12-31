@@ -31,6 +31,15 @@ Hide hides[] = {
     {L"トリム::ずらし", L"トリム::順番", kEqual, static_cast<int>(OrderMode::Together)},
     {L"トリム::シード", L"トリム::順番", kOther, static_cast<int>(OrderMode::Random)},
 };
+// 「やわらか」では、端と角はいつも丸い
+constexpr wchar_t kDraw[] = L"描き方";
+constexpr int kSoft = static_cast<int>(DrawStyle::Soft);
+Hide soft_hides[] = {
+    {L"始点の端", kDraw, kEqual, kSoft},           {L"終点の端", kDraw, kEqual, kSoft},           {L"角", kDraw, kEqual, kSoft},
+    {L"角の限界", kDraw, kEqual, kSoft},           {L"破線::端", kDraw, kEqual, kSoft},           {L"やわらか", kDraw, kOther, kSoft},
+    {L"やわらか::ぼかし", kDraw, kOther, kSoft},   {L"やわらか::内部", kDraw, kOther, kSoft},     {L"やわらか::薄い所の色相", kDraw, kOther, kSoft},
+    {L"やわらか::薄い所の彩度", kDraw, kOther, kSoft}, {L"やわらか::濃い所の明るさ", kDraw, kOther, kSoft},
+};
 Hide space_hide{L"3D::帯の向き", L"ペン", kEqual, static_cast<int>(PenChoice::Ball)};
 
 StrokeStyle stroke_style(const LookItems& i, const Values& v) {
@@ -78,6 +87,13 @@ Look LookItems::read(const Values& v) const {
     l.style = stroke_style(*this, v);
     l.layout = layout_params(*this, v);
     l.layout.dash = repeat.dash_params(v, l.style);
+    if (soft()) {
+        l.style.soft = true;
+        l.style.start = l.style.end = Cap::Round;
+        l.style.join = Join::Round;
+        l.style.miter_limit = 1.0f;
+        l.layout.dash.start_cap = l.layout.dash.end_cap = true;
+    }
     if (l.style.pen == Pen::Flat) l.ribbon = {true, v(twist_start_item), v(twist_end_item)};
     if (with_space_) {
         l.facing = pen_item.value == static_cast<int>(PenChoice::Ball) ? Facing::Camera : static_cast<Facing>(std::clamp(space.facing_item.value, 0, 2));
@@ -144,6 +160,10 @@ std::wstring LookItems::label(const Look& look) const {
                             width_mode_list[static_cast<int>(look.layout.width.mode)].name, space_pen_list[std::clamp(pen_item.value, 0, 2)].name, look.ribbon.start,
                             look.ribbon.end, cap_list[static_cast<int>(style.start)].name, cap_list[static_cast<int>(style.end)].name,
                             join_list[static_cast<int>(style.join)].name, style.miter_limit, trim_start_item.value, trim_end_item.value, trim_offset_item.value);
+    if (style.soft) {
+        s += format(L" 描き方=やわらか(ぼかし=%.1f 内部=%.1f 薄い所=%.1f/%.1f 濃い所=%.1f)", soft_blur_item.value, soft_inner_item.value, soft_hue_item.value,
+                    soft_saturation_item.value, soft_light_item.value);
+    }
     const Order& order = look.layout.order;
     if (order.mode != OrderMode::Together) {
         s += format(L"(%ls %ls %.0f%% %u)", order_list[static_cast<int>(order.mode)].name, order_unit_list[static_cast<int>(order.unit)].name, order.shift * 100, order.seed);
@@ -170,7 +190,8 @@ std::wstring LookItems::color_label(const Gradient& g) const {
 
 void LookItems::add_to(std::vector<void*>& items) {
     items.insert(items.end(), {
-        &group_line, &width_item, &pen_item, &twist_start_item, &twist_end_item, &start_cap_item, &end_cap_item, &join_item, &miter_limit_item, &opacity_item,  //
+        &group_line, &draw_style_item, &width_item, &pen_item, &twist_start_item, &twist_end_item, &start_cap_item, &end_cap_item, &join_item, &miter_limit_item, &opacity_item,  //
+        &group_soft, &soft_blur_item, &soft_inner_item, &soft_hue_item, &soft_saturation_item, &soft_light_item,                                             //
         &group_width, &width_mode_item, &width_start_item, &width_middle_item, &width_middle_at_item, &width_end_item,                                         //
         &width_profile_item, &width_along_item,                                                                                                               //
         &group_color, &color_item, &color_even_item, &color_basis_item, &color_offset_item, &color_repeat_item, &color_mirror_item,                            //
@@ -185,6 +206,7 @@ void LookItems::add_to(std::vector<void*>& items) {
 void LookItems::add_hides(std::vector<void*>& items) {
     repeat.add_hides(items);
     for (Hide& h : hides) items.push_back(&h);
+    for (Hide& h : soft_hides) items.push_back(&h);
     if (with_space_) items.push_back(&space_hide);
 }
 
