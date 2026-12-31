@@ -407,6 +407,43 @@ void space_scenes(FakeHost& host) {
         }
     }
 
+    // --- 閉じた線の色のつなぎ目: 「ミラー」「ループ」では色がつながるので、線の一部が隠れていても、つなぎ目に別の色が出ない ---
+    p.reset();
+    p.select(L"種類") = 1;
+    p.select(L"図形") = static_cast<int>(ShapeKind::Circle);
+    p.track(L"太さ") = 40;
+    set_colors(p.color(), {{0xffff00}, {0xff0000}});
+    p.select(L"色::補間") = static_cast<int>(ColorMix::Srgb);
+    p.track(L"リピーター::数") = 5;
+    p.track(L"リピーター::平行") = 0;
+    p.track(L"リピーター::Z") = 80;
+    for (const int join : {0, 1}) {  // ミラー・ループ
+        p.tick(L"色::ミラー") = join == 0;
+        p.tick(L"色::ループ") = join == 1;
+        for (const int facing : {0, 1, 2}) {
+            p.select(L"3D::帯の向き") = facing;
+            for (const int size : {500, 1800}) {  // 全部が画面に入る円と、下がはみ出す円
+                p.track(L"幅") = p.track(L"高さ") = size;
+                space.reset();
+                orbit(space, 0, 20);
+                space.own.y = size > 1000 ? 700.0f : 0.0f;
+                screen = room.shoot();
+                int seen = 0, wrong = 0;
+                for (int y = 0; y < 540; ++y) {
+                    for (int x = 930; x < 990; ++x) {
+                        const Pixel& c = screen.at(x, y);
+                        if (c.a < 0.99f) continue;
+                        ++seen;
+                        wrong += c.g < 0.8f ? 1 : 0;
+                    }
+                }
+                std::printf("色のつなぎ目 (%s、帯の向き %d、円 %d): %d 画素、違う色 %d\n", join == 0 ? "ミラー" : "ループ", facing, size, seen, wrong);
+                check(seen > 2000 && wrong == 0, "閉じた線のつなぎ目に、違う色が %d 画素出る (%s、帯の向き %d、円 %d)", wrong, join == 0 ? "ミラー" : "ループ", facing, size);
+                if (facing == 0) save_screen(screen, (std::wstring(L"99_seam_") + (join == 0 ? L"mirror_" : L"loop_") + std::to_wstring(size) + L".png").c_str(), 0, 0, 1920, 1080);
+            }
+        }
+    }
+
     // --- 後ろに付けたフィルタ効果: 画像が広がっても・切れても、線の場所は変わらない ---
     p.reset();
     space.reset();

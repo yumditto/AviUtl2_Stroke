@@ -229,6 +229,7 @@ std::vector<Run> visible_runs(const FlatContour& line, const View& view, const S
     if (std::all_of(all.begin(), all.end(), seen)) return {{std::move(all), line.closed}};
     if (line.closed) {  // 隠れている点から始まるように回す (初めと終わりの同じ点は 1 つにする)
         const auto first = std::find_if_not(all.begin(), all.end(), seen);
+        all.front().p.at_in = all.back().p.at_in;  // 閉じ目では、入る側の色の位置だけが違う
         all.pop_back();
         if (first != all.end()) std::rotate(all.begin(), first, all.end());
         all.push_back(all.front());

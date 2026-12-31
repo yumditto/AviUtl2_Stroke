@@ -623,6 +623,34 @@ TEST_CASE("画面の外の線を作らなくても、画面の中は変わらな
     }
 }
 
+TEST_CASE("閉じた線の一部が隠れても、つなぎ目の色の位置は変わらない") {
+    const std::vector<FlatContour> ring = lay_out(flatten({make_shape({ShapeKind::Circle, 1000, 1000})}, 0.05, 12), Layout{}, 12, 0.05);
+    REQUIRE(ring.size() == 1);
+    REQUIRE(ring[0].closed);
+    const View view = orbit(35, -20).shifted(480, 270);
+    SpaceLook all, off_screen, faded;
+    off_screen.half = 12;
+    off_screen.screen = {0, -500, 960, 500};  // 下が画面の外
+    off_screen.reach = 3;
+    faded.fade_near = {view.w.k - 50, view.w.k};
+    for (const Facing facing : {Facing::Plane, Facing::Camera, Facing::Ribbon}) {
+        for (SpaceLook* look : {&all, &off_screen, &faded}) {
+            look->facing = facing;
+            const std::vector<SpaceLine> lines = project(ring, view, *look);
+            CAPTURE(static_cast<int>(facing));
+            REQUIRE(!lines.empty());
+            CHECK(lines[0].line.closed == (look == &all));
+            for (const SpaceLine& line : lines) {
+                const std::vector<FlatPoint>& p = line.line.points;
+                for (std::size_t i = 1; i < p.size(); ++i) {
+                    CHECK(p[i].at_in > p[i - 1].at_out);  // 線に沿って増えるだけ
+                    CHECK(p[i].at_in - p[i - 1].at_out < 0.05);
+                }
+            }
+        }
+    }
+}
+
 TEST_CASE("本体に渡す板は、線の全部を 1 回ずつ覆い、奥行きが線と合う") {
     const std::vector<FlatContour> ring = flatten({make_shape({ShapeKind::Star, 420, 420, 5, 0, 45})}, 0.02, 12);
     StrokeStyle style;
