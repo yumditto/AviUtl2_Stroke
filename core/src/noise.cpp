@@ -1,61 +1,50 @@
 #include "stroke/noise.hpp"
 
+#include <array>
 #include <cmath>
 
 namespace stroke {
 
 namespace {
 
-std::uint64_t mixed(std::uint64_t z) {
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-    return z ^ (z >> 31);
-}
+// 立方体の 12 本の辺の真ん中へ向かう向き (Ken Perlin の改良版と同じ)
+constexpr std::array<std::array<double, 3>, 12> kEdges{{{1, 1, 0}, {-1, 1, 0}, {1, -1, 0}, {-1, -1, 0}, {1, 0, 1}, {-1, 0, 1}, {1, 0, -1}, {-1, 0, -1}, {0, 1, 1}, {0, -1, 1}, {0, 1, -1}, {0, -1, -1}}};
 
 double fade(double t) { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0); }
 double lerp(double a, double b, double t) { return a + (b - a) * t; }
 
-// 格子の点から (x, y, z) だけ離れた所の値。向きは、立方体の 12 本の辺の真ん中へ向かうもの (Ken Perlin の改良版と同じ)
-double corner(std::uint64_t key, std::int64_t ix, std::int64_t iy, std::int64_t iz, double x, double y, double z) {
-    const std::uint64_t h = mixed(mixed(mixed(key + static_cast<std::uint64_t>(ix)) + static_cast<std::uint64_t>(iy)) + static_cast<std::uint64_t>(iz));
-    switch (h % 12) {
-        case 0: return x + y;
-        case 1: return y - x;
-        case 2: return x - y;
-        case 3: return -x - y;
-        case 4: return x + z;
-        case 5: return z - x;
-        case 6: return x - z;
-        case 7: return -x - z;
-        case 8: return y + z;
-        case 9: return z - y;
-        case 10: return y - z;
-        default: return -y - z;
-    }
-}
-
 }  // namespace
 
-double smooth_noise(std::uint32_t seed, std::uint32_t kind, double x, double y, double z) {
-    // 格子の点の上はいつも 0 になるので、模様ごとに格子をずらす
-    x += noise(seed, 0, kind * 3);
-    y += noise(seed, 0, kind * 3 + 1);
-    z += noise(seed, 0, kind * 3 + 2);
+NoiseField::NoiseField(std::uint32_t seed) : key_(noise_bits(seed, 1, 0)), x_(noise(seed, 0, 0)), y_(noise(seed, 0, 1)), z_(noise(seed, 0, 2)) {}
+
+NoiseField::Value NoiseField::at(double x, double y, double z) const {
+    // 格子の点の上はいつも 0 になるので、シードごとに格子をずらす
+    x += x_;
+    y += y_;
+    z += z_;
     const double fx = std::floor(x), fy = std::floor(y), fz = std::floor(z);
-    const auto ix = static_cast<std::int64_t>(fx), iy = static_cast<std::int64_t>(fy), iz = static_cast<std::int64_t>(fz);
+    const auto cell = [](double v) { return static_cast<std::uint64_t>(static_cast<std::int64_t>(v)); };
+    const std::uint64_t base = key_ + cell(fx) * 0x9E3779B97F4A7C15ull + cell(fy) * 0xC2B2AE3D27D4EB4Full + cell(fz) * 0x165667B19E3779F9ull;
     x -= fx;
     y -= fy;
     z -= fz;
-    const std::uint64_t key = mixed((static_cast<std::uint64_t>(seed) << 32 | kind) + 0x9E3779B97F4A7C15ull);
     const double u = fade(x), v = fade(y), w = fade(z);
-    double level[2];
-    for (int k = 0; k < 2; ++k) {
-        const double dz = z - k;
-        const double top = lerp(corner(key, ix, iy, iz + k, x, y, dz), corner(key, ix + 1, iy, iz + k, x - 1, y, dz), u);
-        const double bottom = lerp(corner(key, ix, iy + 1, iz + k, x, y - 1, dz), corner(key, ix + 1, iy + 1, iz + k, x - 1, y - 1, dz), u);
-        level[k] = lerp(top, bottom, v);
+    double first[8], second[8];
+    for (unsigned k = 0; k < 8; ++k) {
+        const unsigned i = k & 1u, j = k >> 1 & 1u, l = k >> 2;
+        const std::uint64_t h = noise_mix(base + i * 0x9E3779B97F4A7C15ull + j * 0xC2B2AE3D27D4EB4Full + l * 0x165667B19E3779F9ull);
+        const double dx = x - i, dy = y - j, dz = z - l;
+        const auto toward = [&](std::uint64_t bits) {
+            const std::array<double, 3>& g = kEdges[static_cast<std::size_t>((bits & 0xFFFFFFull) * 12u >> 24)];
+            return g[0] * dx + g[1] * dy + g[2] * dz;
+        };
+        first[k] = toward(h);
+        second[k] = toward(h >> 32);
     }
-    return lerp(level[0], level[1], w) * 1.6;  // そのままでは小さめなので、山の高さが 1 くらいになるようにする
+    const auto blend = [&](const double* c) {
+        return lerp(lerp(lerp(c[0], c[1], u), lerp(c[2], c[3], u), v), lerp(lerp(c[4], c[5], u), lerp(c[6], c[7], u), v), w) * 1.6;  // そのままでは小さめなので、山の高さが 1 くらいになるようにする
+    };
+    return {blend(first), blend(second)};
 }
 
 }  // namespace stroke

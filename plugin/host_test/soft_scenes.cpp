@@ -1,5 +1,6 @@
 // S7 の場面: 描き方「やわらか」(docs/s7-soft-deform.md)
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <vector>
 
@@ -183,27 +184,81 @@ void layers(FakeHost& host, Panel& p) {
     set_colors(p.color(), {{0x2080ff, 0}, {0xc040ff, 100}});
     save(host.render(), L"115_soft_leaf.png");
 
-    // タイルに分けても同じ絵
+    // タイルや命令に分けても同じ絵 (1 本・同じ形のコピー・形の違うコピー)
     render::Renderer renderer;
     render::DrawReport report;
     const Ramp ramp = make_ramp(Gradient{});
     const StrokeStyle style = soft_style(30);
-    const StrokeMesh mesh = build_mesh(flatten({make_shape({ShapeKind::Star, 700, 500})}, 0.1, 15), style, 0.1);
-    for (const int scale : {1, 2}) {
+    const StrokeMesh one = build_mesh(flatten({make_shape({ShapeKind::Star, 700, 500})}, 0.1, 15), style, 0.1);
+    std::vector<render::Copy> copies(5);
+    for (std::size_t i = 0; i < copies.size(); ++i) {
+        const float a = static_cast<float>(i) * 0.3f;
+        copies[i].turn[0] = copies[i].turn[3] = std::cos(a);
+        copies[i].turn[1] = -std::sin(a);
+        copies[i].turn[2] = std::sin(a);
+        copies[i].opacity = 0.7f;
+    }
+    StrokeMesh each;
+    merge_meshes(each, std::vector<StrokeMesh>(copies.size(), one));
+    for (int kind = 0; kind < 3; ++kind) {
         render::DrawParams params;
         params.ramp = &ramp;
         params.style = style;
         params.soft.inner = 0.7f;
-        params.scale = scale;
+        params.scale = kind == 0 ? 2 : 1;
+        params.separate = kind == 2;
+        if (kind > 0) params.copies = copies;
+        const StrokeMesh& mesh = kind == 2 ? each : one;
         renderer.max_tile = 2048;
+        renderer.pixels_per_draw = 5e8;
         const Frame whole = render_direct(host, renderer, mesh, params, report);
+        const int draws = report.draws;
         renderer.reset();
         renderer.max_tile = 128;
         const Frame split = render_direct(host, renderer, mesh, params, report);
         const Difference d = differ(whole, split);
-        check(whole.ok && split.ok && report.tiles > 20 && d.worst < 0.004f, "タイルに分けると絵が変わる (最大 %.4f、タイル %d 枚)", static_cast<double>(d.worst), report.tiles);
+        check(whole.ok && draws == 1 && split.ok && report.tiles > 20 && d.worst < 0.004f, "タイルに分けると絵が変わる (%d: 最大 %.4f、タイル %d 枚)", kind, static_cast<double>(d.worst), report.tiles);
+        renderer.reset();
+        renderer.max_tile = 2048;
+        renderer.pixels_per_draw = 20000;
+        const Frame bits = render_direct(host, renderer, mesh, params, report);
+        check(bits.ok && report.draws >= 5 && differ(whole, bits).worst == 0.0f, "命令に分けると絵が変わる (%d: 最大 %.4f、命令 %d 回)", kind, static_cast<double>(differ(whole, bits).worst),
+              report.draws);
         renderer.reset();
     }
+}
+
+void extremes(FakeHost& host, Panel& p) {
+    // 大きすぎる値・小さすぎる値でも、落ちずに描く
+    struct Case {
+        const char* name;
+        std::vector<std::pair<const wchar_t*, double>> values;
+    };
+    const Case cases[] = {
+        {"太さ 2000", {{L"太さ", 2000}}},
+        {"太さ 0", {{L"太さ", 0}}},
+        {"1000 本", {{L"リピーター::数", 1000}, {L"リピーター::回転", 0.36}}},
+        {"数えられない値", {{L"やわらか::ぼかし", NAN}, {L"やわらか::内部", NAN}, {L"やわらか::薄い所の色相", INFINITY}, {L"やわらか::濃い所の明るさ", NAN}}},
+        {"項目の範囲の外", {{L"やわらか::ぼかし", -50}, {L"やわらか::内部", 900}, {L"やわらか::薄い所の彩度", 900}, {L"やわらか::濃い所の明るさ", 900}}},
+        {"細かい波", {{L"変形::波の高さ", 2000}, {L"変形::波の周期", 4}, {L"太さ", 200}}},
+        {"強い変形", {{L"変形::曲げ", 3600}, {L"変形::ノイズ", 2000}, {L"変形::細かさ", 1000}, {L"変形::ねじれ", 3600}}},
+        {"変形の数えられない値", {{L"変形::曲げ", NAN}, {L"変形::ノイズ", INFINITY}, {L"変形::細かさ", 0}, {L"変形::波の高さ", 5}, {L"変形::波の周期", NAN}, {L"変形::波の移動", INFINITY}}},
+        {"強くなっていくコピー", {{L"変形::波の高さ", 50}, {L"リピーター::数", 200}, {L"リピーター::変形", 200}, {L"リピーター::波の移動", NAN}}},
+    };
+    for (const Case& c : cases) {
+        p.reset();
+        p.select(L"描き方") = kSoft;
+        p.select(L"3D::3D配置") = static_cast<int>(Placement::Off);
+        for (const auto& [name, value] : c.values) p.track(name) = value;
+        const auto t0 = std::chrono::steady_clock::now();
+        const Frame f = host.render();
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        bool sane = true;
+        for (const Pixel& x : f.picture.pixels) sane = sane && std::isfinite(x.a + x.r + x.g + x.b) && x.a >= 0.0f && x.a <= 1.0f;
+        std::printf("%s: %dx%d %.0f ms\n", c.name, f.picture.width, f.picture.height, ms);
+        check(f.ok && sane, "%s: 描けない", c.name);
+    }
+    p.reset();
 }
 
 void in_space(FakeHost& host, Panel& p) {
@@ -224,13 +279,21 @@ void in_space(FakeHost& host, Panel& p) {
         screen = room.shoot();
         check(!room.frame.ok && space.polygons > 0 && host.warnings.empty(), "「やわらか」を 3D 空間に置けていない (帯の向き %d)", facing);
         double worst = 0;
+        int bad_x = 0, bad_y = 0;
+        Pixel bad, seen;
         for (int y = 0; y < flat.picture.height; ++y) {
             for (int x = 0; x < flat.picture.width; ++x) {
                 const int sx = x + static_cast<int>(std::lround(flat.left())) + 960, sy = y + static_cast<int>(std::lround(flat.top())) + 540;
-                worst = std::max(worst, static_cast<double>(gap(flat.picture.at(x, y), screen.at(sx, sy))));
+                const double off = static_cast<double>(gap(flat.picture.at(x, y), screen.at(sx, sy)));
+                if (off <= worst) continue;
+                worst = off;
+                bad = flat.picture.at(x, y);
+                seen = screen.at(sx, sy);
+                bad_x = sx - 960, bad_y = sy - 540;
             }
         }
-        std::printf("正面の「やわらか」(帯の向き %d): 平らな画像との差は最大 %.4f\n", facing, worst);
+        std::printf("正面の「やわらか」(帯の向き %d): 平らな画像との差は最大 %.4f。(%d, %d) で (%.3f %.3f %.3f %.3f) と (%.3f %.3f %.3f %.3f)\n", facing, worst, bad_x, bad_y, static_cast<double>(bad.r), static_cast<double>(bad.g),
+                    static_cast<double>(bad.b), static_cast<double>(bad.a), static_cast<double>(seen.r), static_cast<double>(seen.g), static_cast<double>(seen.b), static_cast<double>(seen.a));
         check(worst < 0.02, "正面から見た「やわらか」が、平らな画像と %.3f 違う (帯の向き %d)", worst, facing);
     }
 
@@ -367,6 +430,7 @@ void soft_scenes(FakeHost& host) {
     shapes(host, p);
     colors(host, p);
     layers(host, p);
+    extremes(host, p);
     p.reset();
 }
 

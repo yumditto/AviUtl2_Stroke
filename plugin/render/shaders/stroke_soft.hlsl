@@ -96,7 +96,7 @@ float4 pssoft(SoftVarying v) : SV_Target {
     const SoftSpot s = soft_spot(unpacked(v), v.at.xy, soft_blur);
     const float strength = lerp(v.folds.z, v.folds.w, s.forward);
     float at = v.at.z;
-    if (color.basis == COLOR_ALONG) at = lerp(v.colors.x, v.colors.y, s.forward) + v.colors.z * s.past_a + v.colors.w * s.past_b;
+    if (color.basis == COLOR_ALONG) at = lerp(v.colors.x, v.colors.y, s.beyond) + v.colors.z * s.past_a + v.colors.w * s.past_b;
     at = saturate(at);
     const float4 c = line_color(at, length(float2(ddx(at), ddy(at))), v.copy.y, v.copy.z);
     const float alpha = c.a > 0.0 ? soft_alpha(s, soft_inner * strength * v.copy.x * c.a) : 0.0;

@@ -159,6 +159,33 @@ std::vector<CopyArea> copy_areas(const DrawParams& p, std::span<const Copy> copi
 constexpr std::size_t kCopiesPerDraw = 100;
 // 立体の線では、1 回の命令で描く部品の数
 constexpr std::size_t kPiecesPerDraw = 50000;
+// 「やわらか」の部品が塗る画素の数の見積もりを、初めから足していったもの (部品の数 + 1 個)。scale = 絵の細かさ、most = 1 つの部品が塗る上限
+std::vector<double> soft_loads(const DrawParams& p, double scale, double most) {
+    const SpaceMesh* const space = p.space;
+    const std::vector<expand::Node>& nodes = space ? space->nodes : p.mesh->nodes;
+    const std::vector<expand::Piece>& pieces = space ? space->pieces : p.mesh->pieces;
+    std::vector<double> sums{0.0};
+    sums.reserve(pieces.size() + 1);
+    for (const expand::Piece& piece : pieces) {
+        const expand::Node &a = nodes[piece.node], &b = nodes[piece.next];
+        const double wide = std::max(a.radius, b.radius) + 1.0, length = std::hypot(b.x - a.x, b.y - a.y);
+        double zoom = scale;
+        if (space) {
+            const expand::Place& q = space->places[piece.node];
+            zoom *= std::hypot(q.ux, q.uy, std::hypot(q.vx, q.vy)) / std::max(static_cast<double>(q.w) + space->base_w, 1.0);
+        }
+        sums.push_back(sums.back() + std::min((length * 5.0 + wide) * wide * 2.0 * zoom * zoom, most));
+    }
+    return sums;
+}
+
+// from から、1 回の命令で描く部品の数。most = 残りの数
+std::size_t draw_count(const std::vector<double>& loads, std::size_t from, std::size_t most, double limit) {
+    if (loads.empty()) return most;
+    const auto end = loads.begin() + static_cast<std::ptrdiff_t>(from + most) + 1;
+    const auto over = std::upper_bound(loads.begin() + static_cast<std::ptrdiff_t>(from) + 1, end, loads[from] + limit);
+    return std::clamp(static_cast<std::size_t>(over - loads.begin()) - from - 1, std::size_t{1}, most);
+}
 
 }  // namespace
 
@@ -173,6 +200,7 @@ bool Renderer::ensure(ID3D11Device* device, std::wstring& error) {
     }
     Renderer r;
     r.max_tile = max_tile;
+    r.pixels_per_draw = pixels_per_draw;
     // シェーダの全部
     struct Entry {
         const char *file, *entry;
@@ -515,11 +543,13 @@ HRESULT Renderer::draw_depth(const SpaceMesh& space, const DrawParams& params, i
     m.cover_band = expand::kCoverBand;
     // 透けない線では、少しだけ覆う画素も、手前の線の板で塗る。「やわらか」では、芯の 1/4 より濃い所を、その線の画素とみなす
     m.cover_least = soft ? 0.25f : expand::cover_share(params.opaque ? -0.48f : 0.0f);
-    for (std::size_t from = 0; from < space.pieces.size() && SUCCEEDED(hr); from += kPiecesPerDraw) {
-        const std::size_t count = std::min(space.pieces.size() - from, kPiecesPerDraw);
+    const std::vector<double> loads = soft ? soft_loads(params, 1.0, static_cast<double>(width) * height) : std::vector<double>();
+    for (std::size_t from = 0, count = 0; from < space.pieces.size() && SUCCEEDED(hr); from += count) {
+        count = draw_count(loads, from, std::min(space.pieces.size() - from, kPiecesPerDraw), pixels_per_draw);
         m.first_piece = static_cast<std::uint32_t>(from);
         hr = set_constants(mesh_constants_.Get(), &m, sizeof(m));
         if (SUCCEEDED(hr)) ctx->Draw(static_cast<UINT>(count) * vertices, 0);
+        if (soft && count < space.pieces.size()) ctx->Flush();
     }
     if (FAILED(hr)) return hr;
     const D3D11_BOX all{0, 0, 0, static_cast<UINT>(width), static_cast<UINT>(height), 1};
@@ -633,6 +663,12 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
         const bool split = width > tile || height > tile;
         const std::vector<Rect> rects = split && !space && params.copies.empty() ? piece_rects(params) : std::vector<Rect>();
         const std::vector<CopyArea> areas = copies.size() > 1 && !space && (split || params.separate) ? copy_areas(params, copies) : std::vector<CopyArea>();
+        const std::vector<double> loads = soft ? soft_loads(params, scale, static_cast<double>(std::min(width, tile)) * std::min(height, tile)) : std::vector<double>();
+        // 同じ形のコピーを何本ずつ描くか
+        double largest = 1.0;
+        for (const Copy& c : copies) largest = std::max(largest, static_cast<double>(c.scale) * c.scale * std::max(c.width, 1.0f));
+        std::size_t copies_per_draw = kCopiesPerDraw;
+        if (soft && !params.separate) copies_per_draw = static_cast<std::size_t>(std::clamp(pixels_per_draw / std::max(loads.back() * largest, 1.0), 1.0, static_cast<double>(kCopiesPerDraw)));
         ctx->RSSetState(raster_.Get());
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         for (int top = 0; top < height && SUCCEEDED(hr); top += tile) {
@@ -702,7 +738,7 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                 // 立体の線。濃さ 1 の中身は、手前のもので上書きする。残り (縁の帯と、半透明のもの) は space_mesh.hpp の Overlap を見る
                 for (std::size_t from = 0; space && from < pieces.size() && SUCCEEDED(hr);) {
                     const bool solid = from < space->solid;
-                    const std::size_t count = std::min((solid ? space->solid : pieces.size()) - from, kPiecesPerDraw);
+                    const std::size_t count = draw_count(loads, from, std::min((solid ? space->solid : pieces.size()) - from, kPiecesPerDraw), pixels_per_draw);
                     m.first_piece = static_cast<std::uint32_t>(from);
                     m.depth_look = solid ? space->solid_depth : space->soft_depth;
                     m.base_w = space->base_w;
@@ -714,11 +750,12 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                         ctx->OMSetDepthStencilState((!solid && space->overlap == Overlap::Solid ? behind_ : newer_copy_).Get(), 0);
                     }
                     ctx->Draw(static_cast<UINT>(count) * vertices, 0);
-                    if (pieces.size() > kPiecesPerDraw) ctx->Flush();
+                    ++report.draws;
+                    if (pieces.size() > kPiecesPerDraw || (soft && count < pieces.size())) ctx->Flush();
                     from += count;
                 }
-                for (std::size_t from = begin; !space && from < end && SUCCEEDED(hr); from += kCopiesPerDraw) {
-                    const std::size_t to = std::min(from + kCopiesPerDraw, end);
+                for (std::size_t from = begin; !space && from < end && SUCCEEDED(hr); from += copies_per_draw) {
+                    const std::size_t to = std::min(from + copies_per_draw, end);
                     std::size_t first = 0, count = pieces.size();
                     if (params.separate && !areas.empty()) {
                         count = 0;
@@ -730,11 +767,17 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                     }
                     if (count == 0) continue;
                     m.first_copy = params.separate ? 0 : static_cast<std::uint32_t>(from);
-                    m.first_piece = static_cast<std::uint32_t>(first);
-                    hr = set_constants(mesh_constants_.Get(), &m, sizeof(m));
-                    if (FAILED(hr)) break;
-                    ctx->DrawInstanced(static_cast<UINT>(count) * vertices, params.separate ? 1u : static_cast<UINT>(to - from), 0, 0);
-                    if (end - begin > kCopiesPerDraw) ctx->Flush();
+                    const std::size_t instances = params.separate ? 1 : to - from, last = first + count;
+                    while (first < last && SUCCEEDED(hr)) {
+                        const std::size_t part = instances > 1 ? last - first : draw_count(loads, first, last - first, pixels_per_draw / largest);
+                        m.first_piece = static_cast<std::uint32_t>(first);
+                        hr = set_constants(mesh_constants_.Get(), &m, sizeof(m));
+                        if (FAILED(hr)) break;
+                        ctx->DrawInstanced(static_cast<UINT>(part) * vertices, static_cast<UINT>(instances), 0, 0);
+                        ++report.draws;
+                        if (part < count || end - begin > copies_per_draw) ctx->Flush();
+                        first += part;
+                    }
                 }
                 if (FAILED(hr)) break;
 
@@ -794,8 +837,10 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
 
 void Renderer::reset() {
     const int tile = max_tile;
+    const double pixels = pixels_per_draw;
     *this = Renderer{};
     max_tile = tile;
+    pixels_per_draw = pixels;
 }
 
 }  // namespace stroke::render

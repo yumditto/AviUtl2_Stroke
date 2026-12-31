@@ -70,7 +70,7 @@ Frame frame_of(const std::vector<FlatContour>& lines, bool vertical) {
 
 class Bender {
 public:
-    Bender(const Deform& d, const Frame& frame) : d_(d), frame_(frame) {
+    Bender(const Deform& d, const Frame& frame) : d_(d), frame_(frame), field_(d.seed) {
         if (frame.length <= kTiny) return;
         bend_ = d.bend * kPi / 180.0 / frame.length;
         twist_ = d.twist * kPi / 180.0 / frame.length;
@@ -93,9 +93,9 @@ public:
             q.y -= d.x * by;
         }
         if (d_.noise != 0.0) {
-            const double x = p.x / d_.size, y = p.y / d_.size;
-            q.x += d_.noise * smooth_noise(d_.seed, 0, x, y, d_.moment);
-            q.y += d_.noise * smooth_noise(d_.seed, 1, x, y, d_.moment);
+            const NoiseField::Value by = field_.at(p.x / d_.size, p.y / d_.size, d_.moment);
+            q.x += d_.noise * by.x;
+            q.y += d_.noise * by.y;
         }
         if (bend_ == 0.0 && twist_ == 0.0) return q;
         double along = d_.vertical ? q.y - frame_.center.y : q.x - frame_.center.x, across = d_.vertical ? q.x - frame_.center.x : q.y - frame_.center.y, deep = q.z;
@@ -119,36 +119,40 @@ public:
 private:
     const Deform& d_;
     Frame frame_;
+    NoiseField field_;
     double bend_ = 0, twist_ = 0, cos_ = 1, sin_ = 0;
 };
 
 class Walker {
 public:
-    Walker(const FlatContour& line, const Bender& bender, double period, double tolerance, double radius)
-        : curve_(line), bender_(bender), period_(period), tolerance_(std::max(tolerance, 1e-3)), radius_(std::max(radius, 0.0)) {}
+    // step = これより長い区間は、初めから分けておく長さ
+    Walker(const FlatContour& line, const Bender& bender, double period, double step, double tolerance, double radius)
+        : curve_(line), bender_(bender), period_(period), step_(step), tolerance_(std::max(tolerance, 1e-3)), radius_(std::max(radius, 0.0)) {}
 
-    std::vector<FlatPoint> run(const std::vector<FlatPoint>& pts, bool closed, double step) {
+    std::vector<FlatPoint> run(const std::vector<FlatPoint>& pts, bool closed) {
         const std::size_t last = pts.size() - 1;
         if (last == 0) {
             FlatPoint p = pts[0];
             p.p = place(pts[0].s, pts[0].p);
             return {p};
         }
-        out_.reserve(pts.size());
+        out_.reserve(pts.size() * 2);
+        Sample from;
         for (std::size_t i = 0; i < last; ++i) {
             const FlatPoint &a = pts[i], &b = pts[i + 1];
             a_ = &a;
             b_ = &b;
             nudge_ = std::min(0.01, (b.s - a.s) * 0.25);
             // 角と線の端では、それぞれの側の向きにする。なめらかな所は、両側から同じ向きになる
-            Sample from = ending(i == 0 ? pts[last] : a, a, i > 0 || closed, true, i == 0 ? pts[last - 1] : pts[i - 1], b);
-            from.s = a.s;  // 閉じ目では、線の初めと終わりで s が違う
+            if (i == 0) {
+                from = ending(pts[last], a, closed, true, pts[last - 1], b);
+                from.s = a.s;  // 閉じ目では、線の初めと終わりで s が違う
+                emit(from, a.width, a.twist, a.round);
+            }
             Sample to = ending(b, i + 1 == last ? pts[0] : b, true, i + 1 < last || closed, a, i + 1 == last ? pts[1] : pts[i + 2]);
             to.s = b.s;
-            if (i == 0) emit(from, a.width, a.twist, a.round);
-            const int count = std::max(static_cast<int>(std::ceil((b.s - a.s) / step)), 1);
+            const int count = std::max(static_cast<int>(std::ceil((b.s - a.s) / step_)), 1);
             Sample before = from;
-            before.in = from.out;
             for (int k = 1; k <= count; ++k) {
                 const double s = a.s + (b.s - a.s) * k / count;
                 Sample now = k == count ? to : middle(s);
@@ -157,6 +161,7 @@ public:
                 emit(now, a.width + (b.width - a.width) * t, a.twist + (b.twist - a.twist) * t, k == count && b.round);
                 before = now;
             }
+            from = to;
         }
         if (closed && out_.size() > 1) {
             FlatPoint &a = out_.front(), &z = out_.back();
@@ -217,10 +222,14 @@ private:
     // a から b までの途中の点を足す (a と b は足さない)
     void walk(const Sample& a, const Sample& b, int depth) {
         if (depth >= kMaxDepth || splits_ >= kMostSplits) return;
+        const auto flat = [&](double length, double turn) {
+            return length <= kTiny || (turn <= kMaxTurn && (length * turn + radius_ * turn * turn) / 8.0 <= tolerance_);
+        };
+        // 短い区間では、途中で行って戻ることが無いので、両端だけで決める
+        const bool brief = b.s - a.s <= step_ * 0.5;
+        if (brief && flat(norm(b.p - a.p), angle_between(a.out, b.in))) return;
         const Sample m = middle((a.s + b.s) * 0.5);
-        const double turn = angle_between(a.out, m.in) + angle_between(m.out, b.in), length = norm(m.p - a.p) + norm(b.p - m.p);
-        if (length <= kTiny) return;
-        if (turn <= kMaxTurn && (length * turn + radius_ * turn * turn) / 8.0 <= tolerance_) return;
+        if (!brief && flat(norm(m.p - a.p) + norm(b.p - m.p), angle_between(a.out, m.in) + angle_between(m.out, b.in))) return;
         ++splits_;
         walk(a, m, depth + 1);
         const double t = (m.s - a_->s) / (b_->s - a_->s);
@@ -249,7 +258,7 @@ private:
 
     Curve curve_;
     const Bender& bender_;
-    double period_, tolerance_, radius_;
+    double period_, step_, tolerance_, radius_;
     const FlatPoint *a_ = nullptr, *b_ = nullptr;  // 今の区間
     double nudge_ = 0.01;
     std::size_t splits_ = 0;
@@ -295,8 +304,8 @@ std::vector<FlatContour> deform_lines(const std::vector<FlatContour>& lines, con
     for (const FlatContour& c : lines) all += c.points.empty() ? 0.0 : c.points.back().s;
     // 波の山を飛ばさないように、初めから区切っておく
     double step = 1e30;
-    if (bender.rate() > 0.0) step = std::min(step, 0.5 / bender.rate());
-    if (d.noise != 0.0) step = std::min(step, d.size / 4.0);
+    if (bender.rate() > 0.0) step = std::min(step, 0.25 / bender.rate());
+    if (d.noise != 0.0) step = std::min(step, d.size / 8.0);
     std::vector<FlatContour> out;
     out.reserve(lines.size());
     for (const FlatContour& c : lines) {
@@ -304,9 +313,9 @@ std::vector<FlatContour> deform_lines(const std::vector<FlatContour>& lines, con
         const double length = c.points.back().s;
         double period = d.period;
         if (period > 0.0 && c.closed) period = length / std::max(std::round(length / period), 1.0);
-        const double own = std::max(period > 0.0 ? std::min(step, period / 8.0) : step, all / kMostSteps);
+        const double own = std::max(period > 0.0 ? std::min(step, period / 16.0) : step, all / kMostSteps);
         FlatContour f;
-        f.points = Walker(c, bender, period, tolerance, radius).run(c.points, c.closed, std::max(own, 1e-3));
+        f.points = Walker(c, bender, period, std::max(own, 1e-3), tolerance, radius).run(c.points, c.closed);
         f.closed = c.closed && f.points.size() > 1;
         f.line = c.line;
         f.letter = c.letter;

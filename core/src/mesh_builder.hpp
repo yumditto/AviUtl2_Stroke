@@ -19,6 +19,7 @@ using expand::Piece;
 using expand::uint;
 
 inline constexpr double kPi = std::numbers::pi;
+inline constexpr double kLeastSeam = 0.25;  // 「やわらか」の継ぎ目で分け合う幅の半分の、一番小さい値 (px)
 inline constexpr double kThinRadius = 0.5;  // これより細い線は、この太さのまま薄くする (1px より細い線がちらつかないように)
 
 struct Dir {
@@ -191,12 +192,12 @@ public:
             if (!style_.soft) sum_turns(pts);
         }
         if (style_.soft) {
-            measure_folds(pts, base, line.closed);
             // 元の線の同じ所で切ると、すぐ隣のコピーとの前後が、線の途中で入れ替わらない。長さの違うコピーとも切れ目が合うように、2 の累乗に分ける
             if constexpr (kSpace) {
                 const double count = space->length * depth_zoom / std::max(base_w, 1e-6) / section_length;
                 section_steps_ = std::exp2(std::ceil(std::log2(std::clamp(count, 1.0, 65536.0))));
             }
+            measure_folds(pts, base, line.closed, cut_start, cut_end);
             add_soft(pts, base, line.closed, cut_start, cut_end);
             if constexpr (kSpace) close_section();
             return;
@@ -293,12 +294,20 @@ private:
         while (to + 1 < pts.size() && pts[to + 1].s - pts[i].s < reach) ++to;
         return turns_[to] - turns_[from] > kPi / 3.0;
     }
+    // 「やわらか」の立体の線を、点 i でまとまりに切るか。切れ目に一番近い点で切るので、線を逆にたどるコピーとも、同じ点で切れる
+    bool cuts_at([[maybe_unused]] const std::vector<P>& pts, [[maybe_unused]] std::size_t i) const {
+        if constexpr (kSpace) {
+            if (i == 0 || i + 1 >= pts.size()) return false;
+            const double mark = std::round(pts[i].place * section_steps_), here = std::abs(pts[i].place * section_steps_ - mark);
+            return here <= std::abs(pts[i - 1].place * section_steps_ - mark) && here < std::abs(pts[i + 1].place * section_steps_ - mark);
+        } else {
+            return false;
+        }
+    }
     void next_section(const std::vector<P>& pts, std::size_t i) {
         const double length = sections.back().length;
         if (style_.soft) {
-            // 切れ目に一番近い点で切る。線を逆にたどるコピーとも、同じ点で切れる
-            const double mark = std::round(pts[i].place * section_steps_), here = std::abs(pts[i].place * section_steps_ - mark);
-            if (here > std::abs(pts[i - 1].place * section_steps_ - mark) || here >= std::abs(pts[i + 1].place * section_steps_ - mark)) return;
+            if (!cuts_at(pts, i)) return;
         } else if (length < section_length || (length < section_length * 8.0 && bends_near(pts, i))) {
             return;
         }
@@ -372,7 +381,7 @@ private:
     void push(const Piece& p) { pieces_.push_back(p); }
 
     // 角から、線がほぼまっすぐに続く長さ (前と後の短い方)。鋭い角の内側では、2 つの区間がこの長さまで重なる
-    void measure_folds(const std::vector<P>& pts, uint base, bool closed) {
+    void measure_folds(const std::vector<P>& pts, uint base, bool closed, bool cut_start, bool cut_end) {
         const std::size_t n = pts.size();
         const auto straight = [&](std::size_t i, bool forward) {
             const double most = pts[i].radius() * 40.0;  // これより先では、鋭い角でも重ならない
@@ -391,9 +400,21 @@ private:
             }
             return length;
         };
+        // なめらかな継ぎ目の幅。となりの継ぎ目と、区間の長さより大きく違うと、分け前の合計が 1 からずれるので、少しずつ変える
+        std::vector<double> seam(n);
+        const auto length = [&](std::size_t i) { return pts[i + 1].s - pts[i].s; };
         for (std::size_t i = 0; i < n; ++i) {
-            mesh.nodes[base + i].slope_in = pts[i].corner ? static_cast<float>(std::min(straight(i, false), straight(i, true))) : 0.0f;
+            const double before = i > 0 ? length(i - 1) : closed && n > 1 ? length(n - 2) : 0.0, after = i + 1 < n ? length(i) : closed && n > 1 ? length(0) : 0.0;
+            const bool sharp = pts[i].corner || (i == 0 && cut_start) || (i + 1 == n && cut_end) || cuts_at(pts, i);
+            seam[i] = sharp ? kLeastSeam : std::max(std::max(before, after) * 2.0, kLeastSeam);
         }
+        const auto relax = [&](double& to, double from, double by) { to = std::min(to, from + by * 0.4); };
+        for (int round = 0; round < (closed ? 2 : 1); ++round) {
+            for (std::size_t i = 1; i < n; ++i) relax(seam[i], seam[i - 1], length(i - 1));
+            for (std::size_t i = n - 1; i > 0; --i) relax(seam[i - 1], seam[i], length(i - 1));
+            if (closed && n > 1) seam[0] = seam[n - 1] = std::min(seam[0], seam[n - 1]);
+        }
+        for (std::size_t i = 0; i < n; ++i) mesh.nodes[base + i].slope_in = static_cast<float>(pts[i].corner ? std::min(straight(i, false), straight(i, true)) : seam[i]);
     }
 
     // 「やわらか」の部品。1 区間に 1 つ

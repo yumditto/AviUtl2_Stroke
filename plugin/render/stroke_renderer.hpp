@@ -75,6 +75,7 @@ struct DrawParams {
 
 struct DrawReport {
     int samples = 0;                // MSAA の点の数
+    int draws = 0;  // 線を描く命令の数
     int tiles = 0, drawn_tiles = 0; // 分けた数と、線があって描いた数
     std::uint64_t memory = 0;       // 描くための画像の大きさ (バイト)
     double gpu_ms = -1;             // 測れなければ負
@@ -97,6 +98,8 @@ public:
 
     // 1 回に描く範囲の上限 (縦横、描く画素で)。テストで小さくする
     int max_tile = 2048;
+    // 「やわらか」で、1 回の命令で塗る画素の数の目安。深度で省けないので、太い線を重ねると、同じ画素を何度も塗る。テストで小さくする
+    double pixels_per_draw = 5e8;
 
 private:
     template <typename T>

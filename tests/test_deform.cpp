@@ -205,7 +205,8 @@ TEST_CASE("変形: ノイズは、同じ場所の点を同じように動かし�
         }
         return best;
     };
-    const Vec3 moved{50 + 40 * smooth_noise(3, 0, 50 / 80.0, 0, 0), 40 * smooth_noise(3, 1, 50 / 80.0, 0, 0), 0};
+    const NoiseField::Value by = NoiseField(3).at(50 / 80.0, 0, 0);
+    const Vec3 moved{50 + 40 * by.x, 40 * by.y, 0};
     CHECK(closest(a[0], moved) < 0.1);
     CHECK(closest(a[1], moved) < 0.1);
     CHECK(worst_direction(a[0]) < 0.35);
@@ -219,20 +220,23 @@ TEST_CASE("変形: ノイズは、同じ場所の点を同じように動かし�
 }
 
 TEST_CASE("変形: なめらかな乱数は、つながっていて、かたよらない") {
-    double sum = 0, square = 0, most = 0, jump = 0;
+    double sum = 0, square = 0, most = 0, jump = 0, both = 0;
+    const NoiseField field(9);
     int count = 0;
     for (double x = -40; x < 40; x += 0.137) {
         for (double y = -5; y < 5; y += 0.31) {
-            const double v = smooth_noise(9, 1, x, y, 0.4);
+            const auto [v, other] = field.at(x, y, 0.4);
             sum += v;
             square += v * v;
             most = std::max(most, std::abs(v));
-            jump = std::max(jump, std::abs(smooth_noise(9, 1, x + 1e-4, y, 0.4) - v));
+            both += v * other;
+            jump = std::max(jump, std::abs(field.at(x + 1e-4, y, 0.4).x - v));
             ++count;
         }
     }
     CHECK(std::abs(sum / count) < 0.03);
     CHECK(std::sqrt(square / count) > 0.3);
+    CHECK(std::abs(both / count) < 0.03);  // 2 つの値は関係がない
     CHECK(most < 1.65);
     CHECK(jump < 1e-3);
 }

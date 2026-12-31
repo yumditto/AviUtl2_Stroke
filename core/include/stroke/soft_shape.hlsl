@@ -15,7 +15,7 @@
 #define SOFT_VERTICES 6u
 
 #define SOFT_EDGE 0.6f         // 縁をなめらかにする幅の半分 (描く画素で)
-#define SOFT_SEAM 0.333f       // なめらかな継ぎ目で分け合う幅の半分 (太さの半分に対する割合)
+#define SOFT_SEAM 0.333f       // なめらかな継ぎ目で分け合う幅の半分 (太さの半分に対する割合)。区間が短い所では、SoftLine::fold まで
 #define SOFT_CREASE 0.5f       // きっぱり分ける所で分け合う幅の半分 (SOFT_EDGE に対する割合)。0 だと、面のちょうど上の画素が、計算の誤差で抜けたり 2 度塗られたりする
 #define SOFT_NARROW 0.03f      // SOFT_CUT_A・B の所で、SOFT_CREASE の代わり。分け合う所では、挟まったほかの線が透けて見えるので狭くする
 #define SOFT_DENSEST 0.9998f   // 1 だと、分けて重ねられない。後で 1 に伸ばす
@@ -26,7 +26,8 @@ struct SoftLine {
     float2 turn_a, turn_b;  // 継ぎ目の面に垂直な向き
     float radius_a, radius_b;
     float edge_a, edge_b;   // 縁をなめらかにする幅の半分
-    float fold_a, fold_b;   // とがった角で、2 つの区間が重なる所を分け合う範囲 (点からの距離)。その先は、ふつうに重ねる
+    float fold_a, fold_b;   // とがった角で、2 つの区間が重なる所を分け合う範囲 (点からの距離)。その先は、ふつうに重ねる。
+                            // なめらかな継ぎ目では、分け合う幅の半分の上限 (太い線の細かい曲線で、同じ画素を何十回も塗らないように)
     uint kind;
 };
 
@@ -70,10 +71,10 @@ STROKE_FN float soft_crease(uint kind, uint hard, uint cut) {
 }
 
 // 区間の外へ、どこまで描くか。wide = その側の、縁までの幅
-STROKE_FN float soft_reach(SoftLine l, float2 turn, float wide, float edge, bool rounded, float crease) {
+STROKE_FN float soft_reach(SoftLine l, float2 turn, float wide, float edge, bool rounded, float crease, float fold) {
     const float cosine = max(l.along.x * turn.x + l.along.y * turn.y, 0.3f), sine = sqrt(max(1.0f - cosine * cosine, 0.0f));
     float reach = wide;
-    if (!rounded) reach = ((crease > 0.0f ? edge * crease : wide * SOFT_SEAM) + wide * sine) / cosine;
+    if (!rounded) reach = ((crease > 0.0f ? edge * crease : min(wide * SOFT_SEAM, fold)) + wide * sine) / cosine;
     return reach;
 }
 
@@ -89,8 +90,8 @@ STROKE_FN SoftCorner soft_corner(SoftLine l, uint corner) {
     const float dx = l.b.x - l.a.x, dy = l.b.y - l.a.y, size = sqrt(dx * dx + dy * dy);
     const float most = max(l.radius_a, l.radius_b) * 1.5f, slope = size > 1e-4f ? (l.radius_b - l.radius_a) / size : 0.0f;
     const float grow = min(1.0f + abs(slope), 1.5f);
-    const float back = soft_reach(l, l.turn_a, min(l.radius_a * grow, most) + l.edge_a, l.edge_a, round_a, soft_crease(l.kind, SOFT_HARD_A, SOFT_CUT_A));
-    const float front = soft_reach(l, l.turn_b, min(l.radius_b * grow, most) + l.edge_b, l.edge_b, round_b, soft_crease(l.kind, SOFT_HARD_B, SOFT_CUT_B));
+    const float back = soft_reach(l, l.turn_a, min(l.radius_a * grow, most) + l.edge_a, l.edge_a, round_a, soft_crease(l.kind, SOFT_HARD_A, SOFT_CUT_A), l.fold_a);
+    const float front = soft_reach(l, l.turn_b, min(l.radius_b * grow, most) + l.edge_b, l.edge_b, round_b, soft_crease(l.kind, SOFT_HARD_B, SOFT_CUT_B), l.fold_b);
     // 太さがまっすぐ変わっていくものとして延ばす。soft_spot() の太さより細くならないようにする
     const float least = min(l.radius_a, l.radius_b) * 0.5f;
     float wide_a = max(l.radius_a - slope * back, round_a ? l.radius_a : least), wide_b = max(l.radius_b + slope * front, round_b ? l.radius_b : least);
@@ -108,9 +109,9 @@ STROKE_FN float soft_step(float x) {
 }
 
 // 継ぎ目の点を通り過ぎた割合 (0〜1)。前の区間と次の区間で、同じ値になる。q = 点から見た場所、wide = 点での、縁までの幅
-STROKE_FN float soft_past(float2 q, float2 turn, float wide, float edge, float crease) {
+STROKE_FN float soft_past(float2 q, float2 turn, float wide, float edge, float crease, float fold) {
     const float u = q.x * turn.x + q.y * turn.y, v = (q.y * turn.x - q.x * turn.y) / wide;
-    const float seam = crease > 0.0f ? edge * crease : wide * SOFT_SEAM * sqrt(clamp(1.0f - v * v, 1e-4f, 1.0f));
+    const float seam = crease > 0.0f ? edge * crease : min(wide * SOFT_SEAM, fold) * sqrt(clamp(1.0f - v * v, 1e-4f, 1.0f));
     const float w = clamp(u / seam, -1.0f, 1.0f), w2 = w * w;
     return 0.5f + w * (15.0f - w2 * (10.0f - 3.0f * w2)) / 16.0f;
 }
@@ -120,6 +121,7 @@ struct SoftSpot {
     float share;    // 分け前
     float cover;    // 線の幅が、画素を覆う割合
     float forward;  // 0 = 点 a、1 = 点 b
+    float beyond;   // forward と同じ。ただし、なめらかな継ぎ目では、0〜1 の外へ延ばす (色が、となりの区間と同じ変わり方になるように)
     float past_a, past_b;  // 線の端の先へ出た長さ (点 a の側は負)
 };
 
@@ -131,6 +133,7 @@ STROKE_FN SoftSpot soft_spot(SoftLine l, float2 p, float blur) {
     const float at = ua / max(ua - ub, 1e-6f);
     SoftSpot s;
     s.forward = clamp(at, 0.0f, 1.0f);
+    s.beyond = clamp(at, round_a || hard_a ? 0.0f : -2.0f, round_b || hard_b ? 1.0f : 3.0f);
     float radius = clamp(l.radius_a + (l.radius_b - l.radius_a) * at, min(l.radius_a, l.radius_b) * 0.5f, max(l.radius_a, l.radius_b) * 1.5f);
     float away = abs(qa.y * l.along.x - qa.x * l.along.y);
     if (round_a && ua < 0.0f) {
@@ -145,8 +148,8 @@ STROKE_FN SoftSpot soft_spot(SoftLine l, float2 p, float blur) {
     s.cover = clamp(inside / (2.0f * edge), 0.0f, 1.0f);
     s.past_a = round_a && !hard_a ? min(ua, 0.0f) : 0.0f;
     s.past_b = round_b && !hard_b ? max(ub, 0.0f) : 0.0f;
-    float from = round_a && !hard_a ? 1.0f : soft_past(qa, l.turn_a, l.radius_a + l.edge_a, l.edge_a, soft_crease(l.kind, SOFT_HARD_A, SOFT_CUT_A));
-    float to = round_b && !hard_b ? 0.0f : soft_past(qb, l.turn_b, l.radius_b + l.edge_b, l.edge_b, soft_crease(l.kind, SOFT_HARD_B, SOFT_CUT_B));
+    float from = round_a && !hard_a ? 1.0f : soft_past(qa, l.turn_a, l.radius_a + l.edge_a, l.edge_a, soft_crease(l.kind, SOFT_HARD_A, SOFT_CUT_A), l.fold_a);
+    float to = round_b && !hard_b ? 0.0f : soft_past(qb, l.turn_b, l.radius_b + l.edge_b, l.edge_b, soft_crease(l.kind, SOFT_HARD_B, SOFT_CUT_B), l.fold_b);
     if (round_a && hard_a && ua > 0.0f && qa.x * qa.x + qa.y * qa.y > l.fold_a * l.fold_a) from = 1.0f;
     if (round_b && hard_b && ub < 0.0f && qb.x * qb.x + qb.y * qb.y > l.fold_b * l.fold_b) to = 0.0f;
     s.share = clamp(from - to, 0.0f, 1.0f);

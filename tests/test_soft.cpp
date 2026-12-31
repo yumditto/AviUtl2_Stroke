@@ -1,10 +1,6 @@
 // 描き方「やわらか」(docs/s7-soft-deform.md)
 #include <doctest.h>
 
-#include <cstdio>
-#include <cstdlib>
-#include <string>
-
 #include "soft_probe.hpp"
 #include "stroke/layout.hpp"
 #include "stroke/path.hpp"
@@ -37,17 +33,6 @@ StrokeMesh soft_mesh(const Path& path, float width) {
     return build_mesh(flatten(path, kTolerance, width * 0.5), style, kTolerance);
 }
 
-// 目で見るため。環境変数 STROKE_PICTURES のフォルダへ書き出す
-void save(const char* name, const SoftPicture& p) {
-    const char* const folder = std::getenv("STROKE_PICTURES");
-    if (!folder) return;
-    std::FILE* const f = std::fopen((std::string(folder) + "/" + name + ".pgm").c_str(), "wb");
-    if (!f) return;
-    std::fprintf(f, "P5 %d %d 255\n", p.width, p.height);
-    for (const double a : p.alpha) std::fputc(static_cast<int>(std::clamp(a, 0.0, 1.0) * 255.0 + 0.5), f);
-    std::fclose(f);
-}
-
 // 曲線の上の点から、画素の真ん中までの距離に、太さの半分を合わせたもの (太さが変わらない線)
 double distance_to(const std::vector<FlatContour>& lines, double x, double y) {
     double best = 1e30;
@@ -66,7 +51,6 @@ void check_even(const char* name, const Path& path, float width, float blur, flo
     CAPTURE(name);
     CAPTURE(blur);
     const SoftPicture seen = draw_soft(soft_mesh(path, width), kWide, kHigh, center, blur);
-    save(name, seen);
     const std::vector<FlatContour> truth = flatten(path, 0.005, width * 0.5);
     const double r = std::max(width * 0.5, 0.5), edge = 0.6, strength = std::min(static_cast<double>(width), 1.0);
     double worst = 0.0;
@@ -112,7 +96,6 @@ TEST_CASE("やわらか: 細い線は、薄くなるだけで切れない") {
 TEST_CASE("やわらか: 折り返す線では、先の丸い端は濃くならず、短い方が終わった先も残る") {
     const Path back{{{pt(-120, 0), pt(120, 0), pt(-60, 0)}, false}};
     const SoftPicture seen = draw_soft(soft_mesh(back, 40), kWide, kHigh, 0.5f, 0.0f);
-    save("soft_back", seen);
     CHECK(seen.at(kWide / 2 + 118, kHigh / 2 + 3) == doctest::Approx(0.5).epsilon(0.02));   // 折り返す所の丸い端
     CHECK(seen.at(kWide / 2 + 119, kHigh / 2 - 10) == doctest::Approx(0.5).epsilon(0.02));
     CHECK(seen.at(kWide / 2 - 100, kHigh / 2 + 3) == doctest::Approx(0.5).epsilon(0.02));
@@ -122,7 +105,6 @@ TEST_CASE("やわらか: 太さが変わる線も、つなぎ目が見えない"
     const Path taper{{{pt(-160, 60, 0, 0, 60, -160, 0), pt(0, 0, -60, -20, 60, 20, 1), pt(160, -80, -60, 120, 0, 0, 0.1f)}, false}};
     for (const float blur : {0.0f, 1.0f}) {
         const SoftPicture seen = draw_soft(soft_mesh(taper, 70), kWide, kHigh, 0.5f, blur);
-        save(blur > 0 ? "soft_taper_blur" : "soft_taper", seen);
         double most = 0;
         for (const double a : seen.alpha) most = std::max(most, a);
         CHECK(most <= 0.505);
@@ -141,7 +123,6 @@ TEST_CASE("やわらか: 太さが変わる線も、つなぎ目が見えない"
 TEST_CASE("やわらか: 交わる所は、後の線が上に重なる") {
     const Path cross{{{pt(-140, -90), pt(140, 90), pt(140, -90), pt(-140, 90)}, false}};
     const SoftPicture seen = draw_soft(soft_mesh(cross, 30), kWide, kHigh, 0.5f, 0.0f);
-    save("soft_cross", seen);
     CHECK(seen.at(kWide / 2, kHigh / 2) == doctest::Approx(0.75).epsilon(0.01));
     CHECK(seen.sum(kWide / 2, kHigh / 2) == doctest::Approx(2.0).epsilon(0.01));
     CHECK(seen.at(kWide / 2 + 70, kHigh / 2 + 45) == doctest::Approx(0.5).epsilon(0.01));
