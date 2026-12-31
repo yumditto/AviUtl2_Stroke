@@ -227,6 +227,30 @@ TEST_CASE("平行: どの点も、元の線からちょうど同じだけ離れ�
     }
 }
 
+TEST_CASE("平行: ごくわずかにずらしても、線が消えない") {
+    // S5 の実機で見つかった不具合。ずらす量が計算の誤差より小さいと、全部の線を捨てていた
+    const std::vector<FlatContour> lines = flatten({make_shape({ShapeKind::Star, 200, 200}), make_shape({ShapeKind::Circle, 90, 60}), make_shape({ShapeKind::Wave, 300, 40})}, 0.1, 60);
+    const auto length = [](const std::vector<FlatContour>& made) {
+        double sum = 0;
+        for (const FlatContour& c : made) sum += c.points.back().s;
+        return sum;
+    };
+    for (const Join join : {Join::Miter, Join::Round, Join::Bevel}) {
+        const ParallelLines parallel(lines, join, 4, 0.1);
+        for (const double size : {1e-5, 1e-3, 0.01, 0.05, 0.1, 0.19, 0.2, 0.21, 0.3, 0.5, 1.0}) {
+            for (const double d : {size, -size}) {
+                for (const bool merge : {false, true}) {
+                    CAPTURE(d);
+                    CAPTURE(merge);
+                    const std::vector<FlatContour> made = parallel.at(d, merge);
+                    CHECK(made.size() == lines.size());
+                    CHECK(std::abs(length(made) - length(lines)) < 30 * size + 1e-3);
+                }
+            }
+        }
+    }
+}
+
 TEST_CASE("平行: 交差する線は、交差したままずれる") {
     const auto eight = flatten({make_shape({ShapeKind::Infinity, 400, 200})}, 0.02, 20);
     const ParallelLines lines(eight, Join::Round, 4, 0.02);

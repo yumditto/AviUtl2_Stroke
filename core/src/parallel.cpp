@@ -65,8 +65,17 @@ std::vector<Crossing> crossings(const std::vector<FlatPoint>& pts, bool closed) 
     return out;
 }
 
-// ずらした線が、元の線からこれより近ければ、折り返しの輪や、裏返った輪とみなす
-double nearest(double left, double tolerance) { return std::abs(left) - (tolerance * 2.0 + std::abs(left) * 1e-3); }
+// ずらした線が、元の線からこれより近ければ、折り返しの輪や、裏返った輪とみなす。
+// ずらす量が計算の誤差より小さいときは、見分けられないので 0 (何も捨てない)。折り返しの輪も、見えないほど小さい
+double nearest(double left, double tolerance) { return std::max(std::abs(left) - (tolerance * 2.0 + std::abs(left) * 1e-3), 0.0); }
+
+// 点 i の前と後の区間の、短い方の長さ
+double shorter_side(const FlatContour& line, std::size_t i) {
+    const std::size_t count = line.points.size() - (line.closed ? 1 : 0);
+    const auto length = [&](std::size_t a, std::size_t b) { return size(line.points[b].p.x - line.points[a].p.x, line.points[b].p.y - line.points[a].p.y); };
+    if (!line.closed && (i == 0 || i + 1 == count)) return 0.0;
+    return std::min(length(i == 0 ? count - 1 : i - 1, i), length(i, i + 1));
+}
 
 // 閉じた線が、ちょうど 1 周だけ向きを変えるか。交わりがちょうど点の上にあると、crossings() は計算の誤差で見落とすことがある (8 の字など)
 bool turns_once(const std::vector<FlatPoint>& pts) {
@@ -233,25 +242,32 @@ std::vector<FlatPoint> ParallelLines::pushed(const Source& source, double left, 
         const bool end = !line.closed && (i == 0 || i + 1 == count);
         const Vec3 in = i == 0 && end ? f.out : f.in, to = i > 0 && end ? f.in : f.out;
         const double turn = std::atan2(cross(in, to), dot(in, to));
+        const double half = std::cos(turn * 0.5);
+        const auto bisector = [&] {
+            const Vec3 d = rotated(in, turn * 0.5);
+            return Vec3{d.x / half, d.y / half, 0.0};
+        };
         if (std::abs(turn) < 1e-3) {
             put(f, in, in, to);
+        } else if (turn * left < 0.0 && std::abs(left * std::sin(turn * 0.5)) < half * 0.5 * shorter_side(line, i)) {
+            put(f, bisector(), in, to);  // 角の内側。前後の区間が十分に長いので、交わる所がそのまま分かる
         } else if (turn * left < 0.0) {  // 角の内側。前後の線が交わる所で、後で切る
             put(f, in, in, in);
             if (centers) raw.push_back(f);
             put(f, to, to, to);
-        } else if (const double half = std::cos(turn * 0.5); join_ == Join::Miter && !f.round && half * miter_limit_ >= 1.0) {
-            const Vec3 middle = rotated(in, turn * 0.5);
-            put(f, {middle.x / half, middle.y / half}, in, to);
+        } else if (join_ == Join::Miter && !f.round && half * miter_limit_ >= 1.0) {
+            put(f, bisector(), in, to);
         } else if (join_ != Join::Round && !f.round) {
             const Vec3 middle = rotated(in, turn * 0.5);
             put(f, in, in, middle);
             put(f, to, middle, to);
         } else {
-            const double step = 2.0 * std::acos(std::clamp(1.0 - tolerance_ / std::abs(left), 0.0, 1.0));
+            double step = 2.0 * std::acos(std::clamp(1.0 - tolerance_ / std::abs(left), 0.0, 1.0));
+            if (step < 0.2) step = std::min(step, 0.099);  // 曲がりが 0.1 より小さければ、つなぎ目の部品が要らない (stroke_mesh.cpp の connect())
             const int steps = static_cast<int>(std::clamp(std::ceil(std::abs(turn) / std::max(step, 1e-3)), 1.0, 1024.0));
+            // 点と点の間は、弧をまっすぐにつないだ向き。分け方が粗くても、線を描くときに丸くつながる
             for (int k = 0; k <= steps; ++k) {
-                const Vec3 d = rotated(in, turn * k / steps);
-                put(f, d, d, d);
+                put(f, rotated(in, turn * k / steps), k == 0 ? in : rotated(in, turn * (k - 0.5) / steps), k == steps ? to : rotated(in, turn * (k + 0.5) / steps));
             }
         }
     }
@@ -325,9 +341,22 @@ void ParallelLines::move(const Source& source, double distance, std::vector<Flat
     // 自分と交わる線 (8 の字など) と開いた線では、すぐ近くの曲がりだけを見る。離れた所を通る線とは、ふつうに交わってよい
     const double near = nearest(left, tolerance_);
     const double window = source.simple ? std::numeric_limits<double>::infinity() : std::abs(left) * kPi;
+    // 角の外側を斜めに落とした所は、正しい場所でも元の角に近いので、そこでは決めない。
+    // 前後の点が元の線の同じ場所から来ていて、線の向きに進む所 (角の内側をつなぐ所は、向きが戻る)
+    const auto step_of = [&](const FlatPoint& a, const FlatPoint& b) { return b.s >= a.s ? b.s - a.s : b.s + line.points.back().s - a.s; };
+    const auto span_of = [&](const Piece& p, std::size_t i, bool corners) {
+        const FlatPoint &a = p.pts[i], &b = p.pts[i + 1];
+        const Vec3 d{b.p.x - a.p.x, b.p.y - a.p.y};
+        return !corners && step_of(a, b) <= 0.0 && dot(d, a.out) > 0.0 ? 0.0 : size(d.x, d.y);
+    };
     const auto good = [&](const Piece& p) {
         double length = 0.0;
-        for (std::size_t i = 0; i + 1 < p.pts.size(); ++i) length += size(p.pts[i + 1].p.x - p.pts[i].p.x, p.pts[i + 1].p.y - p.pts[i].p.y);
+        bool corners = join_ == Join::Round;
+        for (std::size_t i = 0; i + 1 < p.pts.size(); ++i) length += span_of(p, i, corners);
+        if (length < 1e-6 && !corners) {
+            corners = true;
+            for (std::size_t i = 0; i + 1 < p.pts.size(); ++i) length += span_of(p, i, corners);
+        }
         if (length < 1e-6) return false;
         // 長さの真ん中の点で決める (交わりが無いときは、3 か所)
         int bad = 0, seen = 0;
@@ -335,14 +364,14 @@ void ParallelLines::move(const Source& source, double distance, std::vector<Flat
             double left_over = length * want;
             for (std::size_t i = 0; i + 1 < p.pts.size(); ++i) {
                 const FlatPoint &a = p.pts[i], &b = p.pts[i + 1];
-                const double n = size(b.p.x - a.p.x, b.p.y - a.p.y);
-                if (left_over > n && i + 2 < p.pts.size()) {
+                const double n = span_of(p, i, corners);
+                if ((left_over > n || n <= 0.0) && i + 2 < p.pts.size()) {
                     left_over -= n;
                     continue;
                 }
                 const double t = n > 0.0 ? std::min(left_over / n, 1.0) : 0.0;
                 const Vec3 q{a.p.x + (b.p.x - a.p.x) * t, a.p.y + (b.p.y - a.p.y) * t};
-                const double step = b.s >= a.s ? b.s - a.s : b.s + line.points.back().s - a.s;
+                const double step = step_of(a, b);
                 const bool backward = dot(toward(a.p, b.p), a.out) < 0.0 && step > 0.0;
                 ++seen;
                 if (backward || too_close(line, q, std::fmod(a.s + step * t, line.points.back().s), window, near)) ++bad;

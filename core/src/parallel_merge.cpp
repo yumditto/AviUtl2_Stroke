@@ -123,12 +123,13 @@ public:
     }
 
 private:
+    // 辺の途中ではなく、頂点で決める。角を斜めに落とした辺の途中は、正しい場所でも元の角に近い
     static bool misplaced(const Path64& ring, const MovedLine& own) {
         const std::size_t n = ring.size(), samples = std::min<std::size_t>(n, 7);
         std::size_t bad = 0;
         for (std::size_t k = 0; k < samples; ++k) {
-            const Point64 &a = ring[k * n / samples], &b = ring[(k * n / samples + 1) % n];
-            if (own.misplaced({static_cast<double>(a.x + b.x) * 0.5 / kGrid, static_cast<double>(a.y + b.y) * 0.5 / kGrid, 0.0})) ++bad;
+            const Point64& p = ring[k * n / samples];
+            if (own.misplaced({static_cast<double>(p.x) / kGrid, static_cast<double>(p.y) / kGrid, 0.0})) ++bad;
         }
         return bad * 2 > samples;
     }
