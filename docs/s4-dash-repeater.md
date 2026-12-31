@@ -51,7 +51,7 @@
 | 数の上限 | 1000。途中で 100 倍を超えて大きくなったコピーは描かない (画面をはるかに超えていて、重いだけのため) |
 
 - 「時間」が効くのは、形のモーフ・図形の数値・太さ・トリム・破線・ねじれ・色のオフセット。色リスト・発光・色の繰り返し・色相・不透明度・角の限界には効かない (全部のコピーで共通)。
-- Z は S6 (3D) で足す。
+- Z と X・Y 軸回転は S6 で足した ([s6-3d.md](s6-3d.md))。
 - 拡大率で大きくしたコピーは、線の太さも一緒に大きくなる。太さをそろえたいときは「太さ」で打ち消す (拡大率 110%・太さ 91%)。
 
 参考にした説明書: [Maxon 3D Stroke](https://help.maxon.net/rg/en-us/Content/html/04-3D-Stroke-interface-overview.html)、[Thicc Pro のリピーター](https://plugin-everything.gitbook.io/docs/controls/repeater.md)と[破線](https://plugin-everything.gitbook.io/docs/controls/dashes.md)。機能の考え方だけを見て、式と実装は自前。
