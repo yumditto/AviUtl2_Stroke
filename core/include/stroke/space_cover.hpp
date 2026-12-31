@@ -24,10 +24,20 @@ struct ScreenArea {
     int left = 0, top = 0, width = 0, height = 0;
 };
 
+// 計算の途中で使う場所。何 MB にもなるので、使い回す
+struct CoverRoom {
+    // 画面の小さな四角。奥行きは、画面の上でまっすぐに変わる「1 / 奥行き」で持つ
+    struct Cell {
+        float nearness = 0;    // 四角の真ん中。0 = 何も無い
+        float dx = 0, dy = 0;  // 1px あたりの変わり方
+    };
+    std::vector<std::vector<Cell>> cells;
+};
+
 // 線のある所の板 (3 頂点ずつ)。out の中身は捨てる。
 // everywhere = 線の無い所にも、一番近い線と同じ奥行きの板を置く (後ろのフィルタ効果が、線の外へ絵を広げるとき)。
 // workers = 使うスレッドの数の上限 (少なければ、分けない)。何本でも結果は同じ
-void cover_picture(std::vector<HostVertex>& out, const SpaceMesh& mesh, const StrokeStyle& style, const View& view, const ScreenArea& area, bool everywhere,
-                   std::size_t workers = 1);
+void cover_picture(std::vector<HostVertex>& out, CoverRoom& room, const SpaceMesh& mesh, const StrokeStyle& style, const View& view, const ScreenArea& area,
+                   bool everywhere, std::size_t workers = 1);
 
 }  // namespace stroke

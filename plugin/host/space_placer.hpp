@@ -4,6 +4,7 @@
 // 元: yumditto/AviUtl2_Element3D plugin/scene3d/media_object.cpp (bf59fa9) の begin_host_space()・draw_host_space()
 #include "aviutl2_sdk.hpp"
 
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <vector>
@@ -15,6 +16,9 @@
 #include "stroke/trail.hpp"
 
 namespace stroke::host {
+
+// 立体の計算に使うスレッドの数の上限。平らな線より計算が多いので、多めにする
+inline constexpr std::size_t kSpaceWorkers = 8;
 
 // 本体の回転の順番を、見えない三角形を描かせて調べる。オブジェクトがグループ制御の中にあると、分からないことがある。
 // 本体が古くて読めなければ、番号なし
@@ -39,6 +43,7 @@ public:
 private:
     render::MatrixReader reader_;
     std::vector<HostVertex> board_;
+    CoverRoom room_;
     View view_;
     int width_ = 0, height_ = 0;  // 本体の描画先の大きさ
     bool more_ = false;           // 後ろにフィルタ効果がある

@@ -10,10 +10,10 @@
 namespace stroke {
 
 // count 個の仕事に使うスレッドの数。少ないときは、分ける手間の方が大きいので 1。
-// 本体やほかのプラグインも計算するので、CPU の半分・4 つまでにする
-inline std::size_t worker_count(std::size_t count) {
+// 本体やほかのプラグインも計算するので、CPU の半分・most 個までにする
+inline std::size_t worker_count(std::size_t count, std::size_t most = 4) {
     constexpr std::size_t kLeast = 16;
-    return std::clamp<std::size_t>(std::min<std::size_t>(count / kLeast, std::thread::hardware_concurrency() / 2), 1, 4);
+    return std::clamp<std::size_t>(std::min<std::size_t>(count / kLeast, std::thread::hardware_concurrency() / 2), 1, most);
 }
 
 // job(0) 〜 job(count - 1) を行う。順番は決まっていないので、job どうしは同じ物を書き換えないこと。

@@ -554,11 +554,12 @@ TEST_CASE("本体に渡す板は、線の全部を 1 回ずつ覆い、奥行き
             const ScreenArea area{static_cast<int>(std::floor(mesh.bounds.left)) - 3, static_cast<int>(std::floor(mesh.bounds.top)) - 3,
                                   static_cast<int>(mesh.bounds.right - mesh.bounds.left) + 8, static_cast<int>(mesh.bounds.bottom - mesh.bounds.top) + 8};
             std::vector<HostVertex> board;
-            cover_picture(board, mesh, style, view, area, everywhere);
+            CoverRoom room;
+            cover_picture(board, room, mesh, style, view, area, everywhere);
             REQUIRE(board.size() % 3 == 0);
             // スレッドで分けても、同じ板になる (静止画がちらつかないように)
             std::vector<HostVertex> shared;
-            cover_picture(shared, mesh, style, view, area, everywhere, 4);
+            cover_picture(shared, room, mesh, style, view, area, everywhere, 4);
             CHECK(std::equal(board.begin(), board.end(), shared.begin(), shared.end(), [](const HostVertex& a, const HostVertex& b) {
                 return a.x == b.x && a.y == b.y && a.z == b.z && a.u == b.u && a.v == b.v && a.a == b.a;
             }));

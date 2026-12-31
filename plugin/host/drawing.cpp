@@ -245,21 +245,27 @@ namespace {
 
 // 線が、画面でどれだけ大きく写るか (いちばんカメラに近い所。1 = 1px が 1px)
 double magnification(const Path& path, const std::vector<Move3>& moves, const View& view) {
-    Vec3 low{1e30, 1e30, 1e30}, high{-1e30, -1e30, -1e30};
+    std::vector<Vec3> points;  // 曲線は、点とハンドルを囲む形の外へ出ない
     for (const Contour& c : path) {
         for (const PathPoint& p : c.points) {
-            for (const Vec3& q : {position(p), position(p) + in_handle(p), position(p) + out_handle(p)}) {
-                low = {std::min(low.x, q.x), std::min(low.y, q.y), std::min(low.z, q.z)};
-                high = {std::max(high.x, q.x), std::max(high.y, q.y), std::max(high.z, q.z)};
-            }
+            for (const Vec3& q : {position(p), position(p) + in_handle(p), position(p) + out_handle(p)}) points.push_back(q);
         }
     }
-    if (low.x > high.x) return 1.0;
+    if (points.empty()) return 1.0;
+    if (points.size() * moves.size() > 40000) {  // 多いときは、全部が入る箱の角だけで、大きめに見積もる
+        Vec3 low = points[0], high = low;
+        for (const Vec3& q : points) {
+            low = {std::min(low.x, q.x), std::min(low.y, q.y), std::min(low.z, q.z)};
+            high = {std::max(high.x, q.x), std::max(high.y, q.y), std::max(high.z, q.z)};
+        }
+        points.clear();
+        for (int i = 0; i < 8; ++i) points.push_back({i & 1 ? high.x : low.x, i & 2 ? high.y : low.y, i & 4 ? high.z : low.z});
+    }
     double most = 0.0;
     for (const Move3& m : moves) {
         const View v = view.moved(m);
         double closest = 1e30;
-        for (int i = 0; i < 8; ++i) closest = std::min(closest, v.w.at({i & 1 ? high.x : low.x, i & 2 ? high.y : low.y, i & 4 ? high.z : low.z}));
+        for (const Vec3& q : points) closest = std::min(closest, v.w.at(q));
         most = std::max(most, v.zoom / std::max(closest, view.near_w));
     }
     return most;
@@ -320,8 +326,8 @@ void compose_space(Drawing& d, LineCache& cache, const LineInput& line, const Lo
     }
     for (int i = 0; i < gradient.count; ++i) clear = clear && gradient.stops[static_cast<std::size_t>(i)].a == 255;
     const bool fades = look.fade_near > 0.0 || look.fade_far > 0.0;
-    // 近づいて大きく写る所でも、曲線がカクカクしないように。少し動いただけで作り直さないように、2 倍ごとにする
-    const double fine = tolerance / std::exp2(std::clamp(std::ceil(std::log2(std::max(magnification(line.path, moves, view), 1e-6))), 0.0, 4.0));
+    // 近づいて大きく写る所でも、曲線がカクカクしないように。少し動いただけで作り直さないように、約 1.2 倍ごとにする
+    const double fine = tolerance / std::exp2(std::clamp(std::ceil(std::log2(std::max(magnification(line.path, moves, view), 1e-6)) * 4.0) / 4.0, 0.0, 4.0));
     const std::vector<FlatContour>& flat = flat_lines(cache, line.path, fine, look.half * look.wide * width + shift + std::abs(line.shift), look.ribbon);
     const std::vector<FlatContour>& lines = moved_lines(cache, flat, look, line.shift, fine);
     d.area = line_bounds(lines, std::max(look.half * look.wide * widest_point(lines), 0.5));
@@ -362,7 +368,7 @@ void compose_space(Drawing& d, LineCache& cache, const LineInput& line, const Lo
     if (varied) own.emplace(cache, line, items, look, past, places, flat, lines, fine);
     else laid = lay_out(lines, look.layout, look.half, fine);
     std::vector<SpacePart> parts(places.size());
-    const std::size_t workers = worker_count(places.size());
+    const std::size_t workers = worker_count(places.size(), kSpaceWorkers);
     share_work(places.size(), workers, [&](std::size_t i) {
         const Look& by = own ? own->look(i) : look;
         const double half = own ? by.half : look.half * places[i].width;

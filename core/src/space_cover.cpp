@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <span>
 
 #include "stroke/share_work.hpp"
 
@@ -17,11 +18,7 @@ constexpr double kMostSlide = 0.3;      // 絵のずれの上限 (px)。0.5 未�
 constexpr float kSameDepth = 2e-4f;     // となりの四角と 1 枚にまとめてよい、奥行きの違い (割合)
 constexpr float kSameAway = 0.01f;      // 線の無い所で、まとめてよい違い
 
-// 四角 1 つ。奥行きは、画面の上でまっすぐに変わる「1 / 奥行き」で持つ
-struct Cell {
-    float nearness = 0;    // 四角の真ん中。0 = 何も無い
-    float dx = 0, dy = 0;  // 1px あたりの変わり方
-};
+using Cell = CoverRoom::Cell;
 
 struct Corner {
     double x = 0, y = 0, nearness = 0;
@@ -29,18 +26,29 @@ struct Corner {
 
 class Grid {
 public:
-    Grid(const ScreenArea& area) : area_(area), nx_((area.width + kCell - 1) / kCell), ny_((area.height + kCell - 1) / kCell) {
-        cells_.resize(static_cast<std::size_t>(nx_) * static_cast<std::size_t>(ny_));
-    }
+    Grid(const ScreenArea& area, std::vector<Cell>& cells) : area_(area), nx_((area.width + kCell - 1) / kCell), ny_((area.height + kCell - 1) / kCell), cells_(cells) {}
+
+    void clear() { cells_.assign(static_cast<std::size_t>(nx_) * static_cast<std::size_t>(ny_), {}); }
 
     // 点を順につないだ形に掛かる四角へ、手前のものだけを書く。at = 1 点での 1 / 奥行き、dx・dy = その変わり方
-    void add(const std::array<Corner, 6>& points, const Corner& at, double dx, double dy) {
+    void add(std::span<const Corner> points, const Corner& at, double dx, double dy) {
         double top = points[0].y, bottom = top, low = points[0].nearness, high = low;
         for (const Corner& p : points) {
             top = std::min(top, p.y);
             bottom = std::max(bottom, p.y);
             low = std::min(low, p.nearness);
             high = std::max(high, p.nearness);
+        }
+        // 辺。y の小さい方の端から、大きい方の端まで
+        struct Edge {
+            double top = 0, bottom = 0, x0 = 0, x1 = 0, slope = 0;
+        };
+        std::array<Edge, 6> edges;
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            const Corner &p = points[i], &q = points[i + 1 < points.size() ? i + 1 : 0];
+            const Corner &up = p.y <= q.y ? p : q, &low_end = p.y <= q.y ? q : p;
+            const double height = low_end.y - up.y;
+            edges[i] = {up.y, low_end.y, up.x, low_end.x, height > 0.0 ? (low_end.x - up.x) / height : 0.0};
         }
         constexpr double cell = kCell;
         const int first = static_cast<int>(std::clamp((top - kEdge - area_.top) / cell, 0.0, static_cast<double>(ny_)));
@@ -49,17 +57,12 @@ public:
             // この行に入る、左右の端
             const double y0 = area_.top + row * cell - kEdge, y1 = y0 + cell + kEdge * 2.0;
             double left = 1e30, right = -1e30;
-            const Corner* p = &points.back();
-            for (const Corner& q : points) {
-                const auto touch = [&](double x) {
-                    left = std::min(left, x);
-                    right = std::max(right, x);
-                };
-                if (q.y >= y0 && q.y <= y1) touch(q.x);
-                for (const double y : {y0, y1}) {
-                    if ((p->y < y) != (q.y < y)) touch(p->x + (q.x - p->x) * (y - p->y) / (q.y - p->y));
-                }
-                p = &q;
+            for (std::size_t k = 0; k < points.size(); ++k) {
+                const Edge& e = edges[k];
+                if (e.bottom < y0 || e.top > y1) continue;
+                const double a = e.top >= y0 ? e.x0 : e.x0 + (y0 - e.top) * e.slope, b = e.bottom <= y1 ? e.x1 : e.x0 + (y1 - e.top) * e.slope;
+                left = std::min({left, a, b});
+                right = std::max({right, a, b});
             }
             if (left > right) continue;
             const int from = static_cast<int>(std::clamp((left - kEdge - area_.left) / cell, 0.0, static_cast<double>(nx_)));
@@ -112,34 +115,35 @@ public:
     }
 
     void write(std::vector<HostVertex>& out, const View& view) const {
-        // 縦に重ねてまとめている途中の四角 (左の端の列ごと)
+        // 縦に重ねてまとめている途中の四角。左から順に並ぶ
         struct Quad {
             int x0 = 0, x1 = 0, y0 = 0;
             Cell c;  // 左上の四角
+            bool alone = false;
         };
-        std::vector<Quad> open(static_cast<std::size_t>(nx_)), now(open.size());
-        const auto finish = [&](const Quad& q, int y1) { quad(out, view, q.x0, q.y0, q.x1, y1, q.c); };
+        std::vector<Quad> open, now;
         for (int y = 0; y <= ny_; ++y) {
-            std::fill(now.begin(), now.end(), Quad{});
-            for (int x = 0; y < ny_ && x < nx_;) {
-                const Cell c = cells_[index(x, y)];
+            now.clear();
+            const Cell* const row = y < ny_ ? &cells_[index(0, y)] : nullptr;
+            for (int x = 0; row && x < nx_;) {
+                const Cell& c = row[x];
                 if (!(c.nearness > 0.0f)) {
                     ++x;
                     continue;
                 }
                 const bool alone = away(x, y);
                 int end = x + 1;
-                while (end < nx_ && alone == away(end, y) && same(c, cells_[index(end, y)], end - x, 0, alone)) ++end;
-                now[static_cast<std::size_t>(x)] = {x, end, y, c};
+                while (end < nx_ && alone == away(end, y) && same(c, row[end], end - x, 0, alone)) ++end;
+                now.push_back({x, end, y, c, alone});
                 x = end;
             }
-            for (std::size_t x = 0; x < open.size(); ++x) {
-                Quad &above = open[x], &here = now[x];
-                if (above.x1 == 0) continue;
-                const bool joins = here.x1 == above.x1 && away(here.x0, y) == away(above.x0, y - 1) &&
-                                   same(above.c, here.c, 0, y - above.y0, away(here.x0, y)) && same(above.c, here.c, here.x1 - here.x0, y - above.y0, away(here.x0, y), true);
-                if (joins) here = above;
-                else finish(above, y);
+            auto here = now.begin();
+            for (const Quad& above : open) {
+                while (here != now.end() && here->x0 < above.x0) ++here;
+                const bool joins = here != now.end() && here->x0 == above.x0 && here->x1 == above.x1 && here->alone == above.alone &&
+                                   same(above.c, here->c, 0, y - above.y0, above.alone) && same(above.c, here->c, here->x1 - here->x0, y - above.y0, above.alone, true);
+                if (joins) *here = above;
+                else quad(out, view, above.x0, above.y0, above.x1, y, above.c);
             }
             open.swap(now);
         }
@@ -161,7 +165,7 @@ private:
         if (!only_slide && std::abs(end - b.nearness) > room * a.nearness) return false;
         if (!only_slide && std::abs(a.dx - b.dx) + std::abs(a.dy - b.dy) > room * a.nearness / kCell) return false;
         // 本体は、絵の中の場所を奥行きに合わせて補間するので、奥行きの違う四角の真ん中では絵がずれる
-        const double length = std::hypot((x + 1) * kCell, (y + 1) * kCell);
+        const double wide = (x + 1) * kCell, high = (y + 1) * kCell, length = std::sqrt(wide * wide + high * high);
         return length * (std::abs(across) + std::abs(down)) / (2.0 * std::max(a.nearness + end, 1e-12f)) <= kMostSlide;
     }
 
@@ -180,13 +184,13 @@ private:
 
     ScreenArea area_;
     int nx_, ny_;
-    std::vector<Cell> cells_;
+    std::vector<Cell>& cells_;
     std::vector<std::pair<int, int>> away_;
 };
 
 }  // namespace
 
-void cover_picture(std::vector<HostVertex>& out, const SpaceMesh& mesh, const StrokeStyle& style, const View& view, const ScreenArea& area, bool everywhere,
+void cover_picture(std::vector<HostVertex>& out, CoverRoom& room, const SpaceMesh& mesh, const StrokeStyle& style, const View& view, const ScreenArea& area, bool everywhere,
                    std::size_t workers) {
     out.clear();
     if (area.width <= 0 || area.height <= 0) return;
@@ -195,26 +199,31 @@ void cover_picture(std::vector<HostVertex>& out, const SpaceMesh& mesh, const St
         const double deep = std::max(w + mesh.base_w, front);
         return Corner{x / deep, y / deep, 1.0 / deep};
     };
+    const expand::Look look = look_of(style, 0.0f);
     const auto add = [&](Grid& grid, std::uint32_t i) {
         const expand::Piece& p = mesh.pieces[i];
-        const expand::Place& at = mesh.places[p.node];
+        const bool body = (p.kind & 255u) == expand::kBody;
+        const expand::Node &from = mesh.nodes[p.node], &to = mesh.nodes[body ? p.next : p.node];
+        const expand::Place &at = mesh.places[p.node], &next = mesh.places[body ? p.next : p.node];
         const Corner a = place(at.x, at.y, at.w);
         std::array<Corner, 6> ring{};
         const auto corner = [&](unsigned k) {
-            const expand::SpaceCorner c = space_corner(mesh, style, i, k);
+            const expand::SpaceCorner c = expand::expand_in_space(p, from, to, at, next, mesh.base_w, k, look);
             return place(c.x, c.y, c.w);
         };
-        if ((p.kind & 255u) == expand::kBody) {
-            const expand::Place& next = mesh.places[p.next];
+        if (body) {
             const Corner b = place(next.x, next.y, next.w);
-            ring = {corner(1), corner(2), b, corner(8), corner(11), a};  // 右の縁 → 次の点 → 左の縁 → この点
+            const bool even = from.radius == to.radius;
+            ring = {corner(1), corner(2), corner(8), corner(11), a, b};  // 右の縁 → 左の縁
+            if (!even) ring = {ring[0], ring[1], b, ring[2], ring[3], a};  // 太さが変わる所では、縁が点の真横に来ない
             // 線に沿った変わり方と、幅の向きの変わり方
             const double dx = b.x - a.x, dy = b.y - a.y, length = std::sqrt(dx * dx + dy * dy);
             const double tx = length > 1e-6 ? dx / length : 1.0, ty = length > 1e-6 ? dy / length : 0.0;
             const double along = length > 0.05 ? (b.nearness - a.nearness) / length : 0.0;
-            const double wx = ring[0].x - ring[4].x, wy = ring[0].y - ring[4].y, wide = wx * -ty + wy * tx;
-            const double across = std::abs(wide) > 0.5 ? (ring[0].nearness - ring[4].nearness - along * (wx * tx + wy * ty)) / wide : 0.0;
-            grid.add(ring, a, along * tx - across * ty, along * ty + across * tx);
+            const Corner &right = ring[0], &left = ring[even ? 3 : 4];
+            const double wx = right.x - left.x, wy = right.y - left.y, wide = wx * -ty + wy * tx;
+            const double across = std::abs(wide) > 0.5 ? (right.nearness - left.nearness - along * (wx * tx + wy * ty)) / wide : 0.0;
+            grid.add(std::span(ring).first(even ? 4 : 6), a, along * tx - across * ty, along * ty + across * tx);
             return;
         }
         ring = {a, corner(1), corner(2), corner(5), corner(8), corner(11)};
@@ -227,10 +236,13 @@ void cover_picture(std::vector<HostVertex>& out, const SpaceMesh& mesh, const St
     };
     // 部品を続いた組に分けて別々の表に書き、後で手前のものだけを残す (1 つの表に順に書いたときと同じ結果になる)
     const std::size_t all = mesh.bodies.size(), shares = std::clamp<std::size_t>(all / 2000, 1, std::max<std::size_t>(workers, 1));
-    std::vector<Grid> grids(shares, Grid(area));
+    if (room.cells.size() < shares) room.cells.resize(shares);
+    std::vector<Grid> grids;
+    for (std::size_t k = 0; k < shares; ++k) grids.emplace_back(area, room.cells[k]);
     share_work(
         shares, shares,
         [&](std::size_t k) {
+            grids[k].clear();
             for (std::size_t i = all * k / shares; i < all * (k + 1) / shares; ++i) add(grids[k], mesh.bodies[i]);
         },
         1);
