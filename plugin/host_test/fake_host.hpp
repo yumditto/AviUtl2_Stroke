@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "../host/anchors.hpp"
+#include "stroke/trail.hpp"
 #include "stroke/path_data.hpp"
 
 namespace stroke::host_test {
@@ -35,6 +36,15 @@ struct Mover {
     int layer = 0;  // 0 から
     int start = 0, end = 0;
     std::function<std::pair<float, float>(double)> place;
+};
+
+// ほかのレイヤーにあるグループ制御
+struct FakeGroup {
+    int layer = 0;  // 0 から
+    int start = 0, end = 0;
+    int layers = 0;  // 対象レイヤー数 (0 = 下の全部)
+    std::function<GroupMove(double)> place;
+    bool follows = true;  // さらに上のグループ制御の対象か
 };
 
 // 仮の本体が登録を受け取る効果
@@ -133,6 +143,10 @@ public:
     // 軌跡で読まれる、ほかのオブジェクト。自分はレイヤー 5 (0 からの番号で 4) の、シーンの 100 フレーム目から 300 フレーム
     std::vector<Mover> movers;
     static constexpr int kOwnLayer = 4, kOwnStart = 100;
+    std::vector<FakeGroup> groups;
+    std::vector<int> own_groups;     // 自分に効いているグループ制御 (groups の番号。近い順)
+    std::vector<int> hidden_layers;  // 表示を消したレイヤー
+    bool movers_in_group = true;     // movers がグループ制御の対象か
     int spots_read = 0;  // ほかのオブジェクトの座標を聞かれた回数
 
     // 本体のモーションブラー・シーンチェンジが、別の時間を参照して描かせているときのまね

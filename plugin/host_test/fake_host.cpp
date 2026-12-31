@@ -67,6 +67,13 @@ ID3D11Texture2D* get_image_texture2d() { return g_now.image.Get(); }
 // --- ほかのオブジェクト ---
 OBJECT_HANDLE handle_of(std::size_t i) { return reinterpret_cast<OBJECT_HANDLE>(std::uintptr_t{0x100} + i); }
 double scene_frame(double offset) { return FakeHost::kOwnStart + g_now.host->frame + offset * 60.0; }
+OBJECT_HANDLE group_handle(std::size_t i) { return reinterpret_cast<OBJECT_HANDLE>(std::uintptr_t{0x800} + i); }
+const FakeGroup* group_of(OBJECT_HANDLE object) {
+    for (std::size_t i = 0; i < g_now.host->groups.size(); ++i) {
+        if (object == group_handle(i)) return &g_now.host->groups[i];
+    }
+    return nullptr;
+}
 OBJECT_HANDLE get_image_object(int layer, double offset) {
     const auto at = static_cast<int>(std::floor(scene_frame(offset) + 1e-6));
     for (std::size_t i = 0; i < g_now.host->movers.size(); ++i) {
@@ -89,7 +96,52 @@ OBJECT_LAYER_FRAME get_object_layer_frame(OBJECT_HANDLE object) {
     for (std::size_t i = 0; i < g_now.host->movers.size(); ++i) {
         if (object == handle_of(i)) return {g_now.host->movers[i].layer, g_now.host->movers[i].start, g_now.host->movers[i].end};
     }
+    if (const FakeGroup* g = group_of(object)) return {g->layer, g->start, g->end};
     return {-1, -1, -1};
+}
+OBJECT_HANDLE find_object(int layer, int frame) {
+    OBJECT_HANDLE best = nullptr;
+    int at = 0;
+    const auto offer = [&](OBJECT_HANDLE h, int on, int start, int end) {
+        if (on != layer || end < frame || (best && start >= at)) return;
+        best = h;
+        at = start;
+    };
+    for (std::size_t i = 0; i < g_now.host->movers.size(); ++i) offer(handle_of(i), g_now.host->movers[i].layer, g_now.host->movers[i].start, g_now.host->movers[i].end);
+    for (std::size_t i = 0; i < g_now.host->groups.size(); ++i) offer(group_handle(i), g_now.host->groups[i].layer, g_now.host->groups[i].start, g_now.host->groups[i].end);
+    return best;
+}
+int count_object_effect(OBJECT_HANDLE object, LPCWSTR effect) { return group_of(object) && std::wcscmp(effect, L"グループ制御") == 0 ? 1 : 0; }
+LPCSTR get_object_item_value(OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR item) {
+    static std::string text;
+    const FakeGroup* const g = group_of(object);
+    if (!g || std::wcscmp(effect, L"グループ制御") != 0 || std::wcscmp(item, L"対象レイヤー数") != 0) return nullptr;
+    text = std::to_string(g->layers);
+    return text.c_str();
+}
+bool get_object_track_value(OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR item, double frame, double* value) {
+    const FakeGroup* const g = group_of(object);
+    if (!g || std::wcscmp(effect, L"グループ制御") != 0) return false;
+    const GroupMove m = g->place(frame);
+    for (const auto& [name, v] : {std::pair{L"X", m.x}, std::pair{L"Y", m.y}, std::pair{L"Z軸回転", m.angle}, std::pair{L"拡大率", m.scale * 100}}) {
+        if (std::wcscmp(item, name) != 0) continue;
+        *value = v;
+        return true;
+    }
+    return false;
+}
+bool get_object_flag(OBJECT_HANDLE object, OBJECT_FLAG_TYPE type) {
+    if (type != OBJECT_FLAG_TYPE::ENABLE_GROUP) return false;
+    const FakeGroup* const g = group_of(object);
+    return g ? g->follows : g_now.host->movers_in_group;
+}
+bool get_layer_enable(int layer) {
+    const std::vector<int>& hidden = g_now.host->hidden_layers;
+    return std::find(hidden.begin(), hidden.end(), layer) == hidden.end();
+}
+OBJECT_HANDLE get_group_control_object(int index) {
+    const std::vector<int>& own = g_now.host->own_groups;
+    return index >= 0 && index < static_cast<int>(own.size()) ? group_handle(static_cast<std::size_t>(own[static_cast<std::size_t>(index)])) : nullptr;
 }
 
 void anchor_move_point(int index, float x, float y, float z, int flag, void (*callback)(ANCHOR_SECTION*)) {
@@ -412,6 +464,12 @@ Frame FakeHost::run(bool with_anchor, const OBJECT_IMAGE_PARAM& start, int width
     edit.get_effect_track_info = past_info;
     edit.get_effect_track_value = past_value;
     edit.get_object_layer_frame = get_object_layer_frame;
+    edit.find_object = find_object;
+    edit.count_object_effect = count_object_effect;
+    edit.get_object_item_value = get_object_item_value;
+    edit.get_object_track_value = get_object_track_value;
+    edit.get_object_flag = get_object_flag;
+    edit.get_layer_enable = get_layer_enable;
     ANCHOR_HANDLE anchor{};
     anchor.set_anchor_move_point = anchor_move_point;
     anchor.set_anchor_move_point_param = anchor_move_point_param;
@@ -429,6 +487,7 @@ Frame FakeHost::run(bool with_anchor, const OBJECT_IMAGE_PARAM& start, int width
     video.get_image_texture2d = get_image_texture2d;
     video.get_image_object = get_image_object;
     video.get_output_image_param = get_output_image_param;
+    video.get_group_control_object = get_group_control_object;
     video.anchor = with_anchor ? &anchor : nullptr;
     video.userdata = userdata_;
     result.param = start;

@@ -10,6 +10,7 @@ add_library(stroke SHARED
   repeat_items.cpp
   source_items.cpp
   text_shaper.cpp
+  group_reader.cpp
   trail_reader.cpp
   values.cpp
 )

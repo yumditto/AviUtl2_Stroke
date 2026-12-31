@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 
+#include "group_reader.hpp"
 #include "log.hpp"
 
 namespace stroke::host {
@@ -37,6 +38,7 @@ TrailResult read_trail(const FILTER_PROC_VIDEO& video, const TrailRequest& reque
     const int step = (to - from) / kMostSpots + 1;
     OBJECT_HANDLE object = nullptr, before = nullptr;
     OBJECT_LAYER_FRAME span{-1, 0, -1};
+    GroupReader groups(video, request.layer - 1, now);
     int asked = 0, objects = 0;
     bool cut = true;
     const auto read = [&](int frame) {
@@ -57,15 +59,16 @@ TrailResult read_trail(const FILTER_PROC_VIDEO& video, const TrailRequest& reque
             ++objects;
         }
         before = object;
-        out.spots.push_back({param.x, param.y, cut});
+        const Vec3 at = groups.place(object, frame, {param.x, param.y});
+        out.spots.push_back({at.x, at.y, cut});
         cut = false;
     };
     for (int frame = from; frame <= to; frame += frame % step == 0 ? step : step - frame % step) read(frame);
     if (to % step != 0) read(to);  // 線の先は、いつも今の場所
     if (out.spots.empty()) out.warning = format(L"「軌跡」のレイヤー %d に、動きを読めるオブジェクトがありません。", request.layer);
     out.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    out.label = format(L"軌跡 レイヤー%d(本体の答え %d) フレーム%d〜%d %d おき 読んだ所=%d 場所=%zu オブジェクト=%d", request.layer, span.layer, from, to, step, asked,
-                       out.spots.size(), objects);
+    out.label = format(L"軌跡 レイヤー%d(本体の答え %d) フレーム%d〜%d %d おき 読んだ所=%d 場所=%zu オブジェクト=%d グループ制御=%d(自分にも %d)", request.layer, span.layer, from, to,
+                       step, asked, out.spots.size(), objects, groups.count(), groups.shared());
     if (!out.spots.empty()) {
         const TrailSpot &a = out.spots.front(), &z = out.spots.back();
         out.label += format(L" 初め=(%.1f, %.1f) 終わり=(%.1f, %.1f)", a.x, a.y, z.x, z.y);

@@ -57,6 +57,17 @@ Contour connect(const std::vector<Vec3>& spots) {
 
 }  // namespace
 
+Vec3 GroupMove::apply(const Vec3& p) const {
+    const double a = angle * 3.14159265358979323846 / 180.0, c = std::cos(a) * scale, s = std::sin(a) * scale;
+    return {p.x * c - p.y * s + x, p.x * s + p.y * c + y, p.z};
+}
+
+Vec3 GroupMove::undo(const Vec3& p) const {
+    const double a = angle * 3.14159265358979323846 / 180.0, by = scale != 0.0 ? 1.0 / scale : 1.0, c = std::cos(a) * by, s = std::sin(a) * by;
+    const double px = p.x - x, py = p.y - y;
+    return {px * c + py * s, py * c - px * s, p.z};
+}
+
 Path trail_path(const std::vector<TrailSpot>& spots) {
     Path out;
     std::vector<Vec3> line;

@@ -113,6 +113,18 @@ TEST_CASE("文字の並び: 空と壊れた値") {
     CHECK(place_text(two_lines(), {100, nan, nan, TextAlign::Left}).size() == 4);
 }
 
+TEST_CASE("グループ制御: 拡大・回転・移動の順に掛け、元に戻せる") {
+    const GroupMove g{100, -20, 90, 2};
+    const Vec3 moved = g.apply({10, 0, 3});  // 90 度で、右のものが下へ来る
+    CHECK(moved.x == doctest::Approx(100));
+    CHECK(moved.y == doctest::Approx(0));
+    CHECK(moved.z == 3);
+    const Vec3 back = GroupMove{3, 5, 33, 0.7}.undo(GroupMove{3, 5, 33, 0.7}.apply({-40, 12}));
+    CHECK(back.x == doctest::Approx(-40));
+    CHECK(back.y == doctest::Approx(12));
+    CHECK(std::isfinite(GroupMove{3, 5, 33, 0}.undo({1, 2}).x));
+}
+
 TEST_CASE("軌跡: 円を回る動きは、ほぼ円になる") {
     std::vector<TrailSpot> spots;
     for (int i = 0; i <= 30; ++i) spots.push_back({200 * std::cos(i * 0.2), 200 * std::sin(i * 0.2), false});

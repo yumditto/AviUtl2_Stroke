@@ -231,6 +231,55 @@ void trail_scenes(FakeHost& host, Panel& p) {
     host.frame = 200;
     check(same(whole.picture, host.render().picture), "「全体」なのに、時間で形が変わる");
 
+    // グループ制御で動くオブジェクト
+    p.select(L"軌跡::範囲") = static_cast<int>(TrailRange::UpToNow);
+    p.track(L"軌跡::長さ") = 1;
+    p.track(L"軌跡::レイヤー") = 4;
+    host.frame = 90;
+    host.movers = {{3, 50, 2000, [](double) { return std::pair{60.0f, 0.0f}; }}};
+    const auto slide = [](double frame) { return GroupMove{(frame - 160) * 5, 40, 0, 1}; };
+    const auto spin = [](double frame) { return GroupMove{0, 0, frame * 6, 1 + (frame - 130) / 60}; };
+    const auto expect = [&](const char* name, const std::function<Vec3(double)>& place) {
+        host.warnings.clear();
+        std::vector<TrailSpot> want;
+        for (int i = 130; i <= 190; ++i) {
+            const Vec3 at = place(i);
+            want.push_back({at.x, at.y, false});
+        }
+        const Frame got = host.render();
+        check(host.warnings.empty(), "%s: 警告が出た", name);
+        check_mesh(name, got, trail_path(want), p.style(), 0.25f);
+        return got;
+    };
+    host.groups = {{2, 0, 5000, 1, slide}};
+    expect("グループ制御で動く", [&](double t) { return slide(t).apply({60, 0}); });
+    host.groups = {{2, 0, 5000, 0, spin}, {0, 0, 5000, 0, slide}, {1, 0, 5000, 1, slide}};
+    host.groups[2].place = [](double) { return GroupMove{1000, 1000, 0, 1}; };
+    host.groups[2].start = 1000;  // まだ始まっていない
+    save(expect("入れ子のグループ制御", [&](double t) { return slide(t).apply(spin(t).apply({60, 0})); }), L"84_trail_group.png", 960, 640);
+    // 自分にも効いている分は、本体が後で掛けるので、今の分を戻す
+    host.own_groups = {1};
+    expect("同じグループ制御の中", [&](double t) { return slide(190).undo(slide(t).apply(spin(t).apply({60, 0}))); });
+    host.own_groups = {0, 1};
+    expect("入れ子のグループ制御の中", [&](double t) { return spin(190).undo(slide(190).undo(slide(t).apply(spin(t).apply({60, 0})))); });
+    host.own_groups.clear();
+    // 効かないもの: 届かないレイヤー・隠したレイヤー・上を受けない設定・対象にしない設定
+    host.groups[1].layers = 1;
+    expect("届かないグループ制御", [&](double t) { return spin(t).apply({60, 0}); });
+    host.groups[1].layers = 2;
+    expect("内側のグループ制御に届く", [&](double t) { return slide(t).apply(spin(t).apply({60, 0})); });
+    host.hidden_layers = {0};
+    expect("隠したグループ制御", [&](double t) { return spin(t).apply({60, 0}); });
+    host.hidden_layers.clear();
+    host.groups[0].follows = false;
+    expect("上のグループ制御を受けない", [&](double t) { return spin(t).apply({60, 0}); });
+    host.movers_in_group = false;
+    host.movers[0].place = turning;
+    expect("グループ制御の対象にしない", [&](double t) { return Vec3{turning(t).first, turning(t).second}; });
+    host.movers_in_group = true;
+    host.groups.clear();
+    p.track(L"軌跡::レイヤー") = 2;
+
     // オブジェクトが替わる所では、線が切れる
     p.select(L"軌跡::範囲") = static_cast<int>(TrailRange::UpToNow);
     p.track(L"軌跡::長さ") = 1;
