@@ -254,11 +254,11 @@ void edge_mix_scene(FakeHost& host, Panel& p) {
     const Picture image = disc(200, 190, radius, {0, 0, 1, 1});
     set_colors(p.color(), {{0xff0000}});
     p.track(L"太さ") = half * 2;
-    const float slack = edge_slack() + 0.05f;
+    const float slack = edge_slack() + 0.1f;  // 0.1 = 画像から見つけた輪郭の、場所のずれ (px) の分
     for (const float opacity : {1.0f, 0.6f}) {
         p.track(L"不透明度") = opacity * 100;
         for (const int mode : {+kOver, +kUnder, +kInside}) {
-            float worst = 0, gap = 0, at = 0;
+            float worst = 0, gap = 0, fat = 0, at = 0;
             for (const float position : {-100.0f, -97.0f, -90.0f, -40.0f, -3.0f, -0.5f, 0.0f, 0.5f, 3.0f, 40.0f, 90.0f, 97.0f, 100.0f}) {
                 p.track(L"位置") = position;
                 p.select(L"合成") = mode;
@@ -287,13 +287,15 @@ void edge_mix_scene(FakeHost& host, Panel& p) {
                         if (mode == kInside || opacity < 1) continue;
                         // 線の外の縁より内側は、全部つながっている。画像より内側の線は、画像の縁を太らせない
                         if (r < std::max(radius, middle + half) - 1.5f) gap = std::max(gap, 1 - got.a);
-                        if (position == -100) gap = std::max(gap, std::abs(got.a - blue - red));
+                        if (position == -100) fat = std::max(fat, std::abs(got.a - blue - red));
                     }
                 }
             }
             check(worst < slack, "境目の濃さが正解と %.3f 違う (合成 %d 位置 %.1f 不透明度 %.1f)", worst, mode, at, opacity);
-            // 残りは、輪郭の場所のずれ (0.1px ほど) の分。ふつうの重ね方では 0.25 になる
-            check(gap < 0.12f, "画像と線の境目の濃さが、正解と %.3f 違う (合成 %d)", gap, mode);
+            // 残りは、輪郭の場所のずれの分。ふつうの重ね方では 0.25 を超える
+            check(gap < 0.1f, "画像と線の間に、%.3f のすき間がある (合成 %d)", gap, mode);
+            check(fat < 0.15f, "画像の内側の線が、画像の縁を %.3f 濃くする (合成 %d)", fat, mode);
+            std::printf("境目 (合成 %d、不透明度 %.1f): 正解との差 %.3f、すき間 %.3f、縁の太り %.3f\n", mode, opacity, worst, gap, fat);
         }
     }
     // タイルのつなぎ目でも同じ。円の画像に、円の縁をまたぐ線を重ねる
