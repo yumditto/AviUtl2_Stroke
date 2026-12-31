@@ -19,8 +19,17 @@ struct Current {
     Frame* frame = nullptr;
 };
 Current g_now;
-FILTER_PLUGIN_TABLE* g_registered = nullptr;
-int g_registered_count = 0;
+std::vector<FILTER_PLUGIN_TABLE*> g_registered;
+
+// 0〜数十の値だけ (画像の値)
+std::uint16_t float_to_half(float v) {
+    if (!(v > 0.0f)) return 0;
+    int exp = 0;
+    const float m = std::frexp(v, &exp);  // v = m × 2^exp、0.5 <= m < 1
+    if (exp + 14 <= 0) return static_cast<std::uint16_t>(std::lround(std::ldexp(v, 24)));
+    const int mant = static_cast<int>(std::lround(std::ldexp(m, 11))) - 1024;
+    return static_cast<std::uint16_t>(((exp + 14) << 10) + mant);  // 繰り上がりは、そのまま指数に入る
+}
 
 float half_to_float(std::uint16_t h) {
     const int exp = (h >> 10) & 0x1F, mant = h & 0x3FF;
@@ -55,6 +64,86 @@ void set_image_data(const PIXEL_RGBA*, int width, int height) {
 
 ID3D11Texture2D* get_image_texture2d() { return g_now.image.Get(); }
 
+// --- ほかのオブジェクト ---
+OBJECT_HANDLE handle_of(std::size_t i) { return reinterpret_cast<OBJECT_HANDLE>(std::uintptr_t{0x100} + i); }
+double scene_frame(double offset) { return FakeHost::kOwnStart + g_now.host->frame + offset * 60.0; }
+OBJECT_HANDLE group_handle(std::size_t i) { return reinterpret_cast<OBJECT_HANDLE>(std::uintptr_t{0x800} + i); }
+const FakeGroup* group_of(OBJECT_HANDLE object) {
+    for (std::size_t i = 0; i < g_now.host->groups.size(); ++i) {
+        if (object == group_handle(i)) return &g_now.host->groups[i];
+    }
+    return nullptr;
+}
+OBJECT_HANDLE get_image_object(int layer, double offset) {
+    const auto at = static_cast<int>(std::floor(scene_frame(offset) + 1e-6));
+    for (std::size_t i = 0; i < g_now.host->movers.size(); ++i) {
+        const Mover& m = g_now.host->movers[i];
+        if (m.layer == layer && at >= m.start && at <= m.end) return handle_of(i);
+    }
+    return nullptr;
+}
+bool get_output_image_param(OBJECT_HANDLE object, double offset, OBJECT_IMAGE_PARAM* param, int size) {
+    ++g_now.host->spots_read;
+    for (std::size_t i = 0; i < g_now.host->movers.size(); ++i) {
+        if (object != handle_of(i) || size != static_cast<int>(sizeof(OBJECT_IMAGE_PARAM))) continue;
+        const auto [x, y] = g_now.host->movers[i].place(scene_frame(offset));
+        *param = {x, y, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 1};
+        return true;
+    }
+    return false;
+}
+OBJECT_LAYER_FRAME get_object_layer_frame(OBJECT_HANDLE object) {
+    for (std::size_t i = 0; i < g_now.host->movers.size(); ++i) {
+        if (object == handle_of(i)) return {g_now.host->movers[i].layer, g_now.host->movers[i].start, g_now.host->movers[i].end};
+    }
+    if (const FakeGroup* g = group_of(object)) return {g->layer, g->start, g->end};
+    return {-1, -1, -1};
+}
+OBJECT_HANDLE find_object(int layer, int frame) {
+    OBJECT_HANDLE best = nullptr;
+    int at = 0;
+    const auto offer = [&](OBJECT_HANDLE h, int on, int start, int end) {
+        if (on != layer || end < frame || (best && start >= at)) return;
+        best = h;
+        at = start;
+    };
+    for (std::size_t i = 0; i < g_now.host->movers.size(); ++i) offer(handle_of(i), g_now.host->movers[i].layer, g_now.host->movers[i].start, g_now.host->movers[i].end);
+    for (std::size_t i = 0; i < g_now.host->groups.size(); ++i) offer(group_handle(i), g_now.host->groups[i].layer, g_now.host->groups[i].start, g_now.host->groups[i].end);
+    return best;
+}
+int count_object_effect(OBJECT_HANDLE object, LPCWSTR effect) { return group_of(object) && std::wcscmp(effect, L"グループ制御") == 0 ? 1 : 0; }
+LPCSTR get_object_item_value(OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR item) {
+    static std::string text;
+    const FakeGroup* const g = group_of(object);
+    if (!g || std::wcscmp(effect, L"グループ制御") != 0 || std::wcscmp(item, L"対象レイヤー数") != 0) return nullptr;
+    text = std::to_string(g->layers);
+    return text.c_str();
+}
+bool get_object_track_value(OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR item, double frame, double* value) {
+    const FakeGroup* const g = group_of(object);
+    if (!g || std::wcscmp(effect, L"グループ制御") != 0) return false;
+    const GroupMove m = g->place(frame);
+    for (const auto& [name, v] : {std::pair{L"X", m.x}, std::pair{L"Y", m.y}, std::pair{L"Z軸回転", m.angle}, std::pair{L"拡大率", m.scale * 100}}) {
+        if (std::wcscmp(item, name) != 0) continue;
+        *value = v;
+        return true;
+    }
+    return false;
+}
+bool get_object_flag(OBJECT_HANDLE object, OBJECT_FLAG_TYPE type) {
+    if (type != OBJECT_FLAG_TYPE::ENABLE_GROUP) return false;
+    const FakeGroup* const g = group_of(object);
+    return g ? g->follows : g_now.host->movers_in_group;
+}
+bool get_layer_enable(int layer) {
+    const std::vector<int>& hidden = g_now.host->hidden_layers;
+    return std::find(hidden.begin(), hidden.end(), layer) == hidden.end();
+}
+OBJECT_HANDLE get_group_control_object(int index) {
+    const std::vector<int>& own = g_now.host->own_groups;
+    return index >= 0 && index < static_cast<int>(own.size()) ? group_handle(static_cast<std::size_t>(own[static_cast<std::size_t>(index)])) : nullptr;
+}
+
 void anchor_move_point(int index, float x, float y, float z, int flag, void (*callback)(ANCHOR_SECTION*)) {
     g_now.frame->anchors.push_back({index, x, y, z, flag, callback, {}});
 }
@@ -80,6 +169,9 @@ std::size_t item_size(const Head& h) {
     if (is(L"track2")) return sizeof(FILTER_ITEM_TRACK);
     if (is(L"check")) return sizeof(FILTER_ITEM_CHECK);
     if (is(L"select")) return sizeof(FILTER_ITEM_SELECT);
+    if (is(L"text")) return sizeof(FILTER_ITEM_TEXT);
+    if (is(L"font")) return sizeof(FILTER_ITEM_FONT);
+    if (is(L"file")) return sizeof(FILTER_ITEM_FILE);
     return 0;
 }
 
@@ -87,15 +179,13 @@ std::size_t item_size(const Head& h) {
 // 選択肢を名前で渡すか番号で渡すかは、本物で未確認なので、名前の方だけをまねる (番号はどちらでも通る作りにしてある)
 const OBJECT_HANDLE kObject = reinterpret_cast<OBJECT_HANDLE>(std::uintptr_t{0x10});
 const EFFECT_HANDLE kEffect = reinterpret_cast<EFFECT_HANDLE>(std::uintptr_t{0x20});
-const wchar_t* const kEffectName = L"ストローク";
-
 std::string to_utf8(const wchar_t* text) {
     char buffer[256] = {};
     WideCharToMultiByte(CP_UTF8, 0, text, -1, buffer, sizeof(buffer) - 1, nullptr, nullptr);
     return buffer;
 }
 EFFECT_HANDLE edit_find_effect(OBJECT_HANDLE object, LPCWSTR effect) {
-    return object == kObject && (!effect || std::wcscmp(effect, kEffectName) == 0) ? kEffect : nullptr;
+    return object == kObject && (!effect || std::wcscmp(effect, g_now.host->table()->name) == 0) ? kEffect : nullptr;
 }
 int edit_get_data(EFFECT_HANDLE effect, LPCWSTR name, void* data, int size) {
     const auto* item = g_now.host->item<FILTER_ITEM_DATA<PathData>>(name);
@@ -231,29 +321,46 @@ bool FakeHost::load(const std::wstring& plugin, std::string& error) {
         error = "InitializePlugin が false を返しました";
         return false;
     }
-    g_registered = nullptr;
-    g_registered_count = 0;
+    g_registered.clear();
     HOST_APP_TABLE host{};
-    host.register_filter_plugin = [](FILTER_PLUGIN_TABLE* t) {
-        g_registered = t;
-        ++g_registered_count;
-    };
+    host.register_filter_plugin = [](FILTER_PLUGIN_TABLE* t) { g_registered.push_back(t); };
     static EDIT_HANDLE edit{};
     edit.get_edit_state = [] { return g_now.host->edit_state; };
     host.create_edit_handle = [] { return &edit; };
     register_plugin(&host);
-    table_ = g_registered;
-    if (!table_ || g_registered_count != 1 || !table_->func_proc_video || !table_->func_create || !table_->func_destroy) {
-        error = "メディアオブジェクトの登録がおかしい";
+    if (g_registered.size() != 2) {
+        error = "登録された効果が 2 つではない";
         return false;
     }
-    userdata_ = table_->func_create(1);
-    for (void** p = table_->items; *p; ++p) {
-        const char* bytes = static_cast<const char*>(*p);
-        placed_.emplace_back(bytes, bytes + item_size(*static_cast<const Head*>(*p)));
+    for (FILTER_PLUGIN_TABLE* t : g_registered) {
+        if (!t || !t->name || !t->items || !t->func_proc_video || !t->func_create || !t->func_destroy || (t->flag & FILTER_PLUGIN_TABLE::FLAG_VIDEO) == 0) {
+            error = "効果の登録がおかしい";
+            return false;
+        }
+        Registered r;
+        r.table = t;
+        r.userdata = t->func_create(static_cast<std::int64_t>(effects_.size() + 1));
+        for (void** p = t->items; *p; ++p) {
+            const char* bytes = static_cast<const char*>(*p);
+            r.placed.emplace_back(bytes, bytes + item_size(*static_cast<const Head*>(*p)));
+        }
+        effects_.push_back(std::move(r));
     }
+    // 本体は効果を名前で見分けるので、同じ名前だと取り違える。片方だけが、自分で画像を作る
+    if (std::wcscmp(g_registered[0]->name, g_registered[1]->name) == 0 || (g_registered[0]->flag & FILTER_PLUGIN_TABLE::FLAG_INPUT) == 0 ||
+        (g_registered[1]->flag & FILTER_PLUGIN_TABLE::FLAG_INPUT) != 0) {
+        error = "メディアオブジェクトとフィルタ効果の登録がおかしい";
+        return false;
+    }
+    use(Effect::Media);
     use_own_data();
     return true;
+}
+
+void FakeHost::use(Effect effect) {
+    now_ = static_cast<std::size_t>(effect);
+    table_ = effects_[now_].table;
+    userdata_ = effects_[now_].userdata;
 }
 
 void FakeHost::use_own_data() {
@@ -267,12 +374,15 @@ void FakeHost::use_own_data() {
 }
 
 void FakeHost::reset() {
-    for (std::size_t i = 0; i < placed_.size(); ++i) {
-        if (!placed_[i].empty()) std::memcpy(table_->items[i], placed_[i].data(), placed_[i].size());
+    const std::vector<std::vector<char>>& placed = effects_[now_].placed;
+    for (std::size_t i = 0; i < placed.size(); ++i) {
+        if (!placed[i].empty()) std::memcpy(table_->items[i], placed[i].data(), placed[i].size());
     }
     use_own_data();
     hold(false, false);
     moves.clear();
+    movers.clear();
+    spots_read = 0;
     frame = 0;
     asked = 0;
     no_past = false;
@@ -282,7 +392,8 @@ void FakeHost::reset() {
 }
 
 void FakeHost::unload() {
-    if (table_) table_->func_destroy(1, userdata_);
+    for (std::size_t i = 0; i < effects_.size(); ++i) effects_[i].table->func_destroy(static_cast<std::int64_t>(i + 1), effects_[i].userdata);
+    effects_.clear();
     if (module_) {
         if (const auto uninit = symbol<void (*)()>(module_, "UninitializePlugin")) uninit();
         FreeLibrary(module_);
@@ -310,9 +421,24 @@ void FakeHost::set_data(const wchar_t* name, void* data, int size) {
 }
 
 Frame FakeHost::render(bool with_anchor) {
+    g_now.image.Reset();
+    return run(with_anchor, {0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 1}, 0, 0);
+}
+
+Frame FakeHost::render_on(const Picture& image, const OBJECT_IMAGE_PARAM& start) {
+    set_image_data(nullptr, image.width, image.height);
+    std::vector<std::uint16_t> data;
+    data.reserve(image.pixels.size() * 4);
+    for (const Pixel& p : image.pixels) {
+        for (const float v : {p.r, p.g, p.b, p.a}) data.push_back(float_to_half(v));
+    }
+    if (g_now.image) context_->UpdateSubresource(g_now.image.Get(), 0, nullptr, data.data(), static_cast<UINT>(image.width) * 8, 0);
+    return run(true, start, image.width, image.height);
+}
+
+Frame FakeHost::run(bool with_anchor, const OBJECT_IMAGE_PARAM& start, int width, int height) {
     Frame result;
     g_now.frame = &result;
-    g_now.image.Reset();
     SCENE_INFO scene{};
     scene.width = 1920;
     scene.height = 1080;
@@ -326,12 +452,24 @@ Frame FakeHost::render(bool with_anchor) {
     object.frame_total = 300;
     object.time = frame / 60.0;
     object.time_total = 5.0;
+    object.width = width;
+    object.height = height;
+    object.layer = object.effect_layer = kOwnLayer;
+    object.frame_s = kOwnStart;
+    object.frame_e = kOwnStart + object.frame_total - 1;
     object.handle = kObject;
     object.effect_handle = kEffect;
     for (const auto& [name, move] : moves) item<FILTER_ITEM_TRACK>(name.c_str())->value = move(frame);
     EDIT_SECTION edit{};
     edit.get_effect_track_info = past_info;
     edit.get_effect_track_value = past_value;
+    edit.get_object_layer_frame = get_object_layer_frame;
+    edit.find_object = find_object;
+    edit.count_object_effect = count_object_effect;
+    edit.get_object_item_value = get_object_item_value;
+    edit.get_object_track_value = get_object_track_value;
+    edit.get_object_flag = get_object_flag;
+    edit.get_layer_enable = get_layer_enable;
     ANCHOR_HANDLE anchor{};
     anchor.set_anchor_move_point = anchor_move_point;
     anchor.set_anchor_move_point_param = anchor_move_point_param;
@@ -347,9 +485,12 @@ Frame FakeHost::render(bool with_anchor) {
     video.param = &result.param;
     video.set_image_data = set_image_data;
     video.get_image_texture2d = get_image_texture2d;
+    video.get_image_object = get_image_object;
+    video.get_output_image_param = get_output_image_param;
+    video.get_group_control_object = get_group_control_object;
     video.anchor = with_anchor ? &anchor : nullptr;
     video.userdata = userdata_;
-    result.param = {0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 1};
+    result.param = start;
     result.ok = table_->func_proc_video(&video);
     if (g_now.image) result.picture = read_back(device_.Get(), context_.Get(), g_now.image.Get());
     g_now.image.Reset();
@@ -400,7 +541,7 @@ bool FakeHost::press(const wchar_t* name) {
     edit.set_effect_data_value = edit_set_data;
     edit.get_effect_item_value = edit_get_value;
     edit.set_effect_item_value = edit_set_value;
-    button->callback2(&edit, kObject, kEffectName, name);
+    button->callback2(&edit, kObject, table_->name, name);
     return true;
 }
 

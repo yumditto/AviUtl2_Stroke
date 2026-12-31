@@ -11,10 +11,11 @@ namespace stroke {
 struct Contour {
     std::vector<PathPoint> points;
     bool closed = false;
+    int letter = 0;  // まとまりの番号 (文字 1 つ・SVG の形 1 つ・画像の島 1 つ)。同じまとまりの閉じた線は、塗りの外側と穴とみなす。「順番」と「平行」で使う
 };
 using Path = std::vector<Contour>;
 
-// 保存データを線に分ける (PathPoint::flags の 2 = ここから新しい線)
+// 保存データを線に分ける (PathPoint::flags の 2 = ここから新しい線、4 = その線は閉じる、8 = 手前の線と同じまとまり)
 Path to_path(const PathData& data);
 
 struct Vec3 {
@@ -36,6 +37,8 @@ struct FlatPoint {
 struct FlatContour {
     std::vector<FlatPoint> points;  // 閉じた線は、最初の点を最後にもう一度入れる (s は全体の長さ)
     bool closed = false;
+    int line = 0;        // 元の線の番号 (パスの中で何本目か)
+    int letter = 0;      // Contour と同じ
 };
 
 // 曲線を折れ線にする。tolerance = ずれの上限 (px)、radius = 太さの半分 (線の外側の縁でも、ずれを上限に収める)。

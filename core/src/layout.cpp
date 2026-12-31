@@ -106,11 +106,12 @@ std::vector<FlatContour> lay_out(const std::vector<FlatContour>& lines, const La
     std::vector<FlatContour> out;
     const std::vector<double> knots = width_knots(layout.width, half_width, tolerance);
     const double first_width = width_at(layout.width, 0.0), last_width = width_at(layout.width, 1.0);
+    const std::vector<Trim> trims = order_trims(lines, layout.trim, layout.order);
     for (const FlatContour& line : lines) {
         if (line.points.empty()) continue;
         const double length = line.points.back().s;
         bool whole = false;
-        std::vector<Part> parts = visible_parts(layout.trim, length, whole);
+        std::vector<Part> parts = visible_parts(trims[static_cast<std::size_t>(&line - lines.data())], length, whole);
         if (parts.empty()) continue;
         if (line.points.size() < 2 || !(length > 0.0)) {  // 点だけの線。位置の真ん中の太さで描く
             FlatContour dot{{line.points.front()}, false};

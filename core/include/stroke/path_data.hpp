@@ -15,7 +15,7 @@ struct PathPoint {                  // 48 バイト
     float ox = 0, oy = 0, oz = 0;   // 出るハンドル (点からの差)
     float width = 1.0f;             // 点ごとの太さの倍率
     float twist = 0.0f;             // 点ごとのねじれ (度)
-    std::uint32_t flags = 0;        // 1 = なめらか、2 = ここから新しい線
+    std::uint32_t flags = 0;        // 1 = なめらか、2 = ここから新しい線、4 = その線は閉じる、8 = その線は手前の線と同じまとまり (4 と 8 は、線の初めの点に付ける)
 };
 
 struct PathData {                      // 16 + 48 × 256 = 12,304 バイト

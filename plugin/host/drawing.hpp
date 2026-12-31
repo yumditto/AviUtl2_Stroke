@@ -1,0 +1,71 @@
+#pragma once
+// 線の元と見た目から、描くものを作る。メディアオブジェクトとフィルタ効果で共用する
+#include <chrono>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "instance.hpp"
+#include "look_items.hpp"
+#include "source_items.hpp"
+#include "stroke_renderer.hpp"
+
+namespace stroke::host {
+
+// 縁のにじみの分の余白
+inline constexpr float kMargin = 1.0f;
+// 画像の 1 辺の上限 (本体の上限と同じ) と、縦横がどちらも大きいときの上限 (1 枚 512MB まで)
+inline constexpr int kMaxCanvas = 16384;
+inline constexpr int kMaxCanvasBoth = 8192;
+
+// 描くもの全部
+struct Drawing {
+    StrokeMesh mesh;
+    StrokeStyle style;
+    std::vector<render::Copy> copies;  // 1 本だけなら空
+    bool separate = false;             // コピーごとに形が違う
+    Bounds area;                       // 元の線が入る範囲 (トリムする前。画面の X・Y が基準の色で使う)
+    Bounds bounds;                     // 全部のコピーが入る範囲
+};
+
+struct LineInput {
+    const Path& path;                      // 描く線
+    const SourceCache* sources = nullptr;  // リピーターの「時間」で、線の形も前の時間の値で作り直すとき
+    double shift = 0;                      // 線全体を外側へずらす量 (px)
+};
+
+// d は前に描いたときの物。中身は捨てるが、大きな場所は使い回す
+void compose(Drawing& d, LineCache& cache, const LineInput& line, const LookItems& items, const Look& look, PastValues& past, double tolerance);
+
+const Ramp& color_ramp(RampCache& cache, const Gradient& key);
+
+// 描く場所 (origin) 以外を入れる
+render::DrawParams draw_params(const Drawing& d, const LookItems& items, const Ramp& ramp, bool best);
+
+// --- ログ ---
+void log_colors(Instance& inst, const LookItems& items, const Gradient& gradient);
+// 描いたものの数と、描くのに使ったもの
+std::wstring draw_label(const Drawing& d, const render::DrawParams& params, const render::DrawReport& report, const D3D11_TEXTURE2D_DESC& target);
+// line が前と同じなら出さない。extra と時間は、変わっても出し直さない
+void log_drawing(Instance& inst, const std::wstring& line, const std::wstring& extra, std::chrono::steady_clock::time_point start, const render::DrawReport& report);
+// 同じ警告を続けて出さない。text が空なら、次にまた出せるようにする
+void show_warning(Instance& inst, const std::wstring& text);
+
+// 本体の D3D11 の文脈は 1 つなので、描くのは 1 つずつにする。これを持っている間だけ、描く道具を使える
+class RenderGate {
+public:
+    RenderGate();
+    render::Renderer& renderer() { return renderer_; }
+    Drawing& drawing() { return drawing_; }
+    std::vector<std::uint8_t>& alpha() { return alpha_; }  // 元の画像の不透明度を読む場所
+    static void shutdown();
+
+private:
+    static std::mutex mutex_;
+    static render::Renderer renderer_;
+    static Drawing drawing_;
+    static std::vector<std::uint8_t> alpha_;
+    std::lock_guard<std::mutex> lock_;
+};
+
+}  // namespace stroke::host

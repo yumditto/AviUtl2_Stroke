@@ -4,6 +4,7 @@
 #include <cmath>
 #include <numbers>
 
+#include "stroke/noise.hpp"
 #include "stroke/share_work.hpp"
 
 namespace stroke {
@@ -14,15 +15,6 @@ constexpr double kFar = 1e6;      // 動かす量の上限 (px・度)
 constexpr double kLargest = 100;  // 拡大と太さの上限 (倍)。超えたコピーは描かない
 
 double finite(double v, double fallback) { return std::isfinite(v) ? v : fallback; }
-
-// 番号だけから決まる乱数 (0〜1)。SplitMix64 (Sebastiano Vigna、パブリックドメイン)
-double noise(std::uint32_t seed, std::uint32_t copy, std::uint32_t kind) {
-    std::uint64_t z = (static_cast<std::uint64_t>(seed) << 32 | copy) + 0x9E3779B97F4A7C15ull * (kind + 1u);
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-    z ^= z >> 31;
-    return static_cast<double>(z >> 11) * 0x1.0p-53;
-}
 
 // 1 本ごとの幅が growth 倍になっていくときの、k 本目までの合計 (1 本目の幅が 1)
 double grown(double k, double growth) {

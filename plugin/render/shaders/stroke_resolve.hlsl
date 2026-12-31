@@ -5,11 +5,16 @@
 // 画面では縁がギザギザに見えるため。1.0 以下の色だけなら、ふつうの平均と同じ
 
 Texture2DMS<float4> source : register(t0);
+Texture2D<float4> image : register(t1);  // フィルタ効果の元の画像 (乗算済みα)
 
 cbuffer Resolve : register(b0) {
-    uint2 target_origin;  // このタイルの、本体の画像の中での左上 (px)
-    uint samples;         // 1 画素の点の数
-    uint scale;           // 縦横に何倍で描いたか (1 か 2)
+    int2 target_origin;  // source の左上が、本体の画像のどこか (px)
+    uint samples;        // 1 画素の点の数
+    uint scale;          // 縦横に何倍で描いたか (1 か 2)
+    int2 image_place;    // 元の画像の左上が、本体の画像のどこか (px)
+    int2 image_size;
+    uint mode;           // 重ね方 (stroke_renderer.hpp の Blend)
+    uint3 unused;
 };
 
 float4 vsmain(uint id : SV_VertexID) : SV_Position {
@@ -22,14 +27,15 @@ float3 encode(float3 v) {
     return v <= 0.0031308 ? max(v, 0.0) * 12.92 : curve;
 }
 
-float4 psmain(float4 position : SV_Position) : SV_Target {
-    const uint2 base = (uint2(position.xy) - target_origin) * scale;
+// 本体の画像の画素 p での、線の色 (乗算済みα)
+float4 line_at(int2 p) {
+    const int2 base = (p - target_origin) * int(scale);
     float4 sum = 0.0;
     float count = 0.0;
     for (uint y = 0u; y < scale; ++y) {
         for (uint x = 0u; x < scale; ++x) {
             for (uint i = 0u; i < samples; ++i) {
-                const float4 c = source.Load(int2(base + uint2(x, y)), i);
+                const float4 c = source.Load(base + int2(x, y), i);
                 const float weight = 1.0 / max(max(c.r, max(c.g, c.b)) / max(c.a, 1e-6), 1.0);
                 sum += float4(c.rgb * weight, c.a);
                 count += weight;
@@ -39,4 +45,53 @@ float4 psmain(float4 position : SV_Position) : SV_Target {
     if (sum.a <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
     sum = float4(sum.rgb / count, sum.a / float(samples * scale * scale));
     return float4(encode(sum.rgb / sum.a) * sum.a, sum.a);
+}
+
+float4 psmain(float4 position : SV_Position) : SV_Target { return line_at(int2(position.xy)); }
+
+float4 image_at(int2 p) {
+    p -= image_place;
+    return any(p < 0) || any(p >= image_size) ? float4(0.0, 0.0, 0.0, 0.0) : image.Load(int3(p, 0));
+}
+
+// 元の画像と重ねる (docs/s5-sources.md)
+//
+// 画像の縁の画素は、画像が一部だけを覆っている。ふつうの重ね方は、線がその画素を「むらなく」覆うと考えるので、線が画像に
+// ちょうど沿うと、どちらも半分の画素の濃さが 0.5 + 0.5 x 0.5 = 0.75 になり、画像と線の間にすき間が見える。
+// そこで、線がこの画素の、画像の外側と内側のどちらを覆っているかを、まわりの画素から見分ける。
+// 外側と内側で線の濃さが同じなら、ふつうの重ね方と同じ式になる
+static const uint kOver = 1u;
+static const uint kUnder = 2u;
+
+float4 psmix(float4 position : SV_Position) : SV_Target {
+    const int2 p = int2(position.xy);
+    const float4 stroke = line_at(p), base = image_at(p);
+    if (stroke.a <= 0.0) discard;  // 元の画像がそのまま残る
+    const float c = base.a;
+    float outside = c > 0.0 ? 0.0 : stroke.a, inside = stroke.a - outside;
+    [branch] if (c > 0.0 && c < 1.0) {
+        // 画像の薄くなる方 (外側) と濃くなる方 (内側) の、線の濃さ。画像の濃さの差が大きい画素ほど重く見る。
+        // 差が無ければ、この画素の濃さになる
+        const float steady = 0.05;
+        float most = stroke.a;
+        float2 sum = stroke.a * steady, weight = steady;
+        [loop] for (int i = 0; i < 9; ++i) {
+            if (i == 4) continue;
+            const int2 q = p + int2(i % 3 - 1, i / 3 - 1);
+            const float a = line_at(q).a, step = image_at(q).a - c;
+            const float2 w = float2(max(-step, 0.0), max(step, 0.0));
+            most = max(most, a);
+            sum += a * w;
+            weight += w;
+        }
+        const float2 share = sum / weight * float2(1.0 - c, c);
+        // 線の分け前。どちらも、その側の広さより多くは覆えない
+        outside = clamp(stroke.a * share.x / (share.x + share.y), stroke.a - c * most, (1.0 - c) * most);
+        inside = max(stroke.a - outside, 0.0);
+        outside = max(outside, share.x);  // 輪郭の場所がわずかにずれていても、すき間を残さない
+    }
+    const float3 color = stroke.rgb / stroke.a;
+    if (mode == kUnder) return base + float4(color, 1.0) * outside;
+    const float4 rest = c > 0.0 ? base * (1.0 - inside / c) : base;
+    return rest + float4(color, 1.0) * (mode == kOver ? inside + outside : inside);
 }

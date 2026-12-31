@@ -178,7 +178,12 @@ Path to_path(const PathData& data) {
     Path path;
     for (std::uint32_t i = 0; i < std::min(data.count, kMaxPathPoints); ++i) {
         const PathPoint& p = data.points[i];
-        if (path.empty() || (p.flags & 2u) != 0) path.push_back({{}, (data.flags & 1u) != 0});
+        if (path.empty() || (p.flags & 2u) != 0) {
+            Contour line;
+            line.closed = (data.flags & 1u) != 0 || (p.flags & 4u) != 0;
+            line.letter = path.empty() ? 0 : path.back().letter + ((p.flags & 8u) != 0 ? 0 : 1);
+            path.push_back(std::move(line));
+        }
         path.back().points.push_back(p);
     }
     return path;
@@ -186,6 +191,7 @@ Path to_path(const PathData& data) {
 
 std::vector<FlatContour> flatten(const Path& path, double tolerance, double radius, const Ribbon& ribbon) {
     std::vector<FlatContour> out;
+    out.reserve(path.size());
     for (const Contour& contour : path) {
         const std::size_t n = contour.points.size();
         if (n == 0) continue;
@@ -207,6 +213,8 @@ std::vector<FlatContour> flatten(const Path& path, double tolerance, double radi
         }
         FlatContour f;
         f.closed = contour.closed && pts.size() > 1;
+        f.line = static_cast<int>(&contour - path.data());
+        f.letter = contour.letter;
         FlatPoint &a = pts.front(), &z = pts.back();
         if (!b.has_direction) a.in = a.out = {1.0, 0.0, 0.0};
         if (f.closed) {  // 閉じ目も、ふつうの点と同じ形でつなぐ

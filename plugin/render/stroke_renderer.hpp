@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <vector>
 
 #include "stroke/gradient.hpp"
 #include "stroke/stroke_mesh.hpp"
@@ -32,6 +33,14 @@ struct Copy {
 static_assert(sizeof(Copy) == 48);
 inline constexpr std::size_t kMaxCopies = 65535;  // 深度で見分けられる数
 
+// 元の画像との重ね方。本体と同じ、ガンマ済み・乗算済み α のまま重ねる。番号は stroke_resolve.hlsl と同じ
+enum class Blend : std::uint32_t {
+    Alone = 0,   // 線だけ
+    Over = 1,    // 線を上に
+    Under = 2,   // 線を下に
+    Inside = 3,  // 線を、元の画像の不透明な所だけに
+};
+
 struct DrawParams {
     const StrokeMesh* mesh = nullptr;
     StrokeStyle style;             // mesh を作ったときと同じもの
@@ -43,6 +52,8 @@ struct DrawParams {
     bool separate = false;         // コピーごとに形が違う (点に番号が付いていて、番号の順に並んでいる。merge_meshes())
     int scale = 1;                 // 縦横に何倍で描いて縮めるか (1 か 2)
     bool measure = false;          // GPU の時間を測る (終わるまで待つ)
+    Blend blend = Blend::Alone;    // Alone でなければ、capture() で写した画像に重ねる
+    int image_x = 0, image_y = 0;  // 写した画像を置く場所 (target の左上から。px)
 };
 
 struct DrawReport {
@@ -58,6 +69,8 @@ class Renderer {
 public:
     // target を透明に消してから線を描く。失敗したら false (error に理由)
     bool draw(ID3D11Texture2D* target, const DrawParams& params, DrawReport& report, std::wstring& error);
+    // フィルタ効果の元の画像を、自分の画像に写す (draw() で重ねるため)。不透明度を alpha に読み戻す (0〜255、width × height)
+    bool capture(ID3D11Texture2D* image, int width, int height, std::vector<std::uint8_t>& alpha, std::wstring& error);
     // デバイスの物を全部放す
     void reset();
 
@@ -83,8 +96,8 @@ private:
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext1> context_;
     ComPtr<ID3DDeviceContextState> state_;  // 自前の状態
-    ComPtr<ID3D11VertexShader> mesh_vs_, resolve_vs_;
-    ComPtr<ID3D11PixelShader> mesh_ps_, resolve_ps_;
+    ComPtr<ID3D11VertexShader> mesh_vs_, resolve_vs_, alpha_vs_;
+    ComPtr<ID3D11PixelShader> mesh_ps_, resolve_ps_, mix_ps_, alpha_ps_;
     ComPtr<ID3D11Buffer> mesh_constants_, resolve_constants_;
     ComPtr<ID3D11RasterizerState> raster_;
     ComPtr<ID3D11DepthStencilState> newer_copy_, no_depth_;
@@ -98,6 +111,17 @@ private:
     ComPtr<ID3D11ShaderResourceView> color_view_;
     ComPtr<ID3D11DepthStencilView> depth_;
     int surface_width_ = 0, surface_height_ = 0, samples_ = 0;
+
+    // 元の画像の写しと、その不透明度。足りなくなったら大きくする
+    struct Captured {
+        ComPtr<ID3D11Texture2D> image, alpha, staging;
+        ComPtr<ID3D11ShaderResourceView> view;
+        ComPtr<ID3D11RenderTargetView> target;
+        DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+        int room_x = 0, room_y = 0;  // 作った大きさ
+        int width = 0, height = 0;   // 入っている画像の大きさ
+    };
+    Captured captured_;
 };
 
 }  // namespace stroke::render

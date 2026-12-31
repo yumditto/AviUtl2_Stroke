@@ -2,12 +2,16 @@
 // 効果 1 つごとに持つもの (FLAG_USERDATA)
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include <vector>
 
+#include "source_cache.hpp"
 #include "stroke/gradient.hpp"
+#include "stroke/image_outline.hpp"
 #include "stroke/path.hpp"
+#include "stroke/stroke_mesh.hpp"
 
 namespace stroke::host {
 
@@ -19,16 +23,37 @@ struct LineKey {
     bool operator==(const LineKey&) const = default;
 };
 
+// 線全体をずらす量と、角の作り方
+struct MoveKey {
+    double shift = 0;
+    Join join = Join::Round;
+    float miter_limit = 0;
+    double tolerance = 0;
+    double half = 0;  // すき間に合わせて細くするときの、線の太さの半分 (0 = 細くしない)
+    bool operator==(const MoveKey&) const = default;
+};
+
+// リピーターの「平行」で、lines をずらしたもの。コピー 1 本ごと
+struct ShiftedLines {
+    bool valid = false;
+    MoveKey key;
+    std::vector<FlatContour> lines;
+};
+
 struct LineCache {
     bool valid = false;
     LineKey key;
     Path path;
     std::vector<FlatContour> lines;
+    bool moved_valid = false;  // lines をずらしたもの
+    MoveKey move;
+    std::vector<FlatContour> moved;
+    std::vector<ShiftedLines> shifted;
 };
 
 inline bool same_path(const Path& a, const Path& b) {
     return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const Contour& x, const Contour& y) {
-        return x.closed == y.closed && x.points.size() == y.points.size() &&
+        return x.closed == y.closed && x.letter == y.letter && x.points.size() == y.points.size() &&
                std::memcmp(x.points.data(), y.points.data(), x.points.size() * sizeof(PathPoint)) == 0;
     });
 }
@@ -40,6 +65,15 @@ struct RampCache {
     Ramp ramp;
 };
 
+// 画像の輪郭。画像と設定が同じなら、同じ輪郭になる
+struct OutlineCache {
+    bool valid = false;
+    std::uint64_t hash = 0;  // 不透明度の並び
+    int width = 0, height = 0;
+    OutlineLook look;
+    ImageOutline outline;
+};
+
 struct Instance {
     bool log = false;         // 最後に描いたときの「ログ出力」
     std::atomic<bool> straight = false;  // 最後のドラッグで Shift を押していたか。押している間は、吸着先を出さない
@@ -49,6 +83,17 @@ struct Instance {
     std::wstring last_color;
     LineCache cache;
     RampCache ramp;
+    SourceCache sources;    // メディアオブジェクト
+    OutlineCache outline;   // フィルタ効果
 };
+
+inline void* create_instance(std::int64_t) {
+    try {
+        return new Instance();
+    } catch (...) {
+        return nullptr;
+    }
+}
+inline void destroy_instance(std::int64_t, void* userdata) { delete static_cast<Instance*>(userdata); }
 
 }  // namespace stroke::host

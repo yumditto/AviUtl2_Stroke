@@ -43,18 +43,30 @@ struct CopyPlace {
 std::vector<CopyPlace> place_copies(const Repeater& repeater);
 
 // 線を、線に垂直な方へずらす。太い所や角の内側にできる折り返しは取り除くので、線が分かれたり、無くなったりする。
-// distance は、閉じた線では外側が正、開いた線では進む向きの左が正
+// distance は、閉じた線では外側が正、開いた線では進む向きの左が正。同じまとまり (FlatContour::letter) の別の輪に囲まれた輪 (「o」の内側など) では、
+// 塗りから離れる方 (穴の中) が正になり、文字全体が同じだけ太ったり細ったりする
 class ParallelLines {
 public:
     ParallelLines(const std::vector<FlatContour>& lines, Join join, double miter_limit, double tolerance);
-    std::vector<FlatContour> at(double distance) const;
+    // merge = ずらした輪どうしが重なる所を、1 つの線につなぐ (隣の文字や、画数の多い字の中)。
+    // ほかのまとまりの塗りの中に初めから入っている輪 (アイコンの中の丸など) は、消えないように別に扱う
+    std::vector<FlatContour> at(double distance, bool merge = false) const;
+    // 太さ half * 2 の線を、輪郭の片側へ distance (half まで) だけ寄せる。線より狭いすき間では、線を細くしてすき間の真ん中を通すので、
+    // distance が half のとき、輪郭との間がちょうど埋まる。輪の数は変わらない (hug_outline.cpp)
+    std::vector<FlatContour> hug(double distance, double half) const;
 
 private:
     struct Source {
         const FlatContour* line;
         bool simple;     // 自分と交わらない閉じた線
         double outward;  // 左が外側なら 1、右が外側なら -1
+        bool solid = false;  // 1 つの面を囲むので、ほかの輪とまとめられる
+        bool hole = false;  // 同じまとまりの塗りにあいた穴
+        int layer = 0;   // ほかのまとまりのいくつに、初めから中に入っているか
     };
+    std::vector<FlatPoint> pushed(const Source& source, double left, bool centers) const;
+    void move(const Source& source, double distance, std::vector<FlatContour>& out) const;
+
     std::vector<Source> sources_;
     Join join_;
     double miter_limit_, tolerance_;

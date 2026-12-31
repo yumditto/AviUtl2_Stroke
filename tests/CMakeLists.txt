@@ -9,11 +9,15 @@ add_executable(stroke_core_tests
   test_dash.cpp
   test_gradient.cpp
   test_layout.cpp
+  test_image_outline.cpp
   test_morph.cpp
+  test_order.cpp
+  test_outline.cpp
   test_path_data.cpp
   test_path_edit.cpp
   test_repeater.cpp
   test_shapes.cpp
+  test_sources.cpp
   test_stroke_mesh.cpp
   test_width.cpp
 )

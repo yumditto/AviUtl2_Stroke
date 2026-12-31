@@ -1,12 +1,14 @@
 # 仮の本体: できあがった stroke.aux2 を読み込み、WARP (CPU で描く D3D11) のデバイスを渡して、描画とアンカーを確かめる。
 # CI の Windows ジョブで実行する (docs/s0-foundation.md)
 add_executable(stroke_host_test
+  effect_scenes.cpp
   fake_host.cpp
   image_io.cpp
   main.cpp
   path_scenes.cpp
   repeat_scenes.cpp
   repeat_limits.cpp
+  source_scenes.cpp
   style_scenes.cpp
 )
 target_link_libraries(stroke_host_test PRIVATE aviutl2_sdk stroke::core stroke_render windowscodecs ole32)
@@ -31,4 +33,6 @@ if(NOT CMAKE_CROSSCOMPILING)
   add_test(NAME stroke_host_test_path COMMAND stroke_host_test --part path ${_args})
   add_test(NAME stroke_host_test_repeat COMMAND stroke_host_test --part repeat ${_args})
   add_test(NAME stroke_host_test_limits COMMAND stroke_host_test --part limits ${_args})
+  add_test(NAME stroke_host_test_source COMMAND stroke_host_test --part source ${_args})
+  add_test(NAME stroke_host_test_effect COMMAND stroke_host_test --part effect ${_args})
 endif()
