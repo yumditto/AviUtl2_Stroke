@@ -59,8 +59,8 @@ TrailResult read_trail(const FILTER_PROC_VIDEO& video, const TrailRequest& reque
             ++objects;
         }
         before = object;
-        const Vec3 at = groups.place(object, frame, {param.x, param.y});
-        out.spots.push_back({at.x, at.y, cut});
+        const Vec3 at = groups.place(object, frame, {param.x, param.y, param.z});
+        out.spots.push_back({at.x, at.y, at.z, cut});
         cut = false;
     };
     for (int frame = from; frame <= to; frame += frame % step == 0 ? step : step - frame % step) read(frame);
@@ -71,8 +71,9 @@ TrailResult read_trail(const FILTER_PROC_VIDEO& video, const TrailRequest& reque
                        step, asked, out.spots.size(), objects, groups.count(), groups.shared());
     if (!out.spots.empty()) {
         const TrailSpot &a = out.spots.front(), &z = out.spots.back();
-        out.label += format(L" 初め=(%.1f, %.1f) 終わり=(%.1f, %.1f)", a.x, a.y, z.x, z.y);
+        out.label += format(L" 初め=(%.1f, %.1f, %.1f) 終わり=(%.1f, %.1f, %.1f)", a.x, a.y, a.z, z.x, z.y, z.z);
     }
+    out.label += groups.note();
     return out;
 }
 

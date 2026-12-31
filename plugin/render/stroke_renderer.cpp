@@ -34,8 +34,10 @@ struct MeshConstants {
     float opacity;
     std::uint32_t first_copy, first_piece;
     float sample_at[8][4];
+    expand::DepthLook depth_look;
+    float base_w, front_w, cover_band, cover_least;
 };
-static_assert(sizeof(MeshConstants) == 224);
+static_assert(sizeof(MeshConstants) == 256);
 static_assert(kRampOne == 524288);  // stroke_mesh.hlsl の ramp_color() と同じ
 
 // 画素の中の点の場所 (1/16px)。D3D11_STANDARD_MULTISAMPLE_PATTERN で決まっている並び
@@ -153,6 +155,8 @@ std::vector<CopyArea> copy_areas(const DrawParams& p, std::span<const Copy> copi
 
 // 1 回の命令で描くコピーの数。1 回の仕事が長すぎると Windows が GPU を止めるので、分けて送る (docs/PROJECT.md 8.3)
 constexpr std::size_t kCopiesPerDraw = 100;
+// 立体の線では、1 回の命令で描く部品の数
+constexpr std::size_t kPiecesPerDraw = 50000;
 
 }  // namespace
 
@@ -165,8 +169,10 @@ bool Renderer::ensure(ID3D11Device* device, std::wstring& error) {
         error = hr_text(L"ID3D11Device1 が使えません", hr);
         return false;
     }
-    ComPtr<ID3DBlob> mesh_vs, mesh_ps, resolve_vs, resolve_ps, mix_ps, alpha_vs, alpha_ps;
+    ComPtr<ID3DBlob> mesh_vs, space_vs, cover_vs, mesh_ps, cover_ps, resolve_vs, resolve_ps, mix_ps, alpha_vs, alpha_ps;
     if (!load_shader("stroke_mesh", "vsmain", "vs_5_0", mesh_vs, error) || !load_shader("stroke_mesh", "psmain", "ps_5_0", mesh_ps, error) ||
+        !load_shader("stroke_mesh", "vsspace", "vs_5_0", space_vs, error) || !load_shader("stroke_mesh", "vscover", "vs_5_0", cover_vs, error) ||
+        !load_shader("stroke_mesh", "pscover", "ps_5_0", cover_ps, error) ||
         !load_shader("stroke_resolve", "vsmain", "vs_5_0", resolve_vs, error) ||
         !load_shader("stroke_resolve", "psmain", "ps_5_0", resolve_ps, error) || !load_shader("stroke_resolve", "psmix", "ps_5_0", mix_ps, error) ||
         !load_shader("stroke_alpha", "vsmain", "vs_5_0", alpha_vs, error) || !load_shader("stroke_alpha", "psmain", "ps_5_0", alpha_ps, error)) {
@@ -186,6 +192,9 @@ bool Renderer::ensure(ID3D11Device* device, std::wstring& error) {
         hr = device1->CreateDeviceContextState(flags, &level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device), nullptr, &r.state_);
     }
     if (SUCCEEDED(hr)) hr = device->CreateVertexShader(mesh_vs->GetBufferPointer(), mesh_vs->GetBufferSize(), nullptr, &r.mesh_vs_);
+    if (SUCCEEDED(hr)) hr = device->CreateVertexShader(space_vs->GetBufferPointer(), space_vs->GetBufferSize(), nullptr, &r.space_vs_);
+    if (SUCCEEDED(hr)) hr = device->CreateVertexShader(cover_vs->GetBufferPointer(), cover_vs->GetBufferSize(), nullptr, &r.cover_vs_);
+    if (SUCCEEDED(hr)) hr = device->CreatePixelShader(cover_ps->GetBufferPointer(), cover_ps->GetBufferSize(), nullptr, &r.cover_ps_);
     if (SUCCEEDED(hr)) hr = device->CreatePixelShader(mesh_ps->GetBufferPointer(), mesh_ps->GetBufferSize(), nullptr, &r.mesh_ps_);
     if (SUCCEEDED(hr)) hr = device->CreateVertexShader(resolve_vs->GetBufferPointer(), resolve_vs->GetBufferSize(), nullptr, &r.resolve_vs_);
     if (SUCCEEDED(hr)) hr = device->CreatePixelShader(resolve_ps->GetBufferPointer(), resolve_ps->GetBufferSize(), nullptr, &r.resolve_ps_);
@@ -217,6 +226,8 @@ bool Renderer::ensure(ID3D11Device* device, std::wstring& error) {
     dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
     dd.DepthFunc = D3D11_COMPARISON_GREATER;  // stroke_mesh.hlsl の頭を見る
     if (SUCCEEDED(hr)) hr = device->CreateDepthStencilState(&dd, &r.newer_copy_);
+    dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+    if (SUCCEEDED(hr)) hr = device->CreateDepthStencilState(&dd, &r.behind_);
 
     D3D11_BLEND_DESC blend{};
     blend.RenderTarget[0] = {TRUE, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_BLEND_ONE,
@@ -391,8 +402,122 @@ bool Renderer::capture(ID3D11Texture2D* image, int width, int height, std::vecto
     return true;
 }
 
+// 画素の真ん中で一番手前の線の奥行きを描き、CPU で読める画像へ写す。絵より先に描くので、CPU が読む間に GPU は絵を描ける。
+// 点や部品の並びは、もう GPU に渡してある
+HRESULT Renderer::draw_depth(const SpaceMesh& space, const DrawParams& params, int width, int height) {
+    HRESULT hr = S_OK;
+    if (near_.width < width || near_.height < height) {
+        const int w = std::max((width + 127) / 128 * 128, near_.width), h = std::max((height + 127) / 128 * 128, near_.height);
+        near_ = {};
+        DepthRoom room;
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width = static_cast<UINT>(w);
+        d.Height = static_cast<UINT>(h);
+        d.MipLevels = d.ArraySize = 1;
+        d.SampleDesc.Count = 1;
+        d.Format = DXGI_FORMAT_R32_FLOAT;
+        d.BindFlags = D3D11_BIND_RENDER_TARGET;
+        hr = device_->CreateTexture2D(&d, nullptr, &room.image);
+        if (SUCCEEDED(hr)) hr = device_->CreateRenderTargetView(room.image.Get(), nullptr, &room.target);
+        d.Format = DXGI_FORMAT_R8_UNORM;
+        if (SUCCEEDED(hr)) hr = device_->CreateTexture2D(&d, nullptr, &room.share);
+        if (SUCCEEDED(hr)) hr = device_->CreateRenderTargetView(room.share.Get(), nullptr, &room.share_target);
+        d.Usage = D3D11_USAGE_STAGING;
+        d.BindFlags = 0;
+        d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (SUCCEEDED(hr)) hr = device_->CreateTexture2D(&d, nullptr, &room.share_staging);
+        d.Format = DXGI_FORMAT_R32_FLOAT;
+        if (SUCCEEDED(hr)) hr = device_->CreateTexture2D(&d, nullptr, &room.staging);
+        d.Usage = D3D11_USAGE_DEFAULT;
+        d.CPUAccessFlags = 0;
+        d.Format = kDepthFormat;
+        d.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+        ComPtr<ID3D11Texture2D> depth;
+        if (SUCCEEDED(hr)) hr = device_->CreateTexture2D(&d, nullptr, &depth);
+        if (SUCCEEDED(hr)) hr = device_->CreateDepthStencilView(depth.Get(), nullptr, &room.depth);
+        if (FAILED(hr)) return hr;
+        room.width = w;
+        room.height = h;
+        near_ = std::move(room);
+    }
+    ID3D11DeviceContext1* ctx = context_.Get();
+    const float clear[4] = {};
+    ctx->ClearRenderTargetView(near_.target.Get(), clear);
+    ctx->ClearRenderTargetView(near_.share_target.Get(), clear);
+    ctx->ClearDepthStencilView(near_.depth.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);
+    ID3D11RenderTargetView* const targets[2] = {near_.target.Get(), near_.share_target.Get()};
+    ctx->OMSetRenderTargets(params.opaque ? 2 : 1, targets, near_.depth.Get());
+    ctx->OMSetDepthStencilState(newer_copy_.Get(), 0);
+    ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+    ctx->RSSetState(raster_.Get());
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    const D3D11_VIEWPORT area{0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f};
+    ctx->RSSetViewports(1, &area);
+    ID3D11ShaderResourceView* const lists[6] = {nodes_.view.Get(), pieces_.view.Get(), copies_.view.Get(), nullptr, places_.view.Get(), ranks_.view.Get()};
+    ctx->VSSetShader(cover_vs_.Get(), nullptr, 0);
+    ctx->VSSetShaderResources(0, 6, lists);
+    ctx->VSSetConstantBuffers(0, 1, mesh_constants_.GetAddressOf());
+    ctx->PSSetShader(cover_ps_.Get(), nullptr, 0);
+    ctx->PSSetConstantBuffers(0, 1, mesh_constants_.GetAddressOf());
+    MeshConstants m{};
+    m.origin[0] = params.origin_x;
+    m.origin[1] = params.origin_y;
+    m.tile_size[0] = static_cast<float>(width);
+    m.tile_size[1] = static_cast<float>(height);
+    m.look = look_of(params.style, 0.0f);
+    m.base_w = space.base_w;
+    m.front_w = space.front_w;
+    m.cover_band = expand::kCoverBand;
+    m.cover_least = expand::cover_share(params.opaque ? -0.48f : 0.0f);  // 透けない線では、少しだけ覆う画素も、手前の線の板で塗る
+    for (std::size_t from = 0; from < space.pieces.size() && SUCCEEDED(hr); from += kPiecesPerDraw) {
+        const std::size_t count = std::min(space.pieces.size() - from, kPiecesPerDraw);
+        m.first_piece = static_cast<std::uint32_t>(from);
+        hr = set_constants(mesh_constants_.Get(), &m, sizeof(m));
+        if (SUCCEEDED(hr)) ctx->Draw(static_cast<UINT>(count * expand::kVerticesPerPiece), 0);
+    }
+    if (FAILED(hr)) return hr;
+    const D3D11_BOX all{0, 0, 0, static_cast<UINT>(width), static_cast<UINT>(height), 1};
+    ctx->CopySubresourceRegion(near_.staging.Get(), 0, 0, 0, 0, near_.image.Get(), 0, &all);
+    if (params.opaque) ctx->CopySubresourceRegion(near_.share_staging.Get(), 0, 0, 0, 0, near_.share.Get(), 0, &all);
+    ID3D11RenderTargetView* const none[2] = {};
+    ctx->OMSetRenderTargets(2, none, nullptr);
+    ctx->Flush();
+    near_.ready = true;
+    near_.shared = params.opaque;
+    return S_OK;
+}
+
+DepthPicture Renderer::map_depth(std::wstring& error) {
+    DepthPicture picture;
+    if (!near_.ready) return picture;
+    near_.ready = false;
+    D3D11_MAPPED_SUBRESOURCE m{};
+    HRESULT hr = context_->Map(near_.staging.Get(), 0, D3D11_MAP_READ, 0, &m);
+    if (SUCCEEDED(hr)) {
+        picture.data = static_cast<const float*>(m.pData);
+        picture.pitch = m.RowPitch / sizeof(float);
+        if (near_.shared) hr = context_->Map(near_.share_staging.Get(), 0, D3D11_MAP_READ, 0, &m);
+        if (FAILED(hr)) context_->Unmap(near_.staging.Get(), 0);
+    }
+    if (FAILED(hr)) {
+        error = hr_text(L"線の奥行きを読めません", hr);
+        return {};
+    }
+    if (near_.shared) {
+        picture.share = static_cast<const std::uint8_t*>(m.pData);
+        picture.share_pitch = m.RowPitch;
+    }
+    return picture;
+}
+
+void Renderer::unmap_depth() {
+    context_->Unmap(near_.staging.Get(), 0);
+    if (near_.shared) context_->Unmap(near_.share_staging.Get(), 0);
+}
+
 bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawReport& report, std::wstring& error) {
     report = {};
+    near_.ready = false;
     if (!target) {
         error = L"描き込む画像がありません";
         return false;
@@ -427,18 +552,22 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
             ctx->CopySubresourceRegion(target, 0, static_cast<UINT>(x), static_cast<UINT>(y), 0, captured_.image.Get(), 0, &all);
         }
     }
-    const StrokeMesh& mesh = *params.mesh;
+    const SpaceMesh* const space = params.space;
+    const std::vector<expand::Node>& nodes = space ? space->nodes : params.mesh->nodes;
+    const std::vector<expand::Piece>& pieces = space ? space->pieces : params.mesh->pieces;
     const int scale = std::clamp(params.scale, 1, 2);
     const int width = static_cast<int>(desc.Width) * scale, height = static_cast<int>(desc.Height) * scale;
-    if (!mesh.pieces.empty() && params.opacity > 0.0f && params.ramp) {
+    if (!pieces.empty() && params.opacity > 0.0f && params.ramp) {
         const int room = std::max(max_tile / 128 * 128, 128);
         const int margin = mix ? scale : 0;  // 重ねるときは隣の画素も見るので、まわりを 1px 広く描く
         const int tile = room - margin * 2;
         hr = ensure_surface(std::min(width + margin * 2, room), std::min(height + margin * 2, room), report.note);
         const Copy one;
         const std::span<const Copy> copies = params.copies.empty() ? std::span(&one, 1) : params.copies.first(std::min(params.copies.size(), kMaxCopies));
-        if (SUCCEEDED(hr)) hr = fill(nodes_, mesh.nodes.data(), mesh.nodes.size(), sizeof(expand::Node));
-        if (SUCCEEDED(hr)) hr = fill(pieces_, mesh.pieces.data(), mesh.pieces.size(), sizeof(expand::Piece));
+        if (SUCCEEDED(hr)) hr = fill(nodes_, nodes.data(), nodes.size(), sizeof(expand::Node));
+        if (SUCCEEDED(hr)) hr = fill(pieces_, pieces.data(), pieces.size(), sizeof(expand::Piece));
+        if (SUCCEEDED(hr) && space) hr = fill(places_, space->places.data(), space->places.size(), sizeof(expand::Place));
+        if (SUCCEEDED(hr) && space) hr = fill(ranks_, space->ranks.data(), space->ranks.size(), sizeof(std::uint32_t));
         if (SUCCEEDED(hr)) hr = fill(copies_, copies.data(), copies.size(), sizeof(Copy));
         if (SUCCEEDED(hr) && ramp_id_ != params.ramp->id) {
             ramp_id_ = 0;
@@ -449,9 +578,11 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
         report.memory = static_cast<std::uint64_t>(surface_width_) * static_cast<std::uint64_t>(surface_height_) *
                         static_cast<std::uint64_t>(samples_) * kBytesPerSample;
 
+        if (SUCCEEDED(hr) && space && params.depth) hr = draw_depth(*space, params, static_cast<int>(desc.Width), static_cast<int>(desc.Height));
+
         const bool split = width > tile || height > tile;
-        const std::vector<Rect> rects = split && params.copies.empty() ? piece_rects(params) : std::vector<Rect>();
-        const std::vector<CopyArea> areas = copies.size() > 1 && (split || params.separate) ? copy_areas(params, copies) : std::vector<CopyArea>();
+        const std::vector<Rect> rects = split && !space && params.copies.empty() ? piece_rects(params) : std::vector<Rect>();
+        const std::vector<CopyArea> areas = copies.size() > 1 && !space && (split || params.separate) ? copy_areas(params, copies) : std::vector<CopyArea>();
         ctx->RSSetState(raster_.Get());
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         for (int top = 0; top < height && SUCCEEDED(hr); top += tile) {
@@ -504,16 +635,31 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                 ctx->OMSetBlendState((copies.size() > 1 ? over_ : densest_).Get(), nullptr, 0xFFFFFFFFu);
                 const D3D11_VIEWPORT area{0.0f, 0.0f, static_cast<float>(x1 - x0), static_cast<float>(y1 - y0), 0.0f, 1.0f};
                 ctx->RSSetViewports(1, &area);
-                ID3D11ShaderResourceView* const lists[3] = {nodes_.view.Get(), pieces_.view.Get(), copies_.view.Get()};
-                ctx->VSSetShader(mesh_vs_.Get(), nullptr, 0);
-                ctx->VSSetShaderResources(0, 3, lists);
+                ID3D11ShaderResourceView* const lists[6] = {nodes_.view.Get(), pieces_.view.Get(), copies_.view.Get(), nullptr, places_.view.Get(), ranks_.view.Get()};
+                ctx->VSSetShader((space ? space_vs_ : mesh_vs_).Get(), nullptr, 0);
+                ctx->VSSetShaderResources(0, space ? 6 : 3, lists);
                 ctx->VSSetConstantBuffers(0, 1, mesh_constants_.GetAddressOf());
                 ctx->PSSetShader(mesh_ps_.Get(), nullptr, 0);
                 ctx->PSSetConstantBuffers(0, 1, mesh_constants_.GetAddressOf());
                 ctx->PSSetShaderResources(3, 1, ramp_.view.GetAddressOf());
-                for (std::size_t from = begin; from < end && SUCCEEDED(hr); from += kCopiesPerDraw) {
+                // 立体の線。濃さ 1 の中身は、手前のもので上書きする。残り (縁の帯と、半透明のもの) は space_mesh.hpp の Overlap を見る
+                for (std::size_t from = 0; space && from < pieces.size() && SUCCEEDED(hr);) {
+                    const bool solid = from < space->solid;
+                    const std::size_t count = std::min((solid ? space->solid : pieces.size()) - from, kPiecesPerDraw);
+                    m.first_piece = static_cast<std::uint32_t>(from);
+                    m.depth_look = solid ? space->solid_depth : space->soft_depth;
+                    m.base_w = space->base_w;
+                    hr = set_constants(mesh_constants_.Get(), &m, sizeof(m));
+                    if (FAILED(hr)) break;
+                    ctx->OMSetBlendState(solid ? nullptr : (space->overlap == Overlap::Line ? densest_ : over_).Get(), nullptr, 0xFFFFFFFFu);
+                    ctx->OMSetDepthStencilState((!solid && space->overlap == Overlap::Solid ? behind_ : newer_copy_).Get(), 0);
+                    ctx->Draw(static_cast<UINT>(count * expand::kVerticesPerPiece), 0);
+                    if (pieces.size() > kPiecesPerDraw) ctx->Flush();
+                    from += count;
+                }
+                for (std::size_t from = begin; !space && from < end && SUCCEEDED(hr); from += kCopiesPerDraw) {
                     const std::size_t to = std::min(from + kCopiesPerDraw, end);
-                    std::size_t first = 0, count = mesh.pieces.size();
+                    std::size_t first = 0, count = pieces.size();
                     if (params.separate && !areas.empty()) {
                         count = 0;
                         for (std::size_t i = from; i < to; ++i) {

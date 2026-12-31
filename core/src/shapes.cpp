@@ -161,6 +161,23 @@ Contour make_shape(const ShapeParams& params) {
             };
             return fit(24, true, at, velocity);
         }
+        case ShapeKind::Helix: {
+            // 手前 (z が小さい方) から始まる。円の分は円弧と同じベジェ、高さの分は同じ速さで上がる
+            const double turn = 2.0 * kPi * sane(params.turns, 0.0, kMaxTurns, 0.0);
+            const int n = std::clamp(static_cast<int>(std::ceil(turn / (kPi / 4.0) - 1e-9)), 1, static_cast<int>(kMaxPathPoints) - 1);
+            Contour c = ellipse(rx, rx, 0.0, turn, false);
+            const double rise = h / n;
+            for (std::size_t i = 0; i < c.points.size(); ++i) {
+                PathPoint& p = c.points[i];
+                p.z = p.y;
+                p.iz = p.iy;
+                p.oz = p.oy;
+                p.y = static_cast<float>(ry - rise * static_cast<double>(i));
+                p.iy = static_cast<float>(i > 0 ? rise / 3.0 : 0.0);
+                p.oy = static_cast<float>(i + 1 < c.points.size() ? -rise / 3.0 : 0.0);
+            }
+            return c;
+        }
     }
     return {};
 }

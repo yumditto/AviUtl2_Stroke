@@ -187,28 +187,39 @@ struct Corner {
     float forward;  // 1 = 次の点 (Piece::next) の側にある
 };
 
-// 部品 p の corner 番目 (0〜11) の頂点。使わない三角形は 1 点につぶれる。a = 点 p.node、b = 点 p.next
-STROKE_FN Corner expand_piece(Piece p, Node a, Node b, uint corner, Look look) {
-    const bool body = (p.kind & 255u) == PIECE_BODY;
-    Corner c;
-    c.p = float2(a.x, a.y);
-    c.edge = 1.0f;
-    c.forward = 0.0f;
-    uint at = 0u;
+// 部品 p の corner 番目 (0〜11) の頂点が、外側の線のどこか
+struct CornerPlace {
+    uint at;       // outline_point() の番号
+    float side;    // 帯の内側の縁なら -1、外側の縁なら 1
+    bool center;   // 点 a そのもの
+};
+
+STROKE_FN CornerPlace corner_place(Piece p, uint corner) {
+    CornerPlace c;
     if ((p.kind & PIECE_SOFT) == 0u) {
         // 中身: a の点を中心にした扇 (三角形 4 枚)。帯の分だけ細くする
-        at = corner / 3u + max(corner % 3u, 1u) - 1u;
-        if (corner % 3u != 0u) c.p = outline_point(p, a, b, at, look, -look.soft);
-        if (corner % 3u == 0u) at = 0u;
+        c.center = corner % 3u == 0u;
+        c.at = c.center ? 0u : corner / 3u + max(corner % 3u, 1u) - 1u;
+        c.side = -1.0f;
     } else {
         // 帯: 外側の線に沿った四角形 2 枚。本体は右の縁と左の縁、ほかは順番に
         const uint quad = corner / 6u, k = corner % 6u;
         const bool outer = k == 1u || k == 2u || k == 4u, ahead = k == 2u || k == 4u || k == 5u;
-        at = (body ? quad * 3u : quad + ((p.kind & PIECE_SECOND) != 0u ? 2u : 0u)) + (ahead ? 1u : 0u);
-        c.p = outline_point(p, a, b, at, look, outer ? look.soft : -look.soft);
-        c.edge = outer ? 0.0f : 1.0f;
+        c.center = false;
+        c.at = ((p.kind & 255u) == PIECE_BODY ? quad * 3u : quad + ((p.kind & PIECE_SECOND) != 0u ? 2u : 0u)) + (ahead ? 1u : 0u);
+        c.side = outer ? 1.0f : -1.0f;
     }
-    if (body && at >= 1u && at <= 3u) c.forward = 1.0f;
+    return c;
+}
+
+// 部品 p の corner 番目 (0〜11) の頂点。使わない三角形は 1 点につぶれる。a = 点 p.node、b = 点 p.next
+STROKE_FN Corner expand_piece(Piece p, Node a, Node b, uint corner, Look look) {
+    const CornerPlace q = corner_place(p, corner);
+    Corner c;
+    c.p = float2(a.x, a.y);
+    if (!q.center) c.p = outline_point(p, a, b, q.at, look, q.side * look.soft);
+    c.edge = (p.kind & PIECE_SOFT) != 0u && q.side > 0.0f ? 0.0f : 1.0f;
+    c.forward = (p.kind & 255u) == PIECE_BODY && q.at >= 1u && q.at <= 3u ? 1.0f : 0.0f;
     return c;
 }
 
@@ -232,3 +243,105 @@ STROKE_FN float inside_end(Node end, float2 p, bool is_start) {
                              : (end.x - p.x) * end.in_x + (end.y - p.y) * end.in_y;
     return d;
 }
+
+// ---- 立体の線 (docs/s6-3d.md) ----
+// 部品の形は、点ごとの平らな座標 (Node の x・y) で作り、そこから画面へは、点ごとの写し方で運ぶ。
+// 写し方は「画面の px × 奥行き」と「奥行き」で持つので、遠近のある面・帯の上でも、まっすぐな縁はまっすぐのまま、色もゆがまない
+
+// 点の写し方 (48 バイト)。w = カメラからの奥行きから、基準の奥行き (base) を引いたもの
+struct Place {
+    float x, y, w;           // 点の場所 (画面の px × 奥行き)
+    float ux, uy, uw;        // 平らな座標の x が 1 増えたときの変わり方
+    float vx, vy, vw;        // y が 1 増えたとき
+    float color_x, color_y;  // 色の位置の変わり方 (画面の X・Y・奥行きが基準のとき)
+    float unused;
+};
+
+struct SpaceCorner {
+    float x, y, w;       // 画面の px × 奥行き、奥行き - base
+    float2 p;            // 平らな座標での場所
+    float edge, forward; // Corner と同じ
+    float end_soft;      // 端の面の帯の幅の半分 (平らな座標で)
+};
+
+// 平らな座標で v だけ離れた縁を、画面で縁に垂直に 1px 動かすのに要る、v の倍率
+STROKE_FN float edge_step(Place q, float base, float2 v) {
+    const float w = q.w + base, x = q.x / w, y = q.y / w;
+    const float2 du = float2((q.ux - x * q.uw) / w, (q.uy - y * q.uw) / w), dv = float2((q.vx - x * q.vw) / w, (q.vy - y * q.vw) / w);
+    const float2 along = float2(dv.x * v.x - du.x * v.y, dv.y * v.x - du.y * v.y);  // 縁の向き
+    const float area = abs(du.x * dv.y - du.y * dv.x) * (v.x * v.x + v.y * v.y);
+    return sqrt(along.x * along.x + along.y * along.y) / max(area, 1e-9f);
+}
+
+STROKE_FN SpaceCorner expand_in_space(Piece p, Node a, Node b, Place pa, Place pb, float base, uint corner, Look look) {
+    const CornerPlace q = corner_place(p, corner);
+    SpaceCorner c;
+    c.edge = (p.kind & PIECE_SOFT) != 0u && q.side > 0.0f ? 0.0f : 1.0f;
+    const bool forward = (p.kind & 255u) == PIECE_BODY && q.at >= 1u && q.at <= 3u;
+    c.forward = forward ? 1.0f : 0.0f;
+    c.end_soft = look.soft != 0.0f ? look.soft * edge_step(pa, base, float2(a.in_x, a.in_y)) : 0.0f;
+    STROKE_PRECISE float2 at = float2(a.x, a.y);
+    if (!q.center) {
+        // 縁から外へずらす量は、画面で同じ幅になるように、点ごと・向きごとに決める
+        Look own = look;
+        own.soft = c.end_soft;
+        at = outline_point(p, a, b, q.at, own, 0.0f);
+        if (look.soft * q.side != 0.0f) {
+            const float2 one = outline_point(p, a, b, q.at, own, 1.0f), v = one - at;
+            float k = 0.0f;
+            if (v.x * v.x + v.y * v.y > 1e-6f) {
+                if (forward) k = edge_step(pb, base, v);
+                else k = edge_step(pa, base, v);
+            }
+            at = at + v * (k * look.soft * q.side);
+        }
+    }
+    c.p = at;
+    STROKE_PRECISE float x = pa.x, y = pa.y, w = pa.w;
+    if (forward) {
+        const float dx = at.x - b.x, dy = at.y - b.y;
+        x = pb.x + pb.ux * dx + pb.vx * dy;
+        y = pb.y + pb.uy * dx + pb.vy * dy;
+        w = pb.w + pb.uw * dx + pb.vw * dy;
+    } else {
+        const float dx = at.x - a.x, dy = at.y - a.y;
+        x = pa.x + pa.ux * dx + pa.vx * dy;
+        y = pa.y + pa.uy * dx + pa.vy * dy;
+        w = pa.w + pa.uw * dx + pa.vw * dy;
+    }
+    c.x = x;
+    c.y = y;
+    c.w = w;
+    return c;
+}
+
+// 深度の決め方。大きいものが残る
+struct DepthLook {
+    uint mode;      // DEPTH_…
+    float far_w;    // 一番奥の奥行き - base
+    float scale;    // 手前ほど大きくする量
+    float step;     // 順位 1 つ分
+};
+#define DEPTH_NEAREST 0u  // 手前のもの (0.5〜1)。同じ奥行きなら、順位の大きいもの
+#define DEPTH_DENSEST 1u  // 濃いもの (0〜0.5)。中身の外にだけ出る縁の帯と、1px より細い所
+#define DEPTH_RANKED 2u   // 順位の大きいもの。同じ順位の中では、濃いもの
+
+// 頂点の深度 × 奥行き。深度は画面の上でまっすぐに変わるので、面どうしが交わる線も正しく出る。
+// w = 奥行き - base、level = 濃さ (0〜254)
+STROKE_FN float space_depth(DepthLook look, float base, float w, float rank, float level) {
+    const float deep = w + base;
+    float z = 0.5f * deep + 0.5f * (look.scale * (look.far_w - w) + rank * look.step * deep);
+    if (look.mode == DEPTH_DENSEST) z = (level + 1.0f) / 512.0f * deep;
+    if (look.mode == DEPTH_RANKED) z = (rank + (level + 1.0f) / 256.0f) * look.step * deep;
+    return z;
+}
+
+// 奥行きの絵 (本体に渡す板を作るため。space_cover.hpp) の、画素の真ん中での値。1 / 奥行き に比例し、手前ほど大きい (0〜0.495)。
+// front = 線の一番手前の奥行き
+#define COVER_SHARE 0.495f
+// 画素の真ん中が、線の縁からどれだけ内側か (px) を、0〜1 で持つ値。-0.5px で 0、1px で 1
+STROKE_FN float cover_share(float inside) { return clamp((0.5f + inside) / 1.5f, 0.0f, 1.0f); }
+// 奥行きの絵に入れる値。share が least より大きければ 0.5 を足し、少しにじむだけの所は、ほかの線に譲る
+STROKE_FN float cover_value(float near_by, float share, float least) { return share > least ? near_by + 0.5f : near_by; }
+// どれを残すか (大きいもの)。同じ面の中では、縁を残す
+STROKE_FN float cover_order(float value, float near_by, float share) { return value - near_by * (0.002f * share); }

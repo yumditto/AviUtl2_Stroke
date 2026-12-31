@@ -27,6 +27,11 @@ double power(double base, double k, double most) { return std::clamp(finite(std:
 
 }  // namespace
 
+Move3 copy_move(const CopyPlace& p) {
+    constexpr double kTurn = 180.0 / std::numbers::pi;
+    return Move3::make({p.x, p.y, p.z}, p.angle_x * kTurn, p.angle_y * kTurn, p.angle * kTurn, p.scale);
+}
+
 std::vector<CopyPlace> place_copies(const Repeater& r) {
     const int count = std::clamp(r.count, 1, kMaxRepeat);
     const double random = std::clamp(finite(r.random, 0.0), 0.0, 1.0), growth = std::max(finite(r.growth, 1.0), 0.0);
@@ -45,6 +50,9 @@ std::vector<CopyPlace> place_copies(const Repeater& r) {
         c.x = move(r.x, 0);
         c.y = move(r.y, 1);
         c.angle = move(r.rotation, 2) * std::numbers::pi / 180.0;
+        c.z = move(r.z, 10);
+        c.angle_x = move(r.rotation_x, 11) * std::numbers::pi / 180.0;
+        c.angle_y = move(r.rotation_y, 12) * std::numbers::pi / 180.0;
         c.scale = power(std::max(finite(r.scale, 1.0), 0.0), step(3), 1e9);
         c.width = power(std::max(finite(r.width, 1.0), 0.0), step(4), 1e9);
         if (c.scale > kLargest || c.width > kLargest) continue;  // 画面をはるかに超えていて、重いだけ

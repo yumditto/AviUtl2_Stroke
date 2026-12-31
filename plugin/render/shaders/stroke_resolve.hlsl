@@ -44,7 +44,8 @@ float4 line_at(int2 p) {
     }
     if (sum.a <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
     sum = float4(sum.rgb / count, sum.a / float(samples * scale * scale));
-    return float4(encode(sum.rgb / sum.a) * sum.a, sum.a);
+    const float alpha = min(sum.a, 1.0);  // 何百本も重なると、丸めで 1 を少し超えることがある
+    return float4(encode(sum.rgb / sum.a) * alpha, alpha);
 }
 
 float4 psmain(float4 position : SV_Position) : SV_Target { return line_at(int2(position.xy)); }

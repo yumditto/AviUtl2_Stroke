@@ -1,0 +1,323 @@
+#include "stroke/space_mesh.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <limits>
+
+#include "mesh_builder.hpp"
+#include "stroke/bezier.hpp"
+#include "stroke/share_work.hpp"
+
+namespace stroke {
+
+using building::Node;
+using building::Piece;
+using building::uint;
+using expand::Place;
+
+namespace {
+
+constexpr double kOrderShare = 1.0 / 1024.0;  // 同じ奥行きのときに順位で決める分。奥行きの差がこれより小さいと、順位が勝つ
+constexpr double kFlatEnough = 0.05;         // 全部の線が、1 つの面からこれ以上離れていなければ、平らとみなす (オブジェクトの px)
+
+bool is_body(const Piece& p) { return (p.kind & 255u) == expand::kBody; }
+
+// 部品の、線の芯からの一番遠い所 (太さの半分に対する倍率)
+double reach_of(const Piece& p, const StrokeStyle& style) {
+    const uint kind = p.kind & 255u;
+    return kind == expand::kMiter ? std::max(style.miter_limit, 1.0f) : kind == expand::kSquare ? 1.5 : 1.0;
+}
+
+// 帯を重ねなくてよい、濃さが 1 の中身か
+bool is_solid(const Piece& p, const std::vector<Node>& nodes) {
+    const auto full = [&](uint i) { return nodes[i].strength * nodes[i].fade >= 0.9999f; };
+    const bool soft_end = (p.clip_start | p.clip_end) != 0u && (p.kind & expand::kHardClip) == 0u;
+    return !soft_end && full(p.node) && (!is_body(p) || full(p.next));
+}
+
+float density(const Piece& p, const std::vector<Node>& nodes) {
+    const float a = nodes[p.node].strength * nodes[p.node].fade;
+    return is_body(p) ? std::min(a, nodes[p.next].strength * nodes[p.next].fade) : a;
+}
+
+// 縁の帯の部品が 2 つ要るか (要らなければ 1 つ)
+bool two_bands(const Piece& p) {
+    const uint kind = p.kind & 255u;
+    return kind == expand::kMiter || kind == expand::kSquare || (kind == expand::kArc && p.first + 2 < p.count);
+}
+
+struct Range {
+    double low = std::numeric_limits<double>::infinity(), high = -std::numeric_limits<double>::infinity();
+    void add(double v) {
+        low = std::min(low, v);
+        high = std::max(high, v);
+    }
+};
+
+// 全部の点が 1 つの面に乗っているか。x・y は zoom で割って、オブジェクトの長さにそろえる。
+// 面に固定した帯と、ねじれる帯では、線の縁も同じ面に乗っていなければならない。skip 個ごとの点だけを見る
+bool all_flat(std::span<const SpacePart> parts, double zoom, std::size_t skip) {
+    const double by = 1.0 / std::max(zoom, 1e-9);
+    const auto each = [&](const auto& visit) {
+        std::size_t i = 0;
+        for (const SpacePart& part : parts) {
+            for (; i < part.places.size(); i += skip) {
+                const Place& q = part.places[i];
+                const double r = part.nodes[i].radius;
+                const Vec3 p{q.x * by, q.y * by, q.w};
+                visit(p);
+                if (part.on_screen) continue;
+                visit(p + Vec3{q.ux * by, q.uy * by, q.uw} * r);
+                visit(p + Vec3{q.vx * by, q.vy * by, q.vw} * r);
+            }
+            i -= part.places.size();
+        }
+    };
+    bool any = false;
+    Vec3 origin, along, normal;
+    double most = 0.0;
+    each([&](const Vec3& p) {
+        if (!any) origin = p;
+        any = true;
+        const double d = norm(p - origin);
+        if (d > most) {
+            most = d;
+            along = (p - origin) * (1.0 / d);
+        }
+    });
+    if (!any || most < kFlatEnough) return true;
+    most = 0.0;
+    each([&](const Vec3& p) {
+        const Vec3 d = p - origin, side{along.y * d.z - along.z * d.y, along.z * d.x - along.x * d.z, along.x * d.y - along.y * d.x};
+        const double n = norm(side);
+        if (n > most) {
+            most = n;
+            normal = side * (1.0 / n);
+        }
+    });
+    if (most < kFlatEnough) return true;
+    double away = 0.0;
+    each([&](const Vec3& p) { away = std::max(away, std::abs(dot(p - origin, normal))); });
+    return away < kFlatEnough;
+}
+
+}  // namespace
+
+SpacePart build_space_part(const std::vector<SpaceLine>& lines, const StrokeStyle& style, double tolerance, const SpaceFrame& frame) {
+    SpacePart part;
+    building::MeshBuilder<building::SpacePoint> builder(style, tolerance);
+    std::size_t points = 0;
+    for (const SpaceLine& line : lines) points += line.line.points.size();
+    builder.reserve(points, lines.size());
+    builder.places.reserve(points + lines.size() * 2);
+    builder.base_w = frame.base_w;
+    builder.depth_zoom = frame.zoom;
+    builder.section_length = frame.section;
+    for (const SpaceLine& line : lines) builder.add(line);
+    part.nodes = std::move(builder.mesh.nodes);
+    part.places = std::move(builder.places);
+    part.pieces = builder.take_pieces();
+    part.sections.reserve(builder.sections.size());
+    for (const auto& s : builder.sections) {
+        if (s.count > 0) part.sections.push_back({s.nearness(), static_cast<std::uint32_t>(s.first), static_cast<std::uint32_t>(s.count)});
+    }
+    part.on_screen = !lines.empty() && lines.front().on_screen;
+    return part;
+}
+
+void SpaceMesh::clear() {
+    nodes.clear();
+    places.clear();
+    pieces.clear();
+    ranks.clear();
+    solid = 0;
+    bounds = {};
+}
+
+void arrange(SpaceMesh& all, std::span<SpacePart> parts, const StrokeStyle& style, Overlap overlap, const SpaceFrame& frame, std::size_t workers) {
+    const double base_w = frame.base_w;
+    all.overlap = overlap;
+    all.base_w = static_cast<float>(base_w);
+    // 点は、コピーの順につなぐ
+    std::vector<std::size_t> first_node{0}, first_piece{0};
+    for (const SpacePart& part : parts) {
+        first_node.push_back(first_node.back() + part.nodes.size());
+        first_piece.push_back(first_piece.back() + part.pieces.size());
+    }
+    const std::size_t total = first_piece.back();
+    if (total == 0) return all.clear();
+    // 大きさを変えるだけで、前の中身を消さない (何 MB もあるので、消すのにも時間が掛かる)
+    all.nodes.resize(first_node.back());
+    all.places.resize(first_node.back());
+    std::vector<Range> depth(parts.size()), across(parts.size()), down(parts.size());
+    // 部品ごとに、描く順を決めるための値
+    struct Trait {
+        float density;
+        bool solid, two;
+    };
+    std::vector<std::vector<Trait>> traits(parts.size());
+    share_work(parts.size(), workers, [&](std::size_t i) {
+        SpacePart& part = parts[i];
+        const uint base = static_cast<uint>(first_node[i]);
+        std::vector<float> reach(part.nodes.size(), 1.0f);
+        traits[i].reserve(part.pieces.size());
+        for (Piece& p : part.pieces) {
+            traits[i].push_back({density(p, part.nodes), is_solid(p, part.nodes), two_bands(p)});
+            reach[p.node] = std::max(reach[p.node], static_cast<float>(reach_of(p, style)));
+            p.node += base;
+            p.next = is_body(p) ? p.next + base : p.node;
+            if (p.clip_start) p.clip_start += base;
+            if (p.clip_end) p.clip_end += base;
+        }
+        const auto length = [](double a, double b) { return std::sqrt(a * a + b * b); };
+        for (std::size_t k = 0; k < part.nodes.size(); ++k) {
+            Node n = part.nodes[k];
+            n.copy = static_cast<float>(i);
+            all.nodes[base + k] = n;
+            const Place& q = part.places[k];
+            all.places[base + k] = q;
+            const double r = static_cast<double>(n.radius) * reach[k], w = q.w + base_w;
+            const double tilt = length(q.uw, q.vw) * r;
+            depth[i].add(q.w - tilt);
+            depth[i].add(q.w + tilt);
+            // 縁までの長さ。奥行きの違いで大きく写る分も入れる
+            const double closest = std::max(w - tilt, w * 0.25), x = q.x / w, y = q.y / w;
+            const double wide = length(q.ux - x * q.uw, q.vx - x * q.vw) * r / closest + 1.0;
+            const double high = length(q.uy - y * q.uw, q.vy - y * q.vw) * r / closest + 1.0;
+            across[i].add(x - wide);
+            across[i].add(x + wide);
+            down[i].add(y - high);
+            down[i].add(y + high);
+        }
+    });
+    Range w, x, y;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        if (parts[i].nodes.empty()) continue;
+        for (const auto& [to, from] : {std::pair{&w, &depth[i]}, {&x, &across[i]}, {&y, &down[i]}}) {
+            to->add(from->low);
+            to->add(from->high);
+        }
+    }
+    const auto edge = [](double v) { return static_cast<float>(std::clamp(v, -1e9, 1e9)); };
+    all.bounds = {edge(x.low), edge(y.low), edge(x.high), edge(y.high)};
+
+    // とびとびの点だけで立体と分かれば、残りは見なくてよい
+    const std::size_t skip = all.nodes.size() / 1000 + 1;
+    const bool flat = (skip == 1 || all_flat(parts, frame.zoom, skip)) && all_flat(parts, frame.zoom, 1);
+
+    // 奥行き → 深度。0〜1 に収め、順位の分を空けておく
+    const double front = std::max(w.low + base_w, base_w * 1e-6 + 1e-3);
+    all.front_w = static_cast<float>(front);
+    double room = std::max(w.high + base_w - front, 0.0);
+    room = std::max(room, front * 1e-3) * 1.02;
+    const double back = front + room - room * 0.01;
+    expand::DepthLook nearest{expand::kNearest, static_cast<float>(back - base_w), 0.0f, 0.0f};
+    if (flat) {
+        nearest.step = static_cast<float>(1.0 / static_cast<double>(total + 1));
+    } else {
+        nearest.scale = static_cast<float>((1.0 - kOrderShare) * front / room);
+        nearest.step = static_cast<float>(kOrderShare / static_cast<double>(total + 1));
+    }
+    all.solid_depth = nearest;
+
+    // 描く順のまとまり。Overlap::Layers と Solid では奥から
+    struct Block {
+        double nearness = 0;
+        std::size_t part = 0;
+        uint first = 0, count = 0;     // part の中の部品
+        std::size_t piece = 0;         // 書き込む場所
+    };
+    std::vector<Block> blocks;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        const uint count = static_cast<uint>(parts[i].pieces.size());
+        if (count == 0) continue;
+        // 同じ面の上のコピーは、コピーの順に重ねる
+        if (flat || overlap == Overlap::Line) blocks.push_back({0.0, i, 0, count});
+        else for (const SpaceSection& s : parts[i].sections) blocks.push_back({s.nearness, i, s.first, s.count});
+    }
+    if (overlap != Overlap::Line && !flat) {
+        std::stable_sort(blocks.begin(), blocks.end(), [](const Block& a, const Block& b) { return a.nearness < b.nearness; });
+    }
+
+    // 濃さ 1 の中身は、深度だけで前後が決まるので、初めにまとめて描く。その後が、残りの中身と縁の帯
+    const bool layers = overlap == Overlap::Layers;
+    std::vector<std::size_t> first_solid{0};
+    for (const std::vector<Trait>& t : traits) {
+        first_solid.push_back(first_solid.back() + (layers ? 0 : static_cast<std::size_t>(std::count_if(t.begin(), t.end(), [](const Trait& v) { return v.solid; }))));
+    }
+    all.solid = first_solid.back();
+    std::size_t pieces = all.solid;
+    for (Block& b : blocks) {
+        b.piece = pieces;
+        for (uint i = b.first; i < b.first + b.count; ++i) {
+            const Trait& t = traits[b.part][i];
+            pieces += t.two ? 2 : 1;
+            if (!layers && t.solid) continue;
+            ++pieces;
+        }
+    }
+    all.pieces.resize(pieces);
+    all.ranks.resize(pieces);
+
+    const auto put = [&](Block& to, uint i, uint kind, uint rank) {
+        Piece p = parts[to.part].pieces[i];
+        p.kind |= kind;
+        all.pieces[to.piece] = p;
+        all.ranks[to.piece] = rank;
+        ++to.piece;
+    };
+    const auto put_bands = [&](Block& to, uint i, uint rank) {
+        put(to, i, expand::kSoft, rank);
+        if (traits[to.part][i].two) put(to, i, expand::kSoft | expand::kSecond, rank);
+    };
+    if (!layers) {
+        share_work(parts.size(), workers, [&](std::size_t i) {
+            Block to{0.0, i, 0, 0, first_solid[i]};
+            for (uint k = 0; k < parts[i].pieces.size(); ++k) {
+                if (traits[i][k].solid) put(to, k, 0, static_cast<uint>(first_piece[i]) + k);
+            }
+        });
+    }
+    if (overlap == Overlap::Solid) {
+        all.soft_depth = nearest;
+        share_work(blocks.size(), workers, [&](std::size_t k) {
+            Block b = blocks[k];
+            const uint base = static_cast<uint>(first_piece[b.part]);
+            for (uint i = b.first; i < b.first + b.count; ++i) {
+                if (!traits[b.part][i].solid) put(b, i, 0, base + i);
+            }
+            for (uint i = b.first; i < b.first + b.count; ++i) put_bands(b, i, base + i);
+        });
+        return;
+    }
+    // 1 つのまとまりの中は、平らな線と同じ: 濃い中身から、線の終わりの方を先に
+    if (layers) {
+        const std::size_t steps = std::bit_ceil(std::max<std::size_t>(blocks.size(), 256));
+        all.soft_depth = {expand::kRanked, 0.0f, 0.0f, static_cast<float>(1.0 / static_cast<double>(steps))};
+    } else {
+        all.soft_depth = {expand::kDensest, 0.0f, 0.0f, 0.0f};
+    }
+    share_work(blocks.size(), workers, [&](std::size_t k) {
+        Block b = blocks[k];
+        const std::vector<Trait>& t = traits[b.part];
+        const uint base = static_cast<uint>(first_piece[b.part]);
+        std::vector<uint> order;
+        order.reserve(b.count);
+        for (uint i = b.count; i-- > 0;) order.push_back(b.first + i);
+        const auto denser = [&](uint i, uint j) { return t[i].density > t[j].density; };
+        if (!std::is_sorted(order.begin(), order.end(), denser)) std::stable_sort(order.begin(), order.end(), denser);
+        for (const uint i : order) {
+            if (layers || !t[i].solid) put(b, i, 0, layers ? static_cast<uint>(k) : base + i);
+        }
+        for (const uint i : order) put_bands(b, i, layers ? static_cast<uint>(k) : base + i);
+    });
+}
+
+expand::SpaceCorner space_corner(const SpaceMesh& mesh, const StrokeStyle& style, std::size_t piece, unsigned corner, float soft) {
+    const Piece& p = mesh.pieces[piece];
+    const uint next = is_body(p) ? p.next : p.node;
+    return expand::expand_in_space(p, mesh.nodes[p.node], mesh.nodes[next], mesh.places[p.node], mesh.places[next], mesh.base_w, corner, look_of(style, soft));
+}
+
+}  // namespace stroke

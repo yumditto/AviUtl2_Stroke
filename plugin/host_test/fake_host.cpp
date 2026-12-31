@@ -1,5 +1,7 @@
 #include "fake_host.hpp"
 
+#include "stroke/bezier.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -86,8 +88,12 @@ bool get_output_image_param(OBJECT_HANDLE object, double offset, OBJECT_IMAGE_PA
     ++g_now.host->spots_read;
     for (std::size_t i = 0; i < g_now.host->movers.size(); ++i) {
         if (object != handle_of(i) || size != static_cast<int>(sizeof(OBJECT_IMAGE_PARAM))) continue;
-        const auto [x, y] = g_now.host->movers[i].place(scene_frame(offset));
-        *param = {x, y, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 1};
+        const Vec3 p = g_now.host->movers[i].place(scene_frame(offset));
+        *param = {static_cast<float>(p.x), static_cast<float>(p.y), static_cast<float>(p.z), 0, 0, 0, 1, 1, 1, 0, 0, 0, 1};
+        return true;
+    }
+    if (!object && size == static_cast<int>(sizeof(OBJECT_IMAGE_PARAM))) {
+        *param = g_now.host->space.own;
         return true;
     }
     return false;
@@ -123,7 +129,8 @@ bool get_object_track_value(OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR item, 
     const FakeGroup* const g = group_of(object);
     if (!g || std::wcscmp(effect, L"グループ制御") != 0) return false;
     const GroupMove m = g->place(frame);
-    for (const auto& [name, v] : {std::pair{L"X", m.x}, std::pair{L"Y", m.y}, std::pair{L"Z軸回転", m.angle}, std::pair{L"拡大率", m.scale * 100}}) {
+    for (const auto& [name, v] : {std::pair{L"X", m.x}, std::pair{L"Y", m.y}, std::pair{L"Z軸回転", m.angle}, std::pair{L"拡大率", m.scale * 100}, std::pair{L"Z", m.z},
+                                   std::pair{L"X軸回転", m.angle_x}, std::pair{L"Y軸回転", m.angle_y}}) {
         if (std::wcscmp(item, name) != 0) continue;
         *value = v;
         return true;
@@ -144,6 +151,76 @@ OBJECT_HANDLE get_group_control_object(int index) {
     return index >= 0 && index < static_cast<int>(own.size()) ? group_handle(static_cast<std::size_t>(own[static_cast<std::size_t>(index)])) : nullptr;
 }
 
+// --- 3D 空間 (fake_space.hpp) ---
+SAMPLER_MODE g_sampler = SAMPLER_MODE::CLIP;
+bool draw_poly(VERTEX_TYPE type, const void* list, int count, LPCWSTR resource) {
+    if (resource && std::wcscmp(resource, L"object") != 0) return false;
+    return g_now.host->space.draw(type, list, count, g_now.image.Get(), g_sampler, g_now.frame->param);
+}
+void set_sampler_mode(SAMPLER_MODE sampler) { g_sampler = sampler; }
+void set_culling_state(bool) {}
+void set_default_anchor(int width, int height) {
+    g_now.host->space.frame_width = width;
+    g_now.host->space.frame_height = height;
+}
+ID3D11Texture2D* get_framebuffer_texture2d() { return g_now.host->space.target_image(); }
+bool get_camera_param(CAMERA_PARAM* param, int size) { return size == static_cast<int>(sizeof(CAMERA_PARAM)) && g_now.host->space.camera(*param); }
+// 自分に効いているグループ制御をまとめた行列 (DirectXMath と同じ、行に掛ける並び)
+bool get_group_matrix(DirectX::XMMATRIX* matrix) {
+    Move3 all;
+    const std::vector<int>& own = g_now.host->own_groups;
+    if (own.empty()) return false;
+    for (std::size_t i = own.size(); i-- > 0;) {
+        all = all * g_now.host->groups[static_cast<std::size_t>(own[i])].place(scene_frame(0)).move(g_now.host->space.order);
+    }
+    float m[4][4] = {};
+    const Row* const rows[3] = {&all.x, &all.y, &all.z};
+    for (int a = 0; a < 3; ++a) {
+        const double v[4] = {rows[a]->x, rows[a]->y, rows[a]->z, rows[a]->k};
+        for (int b = 0; b < 4; ++b) m[b][a] = static_cast<float>(v[b]);
+    }
+    m[3][3] = 1;
+    std::memcpy(static_cast<void*>(matrix), m, sizeof(m));
+    return true;
+}
+// 後ろのフィルタ効果: 画像を広げて、下に色を敷く
+bool exec_effect(LPCWSTR name, EFFECT_ITEM_PARAM*, int, LPCWSTR) {
+    FakeSpace& space = g_now.host->space;
+    if (name || !space.effect || !g_now.image) return !name;
+    ++space.effects_run;
+    const FakeSpace::Effect& e = *space.effect;
+    const ComPtr<ID3D11Texture2D> before = g_now.image;
+    D3D11_TEXTURE2D_DESC d{};
+    before->GetDesc(&d);
+    const int w = static_cast<int>(d.Width), h = static_cast<int>(d.Height);
+    set_image_data(nullptr, w + e.left + e.right, h + e.top + e.bottom);
+    ID3D11Device* const device = g_now.host->device();
+    ID3D11DeviceContext* const ctx = g_now.host->context();
+    const Picture old = read_back(device, ctx, before.Get());
+    std::vector<std::uint16_t> data;
+    for (int y = -e.top; y < h + e.bottom; ++y) {
+        for (int x = -e.left; x < w + e.right; ++x) {
+            const Pixel p = x >= 0 && y >= 0 && x < w && y < h ? old.at(x, y) : Pixel{};
+            for (const auto& [over, under] : {std::pair{p.r, e.under[0]}, std::pair{p.g, e.under[1]}, std::pair{p.b, e.under[2]}, std::pair{p.a, e.under[3]}}) {
+                data.push_back(float_to_half(over + under * (1.0f - p.a)));
+            }
+        }
+    }
+    ctx->UpdateSubresource(g_now.image.Get(), 0, nullptr, data.data(), static_cast<UINT>(w + e.left + e.right) * 8, 0);
+    OBJECT_IMAGE_PARAM& p = g_now.frame->param;
+    p.cx += static_cast<float>(e.left - e.right) * 0.5f;
+    p.cy += static_cast<float>(e.top - e.bottom) * 0.5f;
+    p.x += e.push;
+    return true;
+}
+int get_effect_list(OBJECT_HANDLE, EFFECT_HANDLE* list, int count) {
+    // 自分・標準描画・後ろの効果
+    const int all = g_now.host->space.effect ? 3 : 2;
+    for (int i = 0; list && i < std::min(all, count); ++i) list[i] = reinterpret_cast<EFFECT_HANDLE>(std::uintptr_t{0x20} + static_cast<std::uintptr_t>(i));
+    return all;
+}
+bool get_effect_enable(EFFECT_HANDLE) { return true; }
+
 void anchor_move_point(int index, float x, float y, float z, int flag, void (*callback)(ANCHOR_SECTION*)) {
     g_now.frame->anchors.push_back({index, x, y, z, flag, callback, {}});
 }
@@ -151,12 +228,12 @@ void anchor_move_point_param(int index, float x, float y, float z, int flag, voi
     const char* p = static_cast<const char*>(param);
     g_now.frame->anchors.push_back({index, x, y, z, flag, callback, std::vector<char>(p, p + param_size)});
 }
-void anchor_line(float x0, float y0, float, float x1, float y1, float, int) { g_now.frame->lines.push_back({x0, y0, x1, y1, false, {}}); }
-void anchor_line_color(float x0, float y0, float, float x1, float y1, float, int, PIXEL_RGBA color) {
-    g_now.frame->lines.push_back({x0, y0, x1, y1, true, color});
+void anchor_line(float x0, float y0, float z0, float x1, float y1, float z1, int) { g_now.frame->lines.push_back({x0, y0, z0, x1, y1, z1, false, {}}); }
+void anchor_line_color(float x0, float y0, float z0, float x1, float y1, float z1, int, PIXEL_RGBA color) {
+    g_now.frame->lines.push_back({x0, y0, z0, x1, y1, z1, true, color});
 }
-void anchor_dot(float x, float y, float, int flag) { g_now.frame->dots.push_back({x, y, flag, {}}); }
-void anchor_dot_color(float x, float y, float, int flag, PIXEL_RGBA color) { g_now.frame->dots.push_back({x, y, flag, color}); }
+void anchor_dot(float x, float y, float z, int flag) { g_now.frame->dots.push_back({x, y, z, flag, {}}); }
+void anchor_dot_color(float x, float y, float z, int flag, PIXEL_RGBA color) { g_now.frame->dots.push_back({x, y, z, flag, color}); }
 void anchor_target(VECTOR_XYZ* list, int count, int) { g_now.frame->targets.assign(list, list + count); }
 
 // どの項目も、先頭は type・name の順
@@ -299,6 +376,10 @@ bool FakeHost::load(const std::wstring& plugin, std::string& error) {
         error = "WARP のデバイスを作れません";
         return false;
     }
+    if (!space.create(device_.Get(), context_.Get())) {
+        error = "仮の本体の 3D 空間を作れません";
+        return false;
+    }
     module_ = LoadLibraryW(plugin.c_str());
     if (!module_) {
         error = "stroke.aux2 を読み込めません (エラー " + std::to_string(GetLastError()) + ")";
@@ -382,6 +463,9 @@ void FakeHost::reset() {
     hold(false, false);
     moves.clear();
     movers.clear();
+    groups.clear();
+    own_groups.clear();
+    space.reset();
     spots_read = 0;
     frame = 0;
     asked = 0;
@@ -470,6 +554,8 @@ Frame FakeHost::run(bool with_anchor, const OBJECT_IMAGE_PARAM& start, int width
     edit.get_object_track_value = get_object_track_value;
     edit.get_object_flag = get_object_flag;
     edit.get_layer_enable = get_layer_enable;
+    edit.get_effect_list = get_effect_list;
+    edit.get_effect_enable = get_effect_enable;
     ANCHOR_HANDLE anchor{};
     anchor.set_anchor_move_point = anchor_move_point;
     anchor.set_anchor_move_point_param = anchor_move_point_param;
@@ -488,6 +574,16 @@ Frame FakeHost::run(bool with_anchor, const OBJECT_IMAGE_PARAM& start, int width
     video.get_image_object = get_image_object;
     video.get_output_image_param = get_output_image_param;
     video.get_group_control_object = get_group_control_object;
+    video.get_group_matrix = get_group_matrix;
+    if (space.supported) {
+        video.draw_poly = draw_poly;
+        video.get_framebuffer_texture2d = get_framebuffer_texture2d;
+        video.set_default_anchor = set_default_anchor;
+        video.set_sampler_mode = set_sampler_mode;
+        video.set_culling_state = set_culling_state;
+        video.exec_effect = exec_effect;
+        video.get_camera_param = get_camera_param;
+    }
     video.anchor = with_anchor ? &anchor : nullptr;
     video.userdata = userdata_;
     result.param = start;
@@ -510,18 +606,40 @@ int Frame::count(host::Grab kind) const {
 bool FakeHost::drag(const Frame& start, int index, float x, float y) {
     const Anchor* anchor = start.find(index);
     if (!anchor) return false;
-    std::vector<char> param = anchor->param;
+    call_drag(*anchor, anchor->x + (x - start.anchor_x(*anchor)), anchor->y + (y - start.anchor_y(*anchor)), anchor->z);
+    return true;
+}
+
+void FakeHost::call_drag(const Anchor& anchor, float x, float y, float z) {
+    std::vector<char> param = anchor.param;
     ANCHOR_SECTION a{};
-    a.index = index;
-    a.dx = x - start.anchor_x(*anchor);
-    a.dy = y - start.anchor_y(*anchor);
-    a.x = anchor->x + a.dx;
-    a.y = anchor->y + a.dy;
-    a.origin_x = anchor->x;
-    a.origin_y = anchor->y;
+    a.index = anchor.index;
+    a.x = x;
+    a.y = y;
+    a.z = z;
+    a.dx = x - anchor.x;
+    a.dy = y - anchor.y;
+    a.dz = z - anchor.z;
+    a.origin_x = anchor.x;
+    a.origin_y = anchor.y;
+    a.origin_z = anchor.z;
     a.param = param.empty() ? nullptr : param.data();
     a.userdata = userdata_;
-    anchor->callback(&a);
+    anchor.callback(&a);
+}
+
+bool FakeHost::drag_on_screen(const Frame& start, host::Grab kind, int i, double dx, double dy, bool on_plane) {
+    const Anchor* anchor = start.find(kind, i);
+    if (!anchor) return false;
+    const View view = space.view().moved(space.object(start.param));
+    const Vec3 from{anchor->x, anchor->y, anchor->z};
+    const double w = view.w.at(from), px = view.x.at(from) / w + dx, py = view.y.at(from) / w + dy;
+    Vec3 to = view.place(px, py, w);
+    if (on_plane) {
+        const Vec3 eye = view.place(0, 0, 0);
+        to = eye + (to - eye) * ((from.z - eye.z) / (to.z - eye.z));
+    }
+    call_drag(*anchor, static_cast<float>(to.x), static_cast<float>(to.y), static_cast<float>(to.z));
     return true;
 }
 

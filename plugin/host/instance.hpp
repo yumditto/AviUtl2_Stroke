@@ -81,6 +81,7 @@ struct Instance {
     std::wstring last_warning;
     std::wstring last_drag;
     std::wstring last_color;
+    std::wstring last_space;
     LineCache cache;
     RampCache ramp;
     SourceCache sources;    // メディアオブジェクト

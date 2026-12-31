@@ -5,12 +5,13 @@
 namespace stroke {
 
 // 番号はプロジェクトに保存されるので、変えない
-enum class ShapeKind : int { Line = 0, Circle = 1, Arc = 2, Rectangle = 3, Polygon = 4, Star = 5, Heart = 6, Wave = 7, Infinity = 8 };
-inline constexpr int kShapeKindCount = 9;
+enum class ShapeKind : int { Line = 0, Circle = 1, Arc = 2, Rectangle = 3, Polygon = 4, Star = 5, Heart = 6, Wave = 7, Infinity = 8, Helix = 9 };
+inline constexpr int kShapeKindCount = 10;
 
 inline constexpr int kMinSides = 3;
 inline constexpr int kMaxSides = 64;
 inline constexpr int kMaxWaves = 30;  // 点の数の上限 (256) に収まる
+inline constexpr int kMaxTurns = 30;  // 同じ
 
 struct ShapeParams {
     ShapeKind kind = ShapeKind::Circle;
@@ -21,6 +22,7 @@ struct ShapeParams {
     float start_angle = 0;            // 円弧の始まり (度)。0 = 真上、時計回り
     float sweep_angle = 270;          // 円弧の角度 (度)。360 以上で円、0 より小さければ反時計回り
     float waves = 3;                  // 波の山の数
+    float turns = 3;                  // らせんの巻き数。縦の軸のまわりを、下から上へ時計回りに巻く (上から見て)。幅は輪の直径 (奥行きも同じ)
     bool operator==(const ShapeParams&) const = default;
 };
 

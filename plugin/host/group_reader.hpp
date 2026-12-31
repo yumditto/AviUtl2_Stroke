@@ -5,6 +5,7 @@
 // 自分に効いている分しか答えないので、上のレイヤーにある「グループ制御」の値を、時間をずらして読む
 #include "aviutl2_sdk.hpp"
 
+#include <string>
 #include <vector>
 
 #include "stroke/trail.hpp"
@@ -21,7 +22,10 @@ public:
     Vec3 place(OBJECT_HANDLE object, int frame, const Vec3& at);
 
     int count() const { return most_; }                                // 一度に効いていた数 (ログ用)
-    int shared() const { return static_cast<int>(shared_.size()); }    // そのうち、自分にも効いているもの
+    int shared() const { return shared_; }    // そのうち、自分にも効いているもの
+    // 回転の順番と、その決め方 (ログ用)
+    TurnOrder order() const { return order_; }
+    const std::wstring& note() const { return note_; }
 
 private:
     // 1 つのレイヤーで、from 〜 to の間にあるもの
@@ -35,13 +39,20 @@ private:
     // 効いているグループ制御。近い (内側の) 順
     void find(int frame, std::vector<OBJECT_HANDLE>& out);
     GroupMove read(OBJECT_HANDLE group, int frame) const;
+    // 自分に効いているグループ制御から回転の順番が分からないとき、本体に見えない三角形を描かせて調べる
+    void ask_order();
 
+    const FILTER_PROC_VIDEO& video_;
     EDIT_SECTION* edit_ = nullptr;  // 本体が古くて読めないときは nullptr
     int layer_ = 0;
     std::vector<Slot> slots_;
     std::vector<OBJECT_HANDLE> found_;
-    std::vector<GroupMove> shared_;  // 自分にも効いているものの、今の値。外側の順
+    Move3 back_;                     // 自分にも効いているものを、全部戻す動き
+    TurnOrder order_ = TurnOrder::ZYX;
+    bool sure_ = false;              // 回転の順番を確かめたか (確かめられないと分かったときも true)
+    int shared_ = 0;
     int most_ = 0;
+    std::wstring note_;
 };
 
 }  // namespace stroke::host

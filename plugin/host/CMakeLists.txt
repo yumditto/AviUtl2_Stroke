@@ -9,6 +9,7 @@ add_library(stroke SHARED
   plugin_main.cpp
   repeat_items.cpp
   source_items.cpp
+  space_placer.cpp
   text_shaper.cpp
   group_reader.cpp
   trail_reader.cpp

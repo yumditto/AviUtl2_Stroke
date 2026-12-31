@@ -1,9 +1,9 @@
 // 仮の本体で stroke.aux2 を動かすテスト
 //
-//   stroke_host_test.exe [--part shape|style|path|repeat|limits|source|effect] [--out DIR] [--plugin FILE] [--built-in]
+//   stroke_host_test.exe [--part shape|style|path|repeat|limits|source|effect|space|space_limits] [--out DIR] [--plugin FILE] [--built-in]
 //     --part     shape = 線の形 (S1) まで、style = 太さ・色・トリム (S2)、path = パスの編集 (S3)、
 //                repeat = 破線・リピーター (S4)、limits = その無茶な値と重さ、source = テキスト・SVG・軌跡・線の順番 (S5)、
-//                effect = フィルタ効果 (S5)。無ければ全部
+//                effect = フィルタ効果 (S5)、space = 3D (S6)、space_limits = その無茶な値と重さ。無ければ全部
 //     --out      描いた絵 (PNG) を書く所
 //     --plugin   読み込む .aux2 (既定: この exe の隣の stroke.aux2)
 //     --built-in シェーダがビルド時に作ったものでなければ失敗にする (CI の Windows 用)
@@ -49,12 +49,14 @@ int main() {
         std::printf("動かせません: %s\n", error.c_str());
         return 2;
     }
-    if (part == L"style" || part == L"path" || part == L"repeat" || part == L"limits" || part == L"source" || part == L"effect") {
+    if (part == L"style" || part == L"path" || part == L"repeat" || part == L"limits" || part == L"source" || part == L"effect" || part == L"space" || part == L"space_limits") {
         if (part == L"style") style_scenes(host);
         else if (part == L"path") path_scenes(host);
         else if (part == L"repeat") repeat_scenes(host);
         else if (part == L"source") source_scenes(host);
         else if (part == L"effect") effect_scenes(host);
+        else if (part == L"space") space_scenes(host);
+        else if (part == L"space_limits") space_limits(host);
         else repeat_limits(host);
         host.unload();
         std::printf("%d 個の確認のうち %d 個が NG\n", g_checks, g_failures);
@@ -303,7 +305,8 @@ int main() {
     shape_height->value = 220;
     const wchar_t* const shape_files[] = {L"10_line.png",    L"11_circle.png", L"12_arc.png",   L"13_rect.png",    L"14_polygon.png",
                                           L"15_star.png",    L"16_heart.png",  L"17_wave.png",  L"18_infinity.png"};
-    for (int i = 0; i < kShapeKindCount; ++i) {
+    static_assert(std::size(shape_files) == kShapeKindCount - 1);  // らせんは立体なので、space の場面で見る
+    for (int i = 0; i < static_cast<int>(std::size(shape_files)); ++i) {
         shape->value = i;
         corner->value = i == static_cast<int>(ShapeKind::Rectangle) ? 40 : 0;
         f = host.render();
@@ -544,6 +547,8 @@ int main() {
         repeat_limits(host);
         source_scenes(host);
         effect_scenes(host);
+        space_scenes(host);
+        space_limits(host);
     }
     host.unload();
     std::printf("%d 個の確認のうち %d 個が NG (1 回の描画と読み戻し %.2f ms、WARP)\n", g_checks, g_failures, ms);

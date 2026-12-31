@@ -32,6 +32,9 @@ struct FlatPoint {
     double at_beyond = 0;  // 線の端の、丸や四角の中での、色の位置の増え方 (1px あたり)。破線の粒の中を、端から端まで色が変わるように使う
     double fade = 1;     // 濃さに掛ける値 (1px より小さい粒を薄くする)
     bool round = false;  // 曲線の中の折り返し (カスプ)。「角」の設定に関係なく丸くつなぐ
+    // 立体の帯 (docs/s6-3d.md)
+    double twist = 0;    // ねじれ (度)。Ribbon::solid のときだけ入る
+    Vec3 side;           // 帯の横の向き (ねじる前)。add_sides() が入れる
 };
 
 struct FlatContour {
@@ -48,6 +51,7 @@ struct FlatContour {
 struct Ribbon {
     bool on = false;            // 平らなペンか。false なら、ねじれは使わない
     double start = 0, end = 0;  // 度
+    bool solid = false;         // 立体の帯。幅はそのままで、ねじれの角度を FlatPoint::twist に入れる
     double at(double place) const { return start + (end - start) * place; }  // place = 線の長さに対する割合
     bool operator==(const Ribbon&) const = default;
 };

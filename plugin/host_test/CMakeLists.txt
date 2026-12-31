@@ -3,12 +3,15 @@
 add_executable(stroke_host_test
   effect_scenes.cpp
   fake_host.cpp
+  fake_space.cpp
   image_io.cpp
   main.cpp
   path_scenes.cpp
   repeat_scenes.cpp
   repeat_limits.cpp
   source_scenes.cpp
+  space_limits.cpp
+  space_scenes.cpp
   style_scenes.cpp
 )
 target_link_libraries(stroke_host_test PRIVATE aviutl2_sdk stroke::core stroke_render windowscodecs ole32)
@@ -35,4 +38,6 @@ if(NOT CMAKE_CROSSCOMPILING)
   add_test(NAME stroke_host_test_limits COMMAND stroke_host_test --part limits ${_args})
   add_test(NAME stroke_host_test_source COMMAND stroke_host_test --part source ${_args})
   add_test(NAME stroke_host_test_effect COMMAND stroke_host_test --part effect ${_args})
+  add_test(NAME stroke_host_test_space COMMAND stroke_host_test --part space ${_args})
+  add_test(NAME stroke_host_test_space_limits COMMAND stroke_host_test --part space_limits ${_args})
 endif()

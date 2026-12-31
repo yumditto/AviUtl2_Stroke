@@ -46,6 +46,7 @@ FILTER_ITEM_SELECT::ITEM shape_list[] = {
     {L"ハート", static_cast<int>(ShapeKind::Heart)},       //
     {L"波", static_cast<int>(ShapeKind::Wave)},            //
     {L"無限大", static_cast<int>(ShapeKind::Infinity)},    //
+    {L"らせん", static_cast<int>(ShapeKind::Helix)},       //
     {nullptr, 0},
 };
 auto shape_item = FILTER_ITEM_SELECT(L"図形", static_cast<int>(ShapeKind::Circle), shape_list);
@@ -57,6 +58,7 @@ auto inner_item = FILTER_ITEM_TRACK(L"内側", 45.0, 0.0, 100.0, 0.1);
 auto start_angle_item = FILTER_ITEM_TRACK(L"開始角", 0.0, -3600.0, 3600.0, 0.1, nullptr, 0.1);
 auto sweep_angle_item = FILTER_ITEM_TRACK(L"角度", 270.0, -360.0, 360.0, 0.1);
 auto waves_item = FILTER_ITEM_TRACK(L"山の数", 3.0, 0.0, kMaxWaves, 0.01);
+auto turns_item = FILTER_ITEM_TRACK(L"巻き数", 3.0, 0.0, kMaxTurns, 0.01);
 
 auto text_item = FILTER_ITEM_TEXT(L"テキスト", L"Stroke");
 auto font_item = FILTER_ITEM_FONT(L"フォント", L"Yu Gothic UI");
@@ -111,6 +113,8 @@ Hide hides[] = {
     {L"角度", L"図形", kOther, static_cast<int>(ShapeKind::Arc)},
     {L"山の数", kSource, kOther, static_cast<int>(Source::Shape)},
     {L"山の数", L"図形", kOther, static_cast<int>(ShapeKind::Wave)},
+    {L"巻き数", kSource, kOther, static_cast<int>(Source::Shape)},
+    {L"巻き数", L"図形", kOther, static_cast<int>(ShapeKind::Helix)},
     {L"テキスト", kSource, kOther, static_cast<int>(Source::Text)},
     {L"フォント", kSource, kOther, static_cast<int>(Source::Text)},
     {L"テキスト::サイズ", kSource, kOther, static_cast<int>(Source::Text)},
@@ -150,6 +154,7 @@ ShapeParams shape_params(const Values& v = {}) {
     s.start_angle = static_cast<float>(v(start_angle_item));
     s.sweep_angle = static_cast<float>(v(sweep_angle_item));
     s.waves = static_cast<float>(v(waves_item));
+    s.turns = static_cast<float>(v(turns_item));
     return s;
 }
 
@@ -466,7 +471,7 @@ PathData* editable_slot(int slot, int origin) {
 
 void add_source_items(std::vector<void*>& items) {
     items.insert(items.end(), {&group_source, &source_item, &morph_item, &closed_item, &shape_item, &shape_width_item, &shape_height_item, &sides_item,
-                               &corner_item, &inner_item, &start_angle_item, &sweep_angle_item, &waves_item,                                         //
+                               &corner_item, &inner_item, &start_angle_item, &sweep_angle_item, &waves_item, &turns_item,                            //
                                &text_item, &font_item, &text_size_item, &text_spacing_item, &text_leading_item, &text_align_item,                         //
                                &svg_item, &svg_size_item, &trail_layer_item, &trail_range_item, &trail_length_item,                                      //
                                &group_button, &add_button, &remove_button, &smooth_button, &convert_button});

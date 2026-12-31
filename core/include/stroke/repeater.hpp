@@ -7,6 +7,7 @@
 
 #include "stroke/canvas.hpp"
 #include "stroke/path.hpp"
+#include "stroke/space.hpp"
 #include "stroke/stroke_mesh.hpp"
 
 namespace stroke {
@@ -19,8 +20,9 @@ struct Repeater {
     bool mirror = false;           // 元の線を真ん中にして、両側へ並べる
     double x = 0, y = 0;           // px
     double rotation = 0;           // 度。オブジェクトの原点のまわり
+    double z = 0, rotation_x = 0, rotation_y = 0;  // 立体の動き (docs/s6-3d.md)
     double scale = 1;
-    double growth = 1;             // 動かす幅 (X・Y・回転・平行) を、1 本ごとに何倍にするか
+    double growth = 1;             // 動かす幅 (X・Y・Z・回転・平行) を、1 本ごとに何倍にするか
     double parallel = 0;           // 線に垂直な方へずらす量 (px)
     double width = 1, opacity = 1;
     double hue = 0;                // 度
@@ -34,19 +36,26 @@ struct Repeater {
 struct CopyPlace {
     double x = 0, y = 0;
     double angle = 0;  // ラジアン
+    double z = 0, angle_x = 0, angle_y = 0;  // 奥行きの動きと、X 軸・Y 軸の回転 (ラジアン)
     double scale = 1, width = 1, opacity = 1;
     double hue = 0;    // 度
     double parallel = 0, trim = 0, time = 0;
 };
 
+// 立体の動き (拡大 → 回転 → 移動)
+Move3 copy_move(const CopyPlace& place);
+
 // 描く順番 (後のものほど上)。元の線が一番上になる
 std::vector<CopyPlace> place_copies(const Repeater& repeater);
 
 // 線を、線に垂直な方へずらす。太い所や角の内側にできる折り返しは取り除くので、線が分かれたり、無くなったりする。
+// 立体の線は、オブジェクトの面の上で動かす (奥行きは変えない)。
 // distance は、閉じた線では外側が正、開いた線では進む向きの左が正。同じまとまり (FlatContour::letter) の別の輪に囲まれた輪 (「o」の内側など) では、
 // 塗りから離れる方 (穴の中) が正になり、文字全体が同じだけ太ったり細ったりする
 class ParallelLines {
 public:
+    ParallelLines(const ParallelLines&) = delete;  // 線を指しているので、写さない
+    ParallelLines& operator=(const ParallelLines&) = delete;
     ParallelLines(const std::vector<FlatContour>& lines, Join join, double miter_limit, double tolerance);
     // merge = ずらした輪どうしが重なる所を、1 つの線につなぐ (隣の文字や、画数の多い字の中)。
     // ほかのまとまりの塗りの中に初めから入っている輪 (アイコンの中の丸など) は、消えないように別に扱う
@@ -67,6 +76,7 @@ private:
     std::vector<FlatPoint> pushed(const Source& source, double left, bool centers) const;
     void move(const Source& source, double distance, std::vector<FlatContour>& out) const;
 
+    std::vector<FlatContour> pressed_;  // 立体の線を、平面に倒したもの
     std::vector<Source> sources_;
     Join join_;
     double miter_limit_, tolerance_;

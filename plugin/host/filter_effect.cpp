@@ -33,7 +33,7 @@ auto smooth_item = FILTER_ITEM_TRACK(L"なめらかさ", 1.0, 0.0, 50.0, 0.1, nu
 
 LookItems& look_items() {
     static LookItems items = [] {
-        LookItems i;
+        LookItems i(false);
         i.width_item.value = 6.0;
         return i;
     }();

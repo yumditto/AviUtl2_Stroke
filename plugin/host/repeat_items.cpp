@@ -67,6 +67,9 @@ Repeater RepeatItems::repeater() const {
     r.x = x_item.value;
     r.y = y_item.value;
     r.rotation = rotation_item.value;
+    r.z = z_item.value;
+    r.rotation_x = rotation_x_item.value;
+    r.rotation_y = rotation_y_item.value;
     r.scale = scale_item.value / 100.0;
     r.growth = growth_item.value / 100.0;
     r.parallel = parallel_item.value;
@@ -92,15 +95,19 @@ std::wstring RepeatItems::label() const {
         s += format(L" 数=%d%ls X=%.1f Y=%.1f 回転=%.1f 拡大=%.1f 倍率=%.1f 平行=%.1f 時間=%.3f トリム=%.2f 太さ=%.1f 色相=%.1f 不透明度=%.1f 乱=%.0f/%u", r.count,
                     r.mirror ? L"(対称)" : L"", r.x, r.y, r.rotation, r.scale * 100, r.growth * 100, r.parallel, r.time, r.trim * 100, r.width * 100, r.hue,
                     r.opacity * 100, r.random * 100, r.seed);
+        if (r.z != 0.0 || r.rotation_x != 0.0 || r.rotation_y != 0.0) s += format(L" Z=%.1f X軸回転=%.1f Y軸回転=%.1f", r.z, r.rotation_x, r.rotation_y);
     }
     return s;
 }
 
-void RepeatItems::add_to(std::vector<void*>& items) {
+void RepeatItems::add_to(std::vector<void*>& items, bool space) {
     items.insert(items.end(), {&group_dash, &dash_item, &unit_item, &dash_length_item, &dash_gap_item, &dash_count_item, &dash_share_item, &dash_offset_item,
                                &dash_cap_item,  //
-                               &group_repeat, &count_item, &mirror_item, &x_item, &y_item, &rotation_item, &scale_item, &growth_item, &parallel_item, &time_item,
-                               &trim_item, &width_item, &hue_item, &opacity_item, &random_item, &seed_item});
+                               &group_repeat, &count_item, &mirror_item, &x_item, &y_item});
+    if (space) items.push_back(&z_item);
+    items.push_back(&rotation_item);
+    if (space) items.insert(items.end(), {&rotation_x_item, &rotation_y_item});
+    items.insert(items.end(), {&scale_item, &growth_item, &parallel_item, &time_item, &trim_item, &width_item, &hue_item, &opacity_item, &random_item, &seed_item});
 }
 
 void RepeatItems::add_hides(std::vector<void*>& items) {

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "../host/anchors.hpp"
+#include "fake_space.hpp"
 #include "stroke/trail.hpp"
 #include "stroke/path_data.hpp"
 
@@ -35,7 +36,7 @@ Picture read_back(ID3D11Device* device, ID3D11DeviceContext* ctx, ID3D11Texture2
 struct Mover {
     int layer = 0;  // 0 から
     int start = 0, end = 0;
-    std::function<std::pair<float, float>(double)> place;
+    std::function<Vec3(double)> place;
 };
 
 // ほかのレイヤーにあるグループ制御
@@ -60,12 +61,12 @@ struct Anchor {
 
 // 動かせない印: 線・色つきの点
 struct AnchorLine {
-    float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    float x0 = 0, y0 = 0, z0 = 0, x1 = 0, y1 = 0, z1 = 0;
     bool colored = false;  // 指定色の破線。false なら既定色の線
     PIXEL_RGBA color{};
 };
 struct AnchorDot {
-    float x = 0, y = 0;
+    float x = 0, y = 0, z = 0;
     int flag = 0;
     PIXEL_RGBA color{};
 };
@@ -120,6 +121,9 @@ public:
     // 同じ start で続けて呼ぶと、1 回のドラッグの続きになる。番号のアンカーが無ければ false
     bool drag(const Frame& start, int index, float x, float y);
     bool drag(const Frame& start, host::Grab kind, int i, float x, float y) { return drag(start, static_cast<int>(kind) * host::kGrabStep + i, x, y); }
+    // カメラを回しているとき: 画面の上で、アンカーを (dx, dy) px 動かす。
+    // on_plane = 本体が、オブジェクトの面の上の動きとして渡す本体か。false なら、画面と平行に動かしたものとして渡す (どちらかは実機で未確認)
+    bool drag_on_screen(const Frame& start, host::Grab kind, int i, double dx, double dy, bool on_plane);
     // ドラッグ中に押しているキー
     void hold(bool shift, bool alt);
     // ダイアログのボタンを押す。ボタンが無ければ false
@@ -152,6 +156,9 @@ public:
     // 本体のモーションブラー・シーンチェンジが、別の時間を参照して描かせているときのまね
     bool reference_frame = false;
 
+    // 本体の 3D 空間
+    FakeSpace space;
+
     // true なら画像を作らない (本体が作れなかったときのまね)
     bool fail_image = false;
 
@@ -166,6 +173,7 @@ private:
     };
     void* find(const wchar_t* name, const wchar_t* type = nullptr) const;
     void use_own_data();
+    void call_drag(const Anchor& anchor, float x, float y, float z);
     Frame run(bool with_anchor, const OBJECT_IMAGE_PARAM& start, int width, int height);
 
     std::vector<Registered> effects_;
