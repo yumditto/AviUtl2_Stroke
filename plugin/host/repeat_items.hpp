@@ -50,6 +50,9 @@ struct RepeatItems {
     FILTER_ITEM_TRACK width_item{L"リピーター::太さ", 100.0, 0.0, 200.0, 0.01};
     FILTER_ITEM_TRACK hue_item{L"リピーター::色相", 0.0, -360.0, 360.0, 0.01};
     FILTER_ITEM_TRACK opacity_item{L"リピーター::不透明度", 100.0, 0.0, 100.0, 0.01};
+    // 「変形」を使っているときだけ効く (docs/s7-soft-deform.md)
+    FILTER_ITEM_TRACK deform_item{L"リピーター::変形", 100.0, 0.0, 200.0, 0.01};
+    FILTER_ITEM_TRACK wave_item{L"リピーター::波の移動", 0.0, -1000.0, 1000.0, 0.01, nullptr, 0.05};
     FILTER_ITEM_TRACK random_item{L"リピーター::ランダム", 0.0, 0.0, 100.0, 0.1};
     FILTER_ITEM_TRACK seed_item{L"リピーター::シード", 0.0, 0.0, 9999.0, 1.0};
 

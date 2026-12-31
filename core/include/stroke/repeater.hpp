@@ -27,6 +27,8 @@ struct Repeater {
     double width = 1, opacity = 1;
     double hue = 0;                // 度
     double trim = 0;               // トリムのオフセット (1 = 線 1 本分)
+    double deform = 1;             // 「変形」の強さ (倍率)
+    double wave = 0;               // 「変形」の波を進める量 (1 = 波 1 つ分)
     double time = 0;               // 秒。正なら、前の時間の値で描く (遅れて付いてくる)
     double random = 0;             // 1 なら、順番に増える代わりに、同じ範囲の中でばらばらになる
     std::uint32_t seed = 0;
@@ -40,6 +42,7 @@ struct CopyPlace {
     double scale = 1, width = 1, opacity = 1;
     double hue = 0;    // 度
     double parallel = 0, trim = 0, time = 0;
+    double deform = 1, wave = 0;
 };
 
 // 立体の動き (拡大 → 回転 → 移動)

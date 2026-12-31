@@ -3,11 +3,13 @@ add_library(stroke_core STATIC
   src/bezier.cpp
   src/canvas.cpp
   src/dash.cpp
+  src/deform.cpp
   src/gradient.cpp
   src/hug_outline.cpp
   src/image_outline.cpp
   src/layout.cpp
   src/morph.cpp
+  src/noise.cpp
   src/order.cpp
   src/outline.cpp
   src/outline_union.cpp

@@ -13,4 +13,7 @@ inline double noise(std::uint32_t seed, std::uint32_t index, std::uint32_t kind)
     return static_cast<double>(z >> 11) * 0x1.0p-53;
 }
 
+// なめらかに変わる乱数 (勾配ノイズ)。だいたい -1〜1 で、1 だけ離れると別の値になる。kind = 別の模様が要るときの種類
+double smooth_noise(std::uint32_t seed, std::uint32_t kind, double x, double y, double z);
+
 }  // namespace stroke

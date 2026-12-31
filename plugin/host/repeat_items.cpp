@@ -75,6 +75,8 @@ Repeater RepeatItems::repeater() const {
     r.parallel = parallel_item.value;
     r.time = time_item.value;
     r.trim = trim_item.value / 100.0;
+    r.deform = deform_item.value / 100.0;
+    r.wave = wave_item.value / 100.0;
     r.width = width_item.value / 100.0;
     r.hue = hue_item.value;
     r.opacity = opacity_item.value / 100.0;
@@ -95,6 +97,7 @@ std::wstring RepeatItems::label() const {
         s += format(L" 数=%d%ls X=%.1f Y=%.1f 回転=%.1f 拡大=%.1f 倍率=%.1f 平行=%.1f 時間=%.3f トリム=%.2f 太さ=%.1f 色相=%.1f 不透明度=%.1f 乱=%.0f/%u", r.count,
                     r.mirror ? L"(対称)" : L"", r.x, r.y, r.rotation, r.scale * 100, r.growth * 100, r.parallel, r.time, r.trim * 100, r.width * 100, r.hue,
                     r.opacity * 100, r.random * 100, r.seed);
+        if (r.deform != 1.0 || r.wave != 0.0) s += format(L" 変形=%.1f 波の移動=%.1f", r.deform * 100, r.wave * 100);
         if (r.z != 0.0 || r.rotation_x != 0.0 || r.rotation_y != 0.0) s += format(L" Z=%.1f X軸回転=%.1f Y軸回転=%.1f", r.z, r.rotation_x, r.rotation_y);
     }
     return s;
@@ -107,7 +110,7 @@ void RepeatItems::add_to(std::vector<void*>& items, bool space) {
     if (space) items.push_back(&z_item);
     items.push_back(&rotation_item);
     if (space) items.insert(items.end(), {&rotation_x_item, &rotation_y_item});
-    items.insert(items.end(), {&scale_item, &growth_item, &parallel_item, &time_item, &trim_item, &width_item, &hue_item, &opacity_item, &random_item, &seed_item});
+    items.insert(items.end(), {&scale_item, &growth_item, &parallel_item, &time_item, &trim_item, &width_item, &hue_item, &opacity_item, &deform_item, &wave_item, &random_item, &seed_item});
 }
 
 void RepeatItems::add_hides(std::vector<void*>& items) {

@@ -8,14 +8,15 @@ namespace stroke::host {
 
 class Values {
 public:
-    Values() = default;  // 今の値
+    Values() = default;  // 今の値 (時間は 0)
 
     double operator()(const FILTER_ITEM_TRACK& item) const;
+    double seconds() const { return seconds_; }  // オブジェクトの初めからの時間
 
 private:
     friend class PastValues;
     class PastValues* past_ = nullptr;
-    double frame_ = 0;
+    double frame_ = 0, seconds_ = 0;
 };
 
 // 前の時間の値を本体に聞く。動く設定になっていない項目は聞かない
@@ -24,6 +25,7 @@ public:
     explicit PastValues(const FILTER_PROC_VIDEO& video);
     // delay 秒だけ前 (負なら後) の値。オブジェクトの始まりと終わりで止まる
     Values at(double delay);
+    Values now() { return at(0.0); }
     bool failed() const { return failed_; }  // 読めない項目があった (今の値を使った)
 
 private:

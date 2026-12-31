@@ -61,6 +61,8 @@ std::vector<CopyPlace> place_copies(const Repeater& r) {
         c.parallel = move(r.parallel, 7);
         c.trim = finite(r.trim, 0.0) * std::abs(step(8));
         c.time = finite(r.time, 0.0) * std::abs(step(9));
+        c.deform = power(std::max(finite(r.deform, 1.0), 0.0), step(13), kLargest);
+        c.wave = finite(r.wave, 0.0) * step(14);  // 両側へ並べたときも、端から端まで続けて流れるように、向きを残す
         out.push_back(c);
     }
     if (out.empty()) out.emplace_back();

@@ -107,12 +107,12 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
     const LineSource source = read_line_source(*video, inst.sources);
     const bool best = items.best_quality();
     const double tolerance = best ? 0.05 : 0.1;
-    const Look look = items.read({});
+    PastValues past(*video);
+    const Look look = items.read(past.now());
     const Gradient gradient = items.gradient();
 
     RenderGate gate;
     inst.log = items.log_item.value;
-    PastValues past(*video);
     Drawing& drawing = gate.drawing();
     const LineInput input{source.line, &inst.sources};
     std::wstring warning = source.warning, space_error;

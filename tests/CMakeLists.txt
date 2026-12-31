@@ -7,6 +7,7 @@ add_executable(stroke_core_tests
   test_canvas.cpp
   test_color.cpp
   test_dash.cpp
+  test_deform.cpp
   test_gradient.cpp
   test_layout.cpp
   test_image_outline.cpp

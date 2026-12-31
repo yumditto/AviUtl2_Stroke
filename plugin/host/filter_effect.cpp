@@ -105,7 +105,8 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
     const LookItems& items = look_items();
     const bool best = items.best_quality();
     const double tolerance = best ? 0.05 : 0.1;
-    const Look look = items.read({});
+    PastValues past(*video);
+    const Look look = items.read(past.now());
     const auto compose_mode = static_cast<Compose>(std::clamp(compose_item.value, 0, 3));
 
     RenderGate gate;
@@ -121,7 +122,6 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
     const ImageOutline& outline = outline_of(inst.outline, gate.alpha(), width, height, outline_look);
     const double trace_ms = ms_since(t1);
 
-    PastValues past(*video);
     Drawing& drawing = gate.drawing();
     compose(drawing, inst.cache, {outline.path, nullptr, look.half * std::clamp(position_item.value / 100.0, -1.0, 1.0)}, items, look, past, tolerance);
 

@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "deform_items.hpp"
 #include "repeat_items.hpp"
 #include "space_items.hpp"
 #include "stroke/canvas.hpp"
@@ -74,6 +75,7 @@ struct Look {
     StrokeStyle style;
     Layout layout;
     Ribbon ribbon;
+    Deform deform;
     double half = 0;  // 太さの半分 (px)
     double wide = 1;  // 太さのモードの、一番太い所の倍率
     // 立体 (docs/s6-3d.md)
@@ -146,6 +148,7 @@ struct LookItems {
     FILTER_ITEM_SELECT quality_item{L"品質", static_cast<int>(Quality::Auto), quality_list};
     FILTER_ITEM_CHECK log_item{L"ログ出力", false};
 
+    DeformItems deform;
     RepeatItems repeat;
     SpaceItems space;  // 立体の項目を出さないときは、初めの値のまま
 

@@ -101,6 +101,7 @@ Look LookItems::read(const Values& v) const {
         l.fade_far = std::max(v(space.fade_far_item), 0.0);
         l.ribbon.solid = l.facing == Facing::Ribbon;
     }
+    l.deform = deform.read(v, with_space_);
     l.half = std::max(static_cast<double>(l.style.width), 0.0) * 0.5;
     l.wide = widest(l.layout.width);
     return l;
@@ -164,6 +165,7 @@ std::wstring LookItems::label(const Look& look) const {
         s += format(L" 描き方=やわらか(ぼかし=%.1f 内部=%.1f 薄い所=%.1f/%.1f 濃い所=%.1f)", soft_blur_item.value, soft_inner_item.value, soft_hue_item.value,
                     soft_saturation_item.value, soft_light_item.value);
     }
+    s += deform.label(look.deform);
     const Order& order = look.layout.order;
     if (order.mode != OrderMode::Together) {
         s += format(L"(%ls %ls %.0f%% %u)", order_list[static_cast<int>(order.mode)].name, order_unit_list[static_cast<int>(order.unit)].name, order.shift * 100, order.seed);
@@ -199,6 +201,7 @@ void LookItems::add_to(std::vector<void*>& items) {
         &group_trim, &trim_start_item, &trim_end_item, &trim_offset_item, &trim_loop_item, &order_item, &order_unit_item, &order_shift_item, &order_seed_item,  //
     });
     repeat.add_to(items, with_space_);
+    deform.add_to(items, with_space_);
     if (with_space_) space.add_to(items);
     items.insert(items.end(), {&group_draw, &quality_item, &log_item});
 }
