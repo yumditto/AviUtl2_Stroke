@@ -135,6 +135,50 @@ void SpaceMesh::clear() {
     bounds = {};
 }
 
+// 描く順のまとまり。Overlap::Layers と Solid では奥から
+struct Block {
+    double nearness = 0;
+    std::size_t part = 0;
+    uint first = 0, count = 0;     // part の中の部品
+    std::size_t piece = 0;         // 書き込む場所
+};
+
+// 「やわらか」の線で、続きのまとまりとの間にほかのまとまりが挟まる所に、SOFT_CUT_A・B を付ける
+void cut_apart(std::vector<Piece>& pieces, std::span<const SpacePart> parts, const std::vector<Block>& blocks) {
+    // 部品ごとの、まとまりの順 (描く順での番号)
+    std::vector<std::vector<std::size_t>> rows(parts.size());
+    for (std::size_t k = 0; k < blocks.size(); ++k) rows[blocks[k].part].push_back(k);
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        std::vector<std::size_t>& row = rows[i];
+        std::sort(row.begin(), row.end(), [&](std::size_t a, std::size_t b) { return blocks[a].first < blocks[b].first; });
+        const auto split = [&](std::size_t before, std::size_t after) {
+            const Block &a = blocks[before], &b = blocks[after];
+            if (std::max(before, after) - std::min(before, after) == 1) return;
+            const Piece &last = parts[i].pieces[a.first + a.count - 1], &first = parts[i].pieces[b.first];
+            // まとまりの中は、線の順か、その逆の順に並んでいる
+            for (const std::size_t at : {a.piece, a.piece + a.count - 1}) {
+                if (pieces[at].node == last.node) pieces[at].kind |= expand::kSoftCutB;
+            }
+            for (const std::size_t at : {b.piece, b.piece + b.count - 1}) {
+                if (pieces[at].node == first.node) pieces[at].kind |= expand::kSoftCutA;
+            }
+        };
+        std::size_t start = 0;  // 今の線の、初めのまとまり
+        for (std::size_t k = 0; k < row.size(); ++k) {
+            const Block& b = blocks[row[k]];
+            const Piece& last = parts[i].pieces[b.first + b.count - 1];
+            if (k + 1 < row.size() && parts[i].pieces[blocks[row[k + 1]].first].node == last.next) {
+                split(row[k], row[k + 1]);
+                continue;
+            }
+            const uint end = last.kind & (expand::kSoftRoundB | expand::kSoftHardB);
+            const bool closed = end == 0u || end == (expand::kSoftRoundB | expand::kSoftHardB);
+            if (closed && start != k) split(row[k], row[start]);
+            start = k + 1;
+        }
+    }
+}
+
 void arrange(SpaceMesh& all, std::span<SpacePart> parts, const StrokeStyle& style, Overlap overlap, const SpaceFrame& frame, std::size_t workers) {
     const double base_w = frame.base_w;
     all.overlap = overlap;
@@ -221,13 +265,6 @@ void arrange(SpaceMesh& all, std::span<SpacePart> parts, const StrokeStyle& styl
     }
     all.solid_depth = nearest;
 
-    // 描く順のまとまり。Overlap::Layers と Solid では奥から
-    struct Block {
-        double nearness = 0;
-        std::size_t part = 0;
-        uint first = 0, count = 0;     // part の中の部品
-        std::size_t piece = 0;         // 書き込む場所
-    };
     std::vector<Block> blocks;
     for (std::size_t i = 0; i < parts.size(); ++i) {
         const uint count = static_cast<uint>(parts[i].pieces.size());
@@ -237,6 +274,10 @@ void arrange(SpaceMesh& all, std::span<SpacePart> parts, const StrokeStyle& styl
         else for (const SpaceSection& s : parts[i].sections) blocks.push_back({s.nearness, i, s.first, s.count});
     }
     if ((overlap != Overlap::Line || style.soft) && !flat) {
+        // 「やわらか」は深度を使わないので、ぴったり重なるコピー (180 度回した円など) が、計算の誤差で入れ替わらないように、わずかな差は同じとみなす
+        if (style.soft) {
+            for (Block& b : blocks) b.nearness = std::round(b.nearness * base_w * 1e6);
+        }
         std::stable_sort(blocks.begin(), blocks.end(), [](const Block& a, const Block& b) { return a.nearness < b.nearness; });
     }
 
@@ -258,6 +299,7 @@ void arrange(SpaceMesh& all, std::span<SpacePart> parts, const StrokeStyle& styl
             const bool away = !flat && part.places[from[b.count - 1].next - base].w > part.places[from[0].node - base].w;
             for (uint i = 0; i < b.count; ++i) all.pieces[b.piece + i] = from[away ? b.count - 1 - i : i];
         });
+        if (!flat) cut_apart(all.pieces, parts, blocks);
         return;
     }
 

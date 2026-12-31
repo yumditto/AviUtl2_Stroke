@@ -54,6 +54,7 @@ struct Point {
 // 立体の線の点。大きさは、点ごとに違う拡大率で画面に写る
 struct SpacePoint : Point {
     SpaceSpot spot;
+    double place = 0;      // SpaceLine::places
     double zoom = 1;       // 平らな座標の 1px が、画面で一番長く写る向きの長さ (px)
     double thin = kThinRadius;  // 画面で 0.5px になる半分の太さ
     double strength = 1;
@@ -132,6 +133,7 @@ inline SpacePoint between(const SpacePoint& a, const SpacePoint& b, double t, bo
     m.at_in = m.at_out = a.at_out + (b.at_in - a.at_out) * u;
     m.fade = a.fade + (b.fade - a.fade) * u;
     m.spot = between(a.spot, b.spot, u);
+    m.place = a.place + (b.place - a.place) * u;
     measure_spot(m);
     return m;
 }
@@ -190,6 +192,11 @@ public:
         }
         if (style_.soft) {
             measure_folds(pts, base, line.closed);
+            // 元の線の同じ所で切ると、すぐ隣のコピーとの前後が、線の途中で入れ替わらない。長さの違うコピーとも切れ目が合うように、2 の累乗に分ける
+            if constexpr (kSpace) {
+                const double count = space->length * depth_zoom / std::max(base_w, 1e-6) / section_length;
+                section_steps_ = std::exp2(std::ceil(std::log2(std::clamp(count, 1.0, 65536.0))));
+            }
             add_soft(pts, base, line.closed, cut_start, cut_end);
             if constexpr (kSpace) close_section();
             return;
@@ -288,7 +295,13 @@ private:
     }
     void next_section(const std::vector<P>& pts, std::size_t i) {
         const double length = sections.back().length;
-        if (length < section_length || (!style_.soft && length < section_length * 8.0 && bends_near(pts, i))) return;
+        if (style_.soft) {
+            // 切れ目に一番近い点で切る。線を逆にたどるコピーとも、同じ点で切れる
+            const double mark = std::round(pts[i].place * section_steps_), here = std::abs(pts[i].place * section_steps_ - mark);
+            if (here > std::abs(pts[i - 1].place * section_steps_ - mark) || here >= std::abs(pts[i + 1].place * section_steps_ - mark)) return;
+        } else if (length < section_length || (length < section_length * 8.0 && bends_near(pts, i))) {
+            return;
+        }
         close_section();
         open_section(pts[i]);
     }
@@ -310,7 +323,9 @@ private:
             p.half = half_width * std::max(f.width, 0.0);
             p.round = f.round;
             if constexpr (kSpace) {
-                p.spot = space->spots[static_cast<std::size_t>(&f - line.points.data())];
+                const auto index = static_cast<std::size_t>(&f - line.points.data());
+                p.spot = space->spots[index];
+                p.place = space->places[index];
                 measure_spot(p);
             }
             // 太さが 1px を切る所に点を足す。そこから先は太さを変えず、薄くしていく
@@ -525,6 +540,7 @@ private:
     double tolerance_, spread_;
     std::vector<Piece> pieces_;
     std::vector<double> turns_;  // sum_turns() の結果
+    double section_steps_ = 1;   // 「やわらか」の線を、いくつのまとまりに分けるか
 };
 
 }  // namespace stroke::building

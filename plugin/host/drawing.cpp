@@ -396,7 +396,7 @@ void compose_space(Drawing& d, LineCache& cache, const LineInput& line, const Lo
     SpaceFrame frame{std::max(view.w.k, view.near_w), view.zoom};
     if (overlap == Overlap::Layers || look.style.soft) {
         const double seen = view.zoom / frame.base_w, all = total_length(lines) * static_cast<double>(places.size()) * seen;
-        frame.section = std::max({kLeastSection, look.half * 2.0 * seen, all / kMostSections});
+        frame.section = std::max({kLeastSection, look.style.soft ? 0.0 : look.half * 2.0 * seen, all / kMostSections});
     }
     std::optional<CopyLines> own;
     std::vector<FlatContour> laid;  // どのコピーも同じ形のとき

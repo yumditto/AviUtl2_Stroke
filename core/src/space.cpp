@@ -133,6 +133,7 @@ namespace {
 struct Deep {
     FlatPoint p;
     double w = 1;
+    double place = 0;  // 写す前の線のどこか (0〜1)
     bool on = true;  // 画面に出る区間の端
 };
 
@@ -200,8 +201,9 @@ std::vector<Run> visible_runs(const FlatContour& line, const View& view, const S
     std::vector<Deep> all;
     all.reserve(line.points.size() + 4);
     std::vector<double> at;
+    const double length = std::max(line.points.back().s, 1e-9);
     for (const FlatPoint& p : line.points) {
-        const Deep d{p, view.w.at(p.p)};
+        const Deep d{p, view.w.at(p.p), p.s / length};
         if (!all.empty()) {
             const Deep a = all.back();
             at.clear();
@@ -211,7 +213,7 @@ std::vector<Run> visible_runs(const FlatContour& line, const View& view, const S
             if ((a.p.p.z - edge_on) * (d.p.p.z - edge_on) < 0.0) at.push_back((edge_on - a.p.p.z) / (d.p.p.z - a.p.p.z));
             std::sort(at.begin(), at.end());
             for (const double t : at) {
-                Deep m{between(a.p, d.p, a.p.s + (d.p.s - a.p.s) * t), a.w + (d.w - a.w) * t};
+                Deep m{between(a.p, d.p, a.p.s + (d.p.s - a.p.s) * t), a.w + (d.w - a.w) * t, a.place + (d.place - a.place) * t};
                 m.p.at_in = m.p.at_out = a.p.at_out + (d.p.at_in - a.p.at_out) * t;
                 m.p.at_beyond = a.p.at_beyond;
                 m.p.fade = a.p.fade;
@@ -284,6 +286,7 @@ public:
         out.on_screen = look_.facing == Facing::Camera;
         out.line.points.reserve(run.points.size());
         out.spots.reserve(run.points.size());
+        for (const Deep& d : run.points) out.places.push_back(d.place);
         if (look_.facing == Facing::Camera) on_screen(run, out);
         else if (look_.facing == Facing::Ribbon) unrolled(run, out);
         else on_plane(run, out);
@@ -459,7 +462,10 @@ std::vector<SpaceLine> project(const std::vector<FlatContour>& lines, const View
     const Projector projector(view, look);
     for (const FlatContour& line : lines) {
         if (line.points.empty()) continue;
-        for (Run& run : visible_runs(line, view, look)) out.push_back(projector.line(std::move(run)));
+        for (Run& run : visible_runs(line, view, look)) {
+            out.push_back(projector.line(std::move(run)));
+            out.back().length = line.points.back().s;
+        }
     }
     return out;
 }

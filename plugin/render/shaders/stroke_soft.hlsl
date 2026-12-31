@@ -116,9 +116,10 @@ struct SoftCoverPixel {
 SoftCoverPixel pssoftcover(SoftVarying v) {
     const SoftLine l = unpacked(v);
     const SoftSpot s = soft_spot(l, v.at.xy, soft_blur);
-    // となりの区間との境は、点の所の面
+    // となりの区間との境は、点の所の面。計算の誤差で、どちらにも入らない画素が出ないように、少し重ねる
     const bool first = (l.kind & (SOFT_ROUND_A | SOFT_HARD_A)) == SOFT_ROUND_A, last = (l.kind & (SOFT_ROUND_B | SOFT_HARD_B)) == SOFT_ROUND_B;
-    const bool before = !first && dot(v.at.xy - l.a, l.turn_a) < 0.0, after = !last && dot(v.at.xy - l.b, l.turn_b) > 0.0;
+    const bool before = !first && dot(v.at.xy - l.a, l.turn_a) < -l.edge_a * SOFT_CREASE;
+    const bool after = !last && dot(v.at.xy - l.b, l.turn_b) > l.edge_b * SOFT_CREASE;
     if (s.density <= 0.0 || before || after) discard;
     const float near_by = v.position.z - 0.5;
     SoftCoverPixel o;

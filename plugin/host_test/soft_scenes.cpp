@@ -3,8 +3,8 @@
 #include <cmath>
 #include <vector>
 
-#include "panel.hpp"
 #include "soft_probe.hpp"
+#include "space_kit.hpp"
 
 namespace stroke::host_test {
 
@@ -146,7 +146,7 @@ void colors(FakeHost& host, Panel& p) {
     save(soft, L"112_dense_light.png");
     const Pixel light = color_at(soft, 0, 0), light_edge = color_at(soft, 0, 30);
     check(light.r > 0.99f && light.g > 0.99f && light.b > 0.99f && std::abs(light_edge.r - base_edge.r) < 0.02f, "濃い所の明るさ 100 で、芯が白くならないか、縁まで変わる");
-    line = PathData{};
+    line = kPlaced;
 }
 
 void layers(FakeHost& host, Panel& p) {
@@ -206,11 +206,164 @@ void layers(FakeHost& host, Panel& p) {
     }
 }
 
+void in_space(FakeHost& host, Panel& p) {
+    // 立体として描いても、正面からは平らな絵と同じ
+    Room room{host};
+    FakeSpace& space = host.space;
+    space.reset();
+    p.reset();
+    p.select(L"描き方") = kSoft;
+    p.track(L"太さ") = 40;
+    p.rainbow();
+    Picture screen = room.shoot();
+    const Frame flat = room.frame;
+    check(flat.ok && space.polygons == 0, "平らな「やわらか」の線を、3D 空間に置いた");
+    for (int facing = 0; facing < 3; ++facing) {
+        p.select(L"3D::帯の向き") = facing;
+        p.select(L"3D::3D配置") = static_cast<int>(Placement::On);
+        screen = room.shoot();
+        check(!room.frame.ok && space.polygons > 0 && host.warnings.empty(), "「やわらか」を 3D 空間に置けていない (帯の向き %d)", facing);
+        double worst = 0;
+        for (int y = 0; y < flat.picture.height; ++y) {
+            for (int x = 0; x < flat.picture.width; ++x) {
+                const int sx = x + static_cast<int>(std::lround(flat.left())) + 960, sy = y + static_cast<int>(std::lround(flat.top())) + 540;
+                worst = std::max(worst, static_cast<double>(gap(flat.picture.at(x, y), screen.at(sx, sy))));
+            }
+        }
+        std::printf("正面の「やわらか」(帯の向き %d): 平らな画像との差は最大 %.4f\n", facing, worst);
+        check(worst < 0.02, "正面から見た「やわらか」が、平らな画像と %.3f 違う (帯の向き %d)", worst, facing);
+    }
+
+    // 立体の線・らせん・交わる輪
+    p.reset();
+    p.select(L"描き方") = kSoft;
+    deep_points(host);
+    p.track(L"太さ") = 50;
+    p.track(L"やわらか::濃い所の明るさ") = 50;
+    p.rainbow();
+    const Pixel red{0.8f, 0.1f, 0.1f, 1};
+    for (const auto& [facing, name] : {std::pair{0, L"116_soft_plane.png"}, std::pair{1, L"116_soft_camera.png"}, std::pair{2, L"116_soft_ribbon.png"}}) {
+        p.select(L"3D::帯の向き") = facing;
+        orbit(space, 35, 25);
+        screen = room.shoot([&] { put_card(space, Move3::make({0, 0, 60}, 0, 0, 0, 1), 600, 40, red); });
+        check(!room.frame.ok && host.warnings.empty(), "立体の「やわらか」を、3D 空間に置けていない");
+        save_screen(screen, name);
+    }
+    host.data(0) = kPlaced;
+    p.reset();
+    p.select(L"描き方") = kSoft;
+    p.select(L"種類") = 1;
+    p.select(L"図形") = static_cast<int>(ShapeKind::Helix);
+    p.track(L"幅") = 300;
+    p.track(L"高さ") = 400;
+    p.track(L"太さ") = 40;
+    p.select(L"3D::帯の向き") = 1;
+    p.rainbow();
+    orbit(space, 20, 25);
+    save_screen(room.shoot(), L"117_soft_helix.png");
+    p.track(L"3D::奥のフェード") = 80;
+    save_screen(room.shoot(), L"117_soft_helix_fade.png");
+    p.reset();
+    p.select(L"描き方") = kSoft;
+    p.circle(360);
+    p.track(L"太さ") = 30;
+    p.track(L"リピーター::数") = 40;
+    p.track(L"リピーター::Y軸回転") = 9;
+    p.track(L"リピーター::色相") = 9;
+    p.track(L"やわらか::内部") = 70;
+    set_colors(p.color(), {{0x3080ff}});
+    screen = room.shoot();
+    save_screen(screen, L"118_soft_ball.png");
+    p.track(L"やわらか::内部") = 100;
+    save_screen(room.shoot(), L"118_soft_ball_dense.png");
+    p.track(L"リピーター::数") = 60;
+    p.track(L"リピーター::Y軸回転") = 2;
+    p.track(L"リピーター::X") = 3;
+    p.track(L"リピーター::色相") = 4;
+    p.track(L"太さ") = 8;
+    save_screen(room.shoot(), L"118_soft_fan.png");
+
+    // ほかの物との前後: 芯の濃い所は、線の奥行きで隠れたり、隠したりする
+    p.reset();
+    space.reset();
+    p.select(L"描き方") = kSoft;
+    p.select(L"種類") = 1;
+    p.select(L"図形") = static_cast<int>(ShapeKind::Helix);
+    p.track(L"幅") = 300;
+    p.track(L"高さ") = 260;
+    p.track(L"太さ") = 26;
+    p.track(L"やわらか::ぼかし") = 40;
+    set_colors(p.color(), {{0x000000}, {0xffffff}});
+    p.select(L"色::補間") = static_cast<int>(ColorMix::Srgb);
+    p.select(L"色::基準") = 5;
+    const Pixel blue{0.1f, 0.2f, 0.8f, 1};
+    const Move3 middle = Move3::make({0, 0, 0}, 0, 0, 0, 1);
+    for (const int facing : {0, 1, 2}) {
+        p.select(L"3D::帯の向き") = facing;
+        orbit(space, 25, -20);
+        const Picture alone = room.shoot();
+        screen = room.shoot([&] { put_card(space, middle, 260, 220, blue); });
+        const std::vector<Sheet> sheet{card(middle, 260, 220, blue)};
+        int seen = 0, wrong = 0, bad_x = 0, bad_y = 0;
+        for (int y = 350; y < 740; ++y) {
+            for (int x = 700; x < 1220; ++x) {
+                const Pixel& own = alone.at(x, y);
+                if (own.a < 0.97f || std::abs(own.r - 0.5f) < 0.05f) continue;
+                bool inner = true;
+                for (const auto& [i, j] : {std::pair{0, 0}, std::pair{2, 0}, std::pair{-2, 0}, std::pair{0, 2}, std::pair{0, -2}}) {
+                    inner = inner && nearest(space.view(), sheet, x + i + 0.5, y + j + 0.5) == 0 && std::abs(alone.at(x + i, y + j).r - own.r) < 0.1f;
+                }
+                if (!inner) continue;
+                ++seen;
+                const Pixel over{own.r + blue.r * (1 - own.a), own.g + blue.g * (1 - own.a), own.b + blue.b * (1 - own.a), 1};
+                if (gap(screen.at(x, y), own.r < 0.5f ? over : blue) < 0.03f) continue;
+                if (wrong++ == 0) bad_x = x, bad_y = y;
+            }
+        }
+        std::printf("「やわらか」のらせんの中の板 (帯の向き %d): %d 画素、違う画素 %d\n", facing, seen, wrong);
+        check(wrong == 0 && seen > 2000, "「やわらか」のらせんの中の板 (帯の向き %d): 前後が違う画素が %d 個 (%d 個のうち)。はじめは (%d, %d)", facing, wrong, seen, bad_x, bad_y);
+        save_screen(screen, (L"119_soft_inside_" + std::to_wstring(facing) + L".png").c_str(), 720, 370, 480, 340);
+    }
+    space.reset();
+}
+
+void outline_effect(FakeHost& host) {
+    host.use(Effect::Outline);
+    Panel p{host};
+    p.reset();
+    p.select(L"描き方") = kSoft;
+    p.track(L"太さ") = 40;
+    set_colors(p.color(), {{0x40a0ff}});
+    p.track(L"やわらか::濃い所の明るさ") = 60;
+    // 文字の代わりの、丸い画像
+    Picture disc;
+    disc.width = disc.height = 300;
+    for (int y = 0; y < 300; ++y) {
+        for (int x = 0; x < 300; ++x) {
+            const float d = std::hypot(static_cast<float>(x) - 149.5f, static_cast<float>(y) - 149.5f), a = std::clamp(100.5f - d, 0.0f, 1.0f);
+            disc.pixels.push_back({0.9f * a, 0.3f * a, 0.2f * a, a});
+        }
+    }
+    for (int mode = 0; mode < 4; ++mode) {
+        p.select(L"合成") = mode;
+        const Frame f = host.render_on(disc);
+        save(f, (L"120_soft_effect_" + std::to_wstring(mode) + L".png").c_str(), 400, 400);
+        // 輪郭の上 (芯) と、輪郭から離れた所
+        const Pixel edge = color_at(f, 100, 0), far_out = color_at(f, 135, 0);
+        const float shown = f.ok ? edge.a : 0;
+        check(f.ok && (far_out.a == 0.0f) && (mode == 3 || shown > 0.9f), "「輪郭ストローク」の「やわらか」が描けていない (合成 %d、輪郭の濃さ %.2f)", mode, static_cast<double>(shown));
+    }
+    p.reset();
+    host.use(Effect::Media);
+}
+
 }  // namespace
 
 void soft_scenes(FakeHost& host) {
     count_samples(host);
+    outline_effect(host);
     Panel p{host};
+    in_space(host, p);
     shapes(host, p);
     colors(host, p);
     layers(host, p);
