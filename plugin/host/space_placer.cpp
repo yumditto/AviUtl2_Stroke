@@ -9,6 +9,7 @@
 
 #include "log.hpp"
 #include "stroke/bezier.hpp"
+#include "stroke/share_work.hpp"
 #include "stroke/trail.hpp"
 
 namespace stroke::host {
@@ -197,7 +198,7 @@ bool SpacePlacer::place(FILTER_PROC_VIDEO& video, const SpaceMesh& mesh, const S
         times_ += format(L" 効果=%.2fms(%dx%d)", ms_since(start), w, h);
     }
     auto start = std::chrono::steady_clock::now();
-    cover_picture(board_, mesh, style, view_, area, more_);
+    cover_picture(board_, mesh, style, view_, area, more_, worker_count(mesh.bodies.size()));
     times_ += format(L" 板=%zu(%.2fms)", board_.size() / 6, ms_since(start));
     if (board_.empty()) return true;
     // 絵の画素と画面の画素が 1 対 1 なので、補間しない。後ろの効果がオブジェクトを動かしたときだけ、ずれるので補間する

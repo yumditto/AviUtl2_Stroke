@@ -279,20 +279,22 @@ STROKE_FN SpaceCorner expand_in_space(Piece p, Node a, Node b, Place pa, Place p
     c.edge = (p.kind & PIECE_SOFT) != 0u && q.side > 0.0f ? 0.0f : 1.0f;
     const bool forward = (p.kind & 255u) == PIECE_BODY && q.at >= 1u && q.at <= 3u;
     c.forward = forward ? 1.0f : 0.0f;
-    c.end_soft = look.soft * edge_step(pa, base, float2(a.in_x, a.in_y));
+    c.end_soft = look.soft != 0.0f ? look.soft * edge_step(pa, base, float2(a.in_x, a.in_y)) : 0.0f;
     STROKE_PRECISE float2 at = float2(a.x, a.y);
     if (!q.center) {
         // 縁から外へずらす量は、画面で同じ幅になるように、点ごと・向きごとに決める
         Look own = look;
         own.soft = c.end_soft;
         at = outline_point(p, a, b, q.at, own, 0.0f);
-        const float2 one = outline_point(p, a, b, q.at, own, 1.0f), v = one - at;
-        float k = 0.0f;
-        if (v.x * v.x + v.y * v.y > 1e-6f) {
-            if (forward) k = edge_step(pb, base, v);
-            else k = edge_step(pa, base, v);
+        if (look.soft * q.side != 0.0f) {
+            const float2 one = outline_point(p, a, b, q.at, own, 1.0f), v = one - at;
+            float k = 0.0f;
+            if (v.x * v.x + v.y * v.y > 1e-6f) {
+                if (forward) k = edge_step(pb, base, v);
+                else k = edge_step(pa, base, v);
+            }
+            at = at + v * (k * look.soft * q.side);
         }
-        at = at + v * (k * look.soft * q.side);
     }
     c.p = at;
     STROKE_PRECISE float x = pa.x, y = pa.y, w = pa.w;

@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstddef>
 
+#include "stroke/share_work.hpp"
+
 namespace stroke {
 
 namespace {
@@ -31,43 +33,51 @@ public:
         cells_.resize(static_cast<std::size_t>(nx_) * static_cast<std::size_t>(ny_));
     }
 
-    // 点を順につないだ形に掛かる四角へ、手前のものだけを書く。plane = 1 点での 1 / 奥行き と、その変わり方
-    void add(const Corner* points, int count, const Corner& at, double dx, double dy) {
-        double top = 1e30, bottom = -1e30, low = 1e30, high = 0.0;
-        for (int i = 0; i < count; ++i) {
-            top = std::min(top, points[i].y);
-            bottom = std::max(bottom, points[i].y);
-            low = std::min(low, points[i].nearness);
-            high = std::max(high, points[i].nearness);
+    // 点を順につないだ形に掛かる四角へ、手前のものだけを書く。at = 1 点での 1 / 奥行き、dx・dy = その変わり方
+    void add(const std::array<Corner, 6>& points, const Corner& at, double dx, double dy) {
+        double top = points[0].y, bottom = top, low = points[0].nearness, high = low;
+        for (const Corner& p : points) {
+            top = std::min(top, p.y);
+            bottom = std::max(bottom, p.y);
+            low = std::min(low, p.nearness);
+            high = std::max(high, p.nearness);
         }
-        const double cell = kCell;
-        const int first = std::max(static_cast<int>(std::floor(std::max((top - kEdge - area_.top) / cell, 0.0))), 0);
+        constexpr double cell = kCell;
+        const int first = static_cast<int>(std::clamp((top - kEdge - area_.top) / cell, 0.0, static_cast<double>(ny_)));
         const int last = static_cast<int>(std::floor(std::min((bottom + kEdge - area_.top) / cell, ny_ - 1.0)));
         for (int row = first; row <= last; ++row) {
             // この行に入る、左右の端
             const double y0 = area_.top + row * cell - kEdge, y1 = y0 + cell + kEdge * 2.0;
             double left = 1e30, right = -1e30;
-            for (int i = 0; i < count; ++i) {
-                const Corner &p = points[i], &q = points[i + 1 < count ? i + 1 : 0];
+            const Corner* p = &points.back();
+            for (const Corner& q : points) {
                 const auto touch = [&](double x) {
                     left = std::min(left, x);
                     right = std::max(right, x);
                 };
-                if (p.y >= y0 && p.y <= y1) touch(p.x);
+                if (q.y >= y0 && q.y <= y1) touch(q.x);
                 for (const double y : {y0, y1}) {
-                    if ((p.y - y) * (q.y - y) < 0.0) touch(p.x + (q.x - p.x) * (y - p.y) / (q.y - p.y));
+                    if ((p->y < y) != (q.y < y)) touch(p->x + (q.x - p->x) * (y - p->y) / (q.y - p->y));
                 }
+                p = &q;
             }
             if (left > right) continue;
-            const int from = static_cast<int>(std::floor(std::max((left - kEdge - area_.left) / cell, 0.0)));
+            const int from = static_cast<int>(std::clamp((left - kEdge - area_.left) / cell, 0.0, static_cast<double>(nx_)));
             const int to = static_cast<int>(std::floor(std::min((right + kEdge - area_.left) / cell, nx_ - 1.0)));
-            const double cy = area_.top + (row + 0.5) * cell - at.y;
+            if (from > to) continue;
+            const double start = at.nearness + (area_.top + (row + 0.5) * cell - at.y) * dy + (area_.left + 0.5 * cell - at.x) * dx;
+            Cell* const cells = &cells_[index(0, row)];
             for (int i = from; i <= to; ++i) {
-                const double cx = area_.left + (i + 0.5) * cell - at.x;
-                const auto nearness = static_cast<float>(std::clamp(at.nearness + cx * dx + cy * dy, low, high));
-                Cell& c = cells_[index(i, row)];
-                if (nearness > c.nearness) c = {nearness, static_cast<float>(dx), static_cast<float>(dy)};
+                const auto nearness = static_cast<float>(std::clamp(start + i * cell * dx, low, high));
+                if (nearness > cells[i].nearness) cells[i] = {nearness, static_cast<float>(dx), static_cast<float>(dy)};
             }
+        }
+    }
+
+    // 後の部品を書いた表と合わせる
+    void join(const Grid& later) {
+        for (std::size_t i = 0; i < cells_.size(); ++i) {
+            if (later.cells_[i].nearness > cells_[i].nearness) cells_[i] = later.cells_[i];
         }
     }
 
@@ -176,16 +186,16 @@ private:
 
 }  // namespace
 
-void cover_picture(std::vector<HostVertex>& out, const SpaceMesh& mesh, const StrokeStyle& style, const View& view, const ScreenArea& area, bool everywhere) {
+void cover_picture(std::vector<HostVertex>& out, const SpaceMesh& mesh, const StrokeStyle& style, const View& view, const ScreenArea& area, bool everywhere,
+                   std::size_t workers) {
     out.clear();
     if (area.width <= 0 || area.height <= 0) return;
-    Grid grid(area);
     const double front = view.near_w * 0.5;
     const auto place = [&](double x, double y, double w) {
         const double deep = std::max(w + mesh.base_w, front);
         return Corner{x / deep, y / deep, 1.0 / deep};
     };
-    for (const std::uint32_t i : mesh.bodies) {
+    const auto add = [&](Grid& grid, std::uint32_t i) {
         const expand::Piece& p = mesh.pieces[i];
         const expand::Place& at = mesh.places[p.node];
         const Corner a = place(at.x, at.y, at.w);
@@ -199,13 +209,13 @@ void cover_picture(std::vector<HostVertex>& out, const SpaceMesh& mesh, const St
             const Corner b = place(next.x, next.y, next.w);
             ring = {corner(1), corner(2), b, corner(8), corner(11), a};  // 右の縁 → 次の点 → 左の縁 → この点
             // 線に沿った変わり方と、幅の向きの変わり方
-            const double dx = b.x - a.x, dy = b.y - a.y, length = std::hypot(dx, dy);
+            const double dx = b.x - a.x, dy = b.y - a.y, length = std::sqrt(dx * dx + dy * dy);
             const double tx = length > 1e-6 ? dx / length : 1.0, ty = length > 1e-6 ? dy / length : 0.0;
             const double along = length > 0.05 ? (b.nearness - a.nearness) / length : 0.0;
             const double wx = ring[0].x - ring[4].x, wy = ring[0].y - ring[4].y, wide = wx * -ty + wy * tx;
             const double across = std::abs(wide) > 0.5 ? (ring[0].nearness - ring[4].nearness - along * (wx * tx + wy * ty)) / wide : 0.0;
-            grid.add(ring.data(), 6, a, along * tx - across * ty, along * ty + across * tx);
-            continue;
+            grid.add(ring, a, along * tx - across * ty, along * ty + across * tx);
+            return;
         }
         ring = {a, corner(1), corner(2), corner(5), corner(8), corner(11)};
         // 端と角。点のまわりの面の傾き
@@ -213,10 +223,20 @@ void cover_picture(std::vector<HostVertex>& out, const SpaceMesh& mesh, const St
         const double ux = (at.ux - a.x * at.uw) / w, uy = (at.uy - a.y * at.uw) / w, vx = (at.vx - a.x * at.vw) / w, vy = (at.vy - a.y * at.vw) / w;
         const double area_of = ux * vy - uy * vx, du = -at.uw / (w * w), dv = -at.vw / (w * w);
         const bool clear = std::abs(area_of) > 1e-9;
-        grid.add(ring.data(), 6, a, clear ? (du * vy - dv * uy) / area_of : 0.0, clear ? (dv * ux - du * vx) / area_of : 0.0);
-    }
-    if (everywhere) grid.spread();
-    grid.write(out, view);
+        grid.add(ring, a, clear ? (du * vy - dv * uy) / area_of : 0.0, clear ? (dv * ux - du * vx) / area_of : 0.0);
+    };
+    // 部品を続いた組に分けて別々の表に書き、後で手前のものだけを残す (1 つの表に順に書いたときと同じ結果になる)
+    const std::size_t all = mesh.bodies.size(), shares = std::clamp<std::size_t>(all / 2000, 1, std::max<std::size_t>(workers, 1));
+    std::vector<Grid> grids(shares, Grid(area));
+    share_work(
+        shares, shares,
+        [&](std::size_t k) {
+            for (std::size_t i = all * k / shares; i < all * (k + 1) / shares; ++i) add(grids[k], mesh.bodies[i]);
+        },
+        1);
+    for (std::size_t k = 1; k < shares; ++k) grids[0].join(grids[k]);
+    if (everywhere) grids[0].spread();
+    grids[0].write(out, view);
 }
 
 }  // namespace stroke

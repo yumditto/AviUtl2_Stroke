@@ -556,6 +556,12 @@ TEST_CASE("本体に渡す板は、線の全部を 1 回ずつ覆い、奥行き
             std::vector<HostVertex> board;
             cover_picture(board, mesh, style, view, area, everywhere);
             REQUIRE(board.size() % 3 == 0);
+            // スレッドで分けても、同じ板になる (静止画がちらつかないように)
+            std::vector<HostVertex> shared;
+            cover_picture(shared, mesh, style, view, area, everywhere, 4);
+            CHECK(std::equal(board.begin(), board.end(), shared.begin(), shared.end(), [](const HostVertex& a, const HostVertex& b) {
+                return a.x == b.x && a.y == b.y && a.z == b.z && a.u == b.u && a.v == b.v && a.a == b.a;
+            }));
             CHECK(board.size() < 60000);
             const std::size_t size = static_cast<std::size_t>(area.width) * static_cast<std::size_t>(area.height);
             std::vector<int> times(size, 0);

@@ -17,14 +17,13 @@ inline std::size_t worker_count(std::size_t count) {
 }
 
 // job(0) 〜 job(count - 1) を行う。順番は決まっていないので、job どうしは同じ物を書き換えないこと。
-// 全部が終わってから戻る。job の中の例外は、ここから出る
+// 全部が終わってから戻る。job の中の例外は、ここから出る。step = 1 つのスレッドが一度に受け持つ、続いた仕事の数
 template <typename Job>
-void share_work(std::size_t count, std::size_t workers, const Job& job) {
-    constexpr std::size_t kStep = 4;
+void share_work(std::size_t count, std::size_t workers, const Job& job, std::size_t step = 4) {
     std::atomic<std::size_t> next{0};
     const auto run = [&] {
-        for (std::size_t from = next.fetch_add(kStep); from < count; from = next.fetch_add(kStep)) {
-            for (std::size_t i = from; i < std::min(from + kStep, count); ++i) job(i);
+        for (std::size_t from = next.fetch_add(step); from < count; from = next.fetch_add(step)) {
+            for (std::size_t i = from; i < std::min(from + step, count); ++i) job(i);
         }
     };
     std::vector<std::future<void>> others;  // 途中で例外が出ても、消えるときに終わりを待つ

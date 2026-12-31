@@ -396,5 +396,6 @@ void source_scenes(FakeHost& host);
 void effect_scenes(FakeHost& host);
 // 3D (S6)
 void space_scenes(FakeHost& host);
+void space_limits(FakeHost& host);
 
 }  // namespace stroke::host_test
