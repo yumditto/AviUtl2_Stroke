@@ -1,9 +1,10 @@
 // 仮の本体で stroke.aux2 を動かすテスト
 //
-//   stroke_host_test.exe [--part shape|style|path|repeat|limits|source|effect|space|space_limits] [--out DIR] [--plugin FILE] [--built-in]
+//   stroke_host_test.exe [--part shape|style|path|repeat|limits|source|effect|space|space_limits|soft|deform] [--out DIR] [--plugin FILE] [--built-in]
 //     --part     shape = 線の形 (S1) まで、style = 太さ・色・トリム (S2)、path = パスの編集 (S3)、
 //                repeat = 破線・リピーター (S4)、limits = その無茶な値と重さ、source = テキスト・SVG・軌跡・線の順番 (S5)、
-//                effect = フィルタ効果 (S5)、space = 3D (S6)、space_limits = その無茶な値と重さ。無ければ全部
+//                effect = フィルタ効果 (S5)、space = 3D (S6)、space_limits = その無茶な値と重さ、
+//                soft = 描き方「やわらか」(S7)、deform = 変形 (S7)。無ければ全部
 //     --out      描いた絵 (PNG) を書く所
 //     --plugin   読み込む .aux2 (既定: この exe の隣の stroke.aux2)
 //     --built-in シェーダがビルド時に作ったものでなければ失敗にする (CI の Windows 用)
