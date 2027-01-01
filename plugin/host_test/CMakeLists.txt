@@ -7,6 +7,7 @@ add_executable(stroke_host_test
   fake_space.cpp
   image_io.cpp
   main.cpp
+  overlap_scenes.cpp
   path_scenes.cpp
   repeat_scenes.cpp
   repeat_limits.cpp
@@ -43,5 +44,6 @@ if(NOT CMAKE_CROSSCOMPILING)
   add_test(NAME stroke_host_test_space COMMAND stroke_host_test --part space ${_args})
   add_test(NAME stroke_host_test_space_limits COMMAND stroke_host_test --part space_limits ${_args})
   add_test(NAME stroke_host_test_soft COMMAND stroke_host_test --part soft ${_args})
+  add_test(NAME stroke_host_test_overlap COMMAND stroke_host_test --part overlap ${_args})
   add_test(NAME stroke_host_test_deform COMMAND stroke_host_test --part deform ${_args})
 endif()

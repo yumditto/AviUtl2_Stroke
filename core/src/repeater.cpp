@@ -108,7 +108,7 @@ void Hull::add_to(Bounds& area, bool& any, double reach, const CopyPlace& place)
     any = true;
 }
 
-void merge_meshes(StrokeMesh& all, std::span<const StrokeMesh> meshes, std::size_t workers) {
+void merge_meshes(StrokeMesh& all, std::span<const StrokeMesh> meshes, std::size_t workers, bool last_first) {
     struct Start {
         std::size_t node = 0, piece = 0;
     };
@@ -133,7 +133,7 @@ void merge_meshes(StrokeMesh& all, std::span<const StrokeMesh> meshes, std::size
             *node = n;
             node++->copy = static_cast<float>(i);
         }
-        expand::Piece* piece = all.pieces.data() + starts[i].piece;
+        expand::Piece* piece = all.pieces.data() + (last_first ? all.pieces.size() - starts[i + 1].piece : starts[i].piece);
         for (expand::Piece p : meshes[i].pieces) {
             p.node += base;
             p.next += base;

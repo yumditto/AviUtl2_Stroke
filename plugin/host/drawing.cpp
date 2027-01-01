@@ -253,7 +253,7 @@ void compose(Drawing& d, LineCache& cache, const LineInput& line, const LookItem
         if (&own_line == &lines) whole.add_to(areas[i].bounds, areas[i].any, reach + over, p);
         else Hull(own_line).add_to(areas[i].bounds, areas[i].any, reach + over, p);
     });
-    merge_meshes(d.mesh, meshes, workers);
+    merge_meshes(d.mesh, meshes, workers, look.style.front_first());
     for (const Area& a : areas) {
         if (!a.any) continue;
         d.bounds = any ? joined(d.bounds, a.bounds) : a.bounds;

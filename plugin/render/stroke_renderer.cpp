@@ -36,7 +36,8 @@ struct MeshConstants {
     float sample_at[8][4];
     expand::DepthLook depth_look;
     float base_w, front_w, cover_band, cover_least;
-    float soft_blur, soft_inner, unused[2];
+    float soft_blur, soft_inner;
+    std::uint32_t trace, copy_step;
 };
 static_assert(sizeof(MeshConstants) == 272);
 static_assert(kRampOne == 524288);  // stroke_mesh.hlsl の ramp_color() と同じ
@@ -157,6 +158,9 @@ std::vector<CopyArea> copy_areas(const DrawParams& p, std::span<const Copy> copi
 
 // 1 回の命令で描くコピーの数。1 回の仕事が長すぎると Windows が GPU を止めるので、分けて送る (docs/PROJECT.md 8.3)
 constexpr std::size_t kCopiesPerDraw = 100;
+// 色が線に沿って変わるときは、画素ごとに線をたどるので、少なくする。「やわらか」の 1 画素は、重く数える (docs/s7-overlap.md)
+constexpr std::size_t kTracedPerDraw = 25;
+constexpr double kTracedWeight = 6.0;
 // 立体の線では、1 回の命令で描く部品の数
 constexpr std::size_t kPiecesPerDraw = 50000;
 // 「やわらか」の部品が塗る画素の数の見積もりを、初めから足していったもの (部品の数 + 1 個)。scale = 絵の細かさ、most = 1 つの部品が塗る上限
@@ -278,6 +282,10 @@ bool Renderer::ensure(ID3D11Device* device, std::wstring& error) {
     blend.RenderTarget[0] = {TRUE, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_BLEND_ONE,
                              D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL};
     if (SUCCEEDED(hr)) hr = device->CreateBlendState(&blend, &r.over_);
+    // 先に描いたものの下に重ねる (手前から順に描くとき)
+    blend.RenderTarget[0] = {TRUE, D3D11_BLEND_INV_DEST_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_INV_DEST_ALPHA,
+                             D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL};
+    if (SUCCEEDED(hr)) hr = device->CreateBlendState(&blend, &r.under_);
     blend.RenderTarget[0] = {TRUE, D3D11_BLEND_ONE, D3D11_BLEND_ONE, D3D11_BLEND_OP_MAX, D3D11_BLEND_ONE,
                              D3D11_BLEND_ONE, D3D11_BLEND_OP_MAX, D3D11_COLOR_WRITE_ENABLE_ALL};
     if (SUCCEEDED(hr)) hr = device->CreateBlendState(&blend, &r.densest_);
@@ -632,7 +640,7 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
     const SpaceMesh* const space = params.space;
     const std::vector<expand::Node>& nodes = space ? space->nodes : params.mesh->nodes;
     const std::vector<expand::Piece>& pieces = space ? space->pieces : params.mesh->pieces;
-    const bool soft = params.style.soft;
+    const bool soft = params.style.soft, front_first = params.style.front_first();
     const UINT vertices = soft ? expand::kSoftVertices : expand::kVerticesPerPiece;
     const int scale = std::clamp(params.scale, 1, 2);
     const int width = static_cast<int>(desc.Width) * scale, height = static_cast<int>(desc.Height) * scale;
@@ -642,8 +650,13 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
         const int tile = room - margin * 2;
         const int need_width = std::min(width + margin * 2, room), need_height = std::min(height + margin * 2, room);
         hr = soft ? ensure_soft_surface(need_width, need_height) : ensure_surface(need_width, need_height, report.note);
-        const Copy one;
-        const std::span<const Copy> copies = params.copies.empty() ? std::span(&one, 1) : params.copies.first(std::min(params.copies.size(), kMaxCopies));
+        std::vector<Copy> copies{Copy{}};
+        if (!params.copies.empty()) copies.assign(params.copies.begin(), params.copies.begin() + static_cast<std::ptrdiff_t>(std::min(params.copies.size(), kMaxCopies)));
+        for (std::size_t i = 0; params.style.trace && i < copies.size(); ++i) {
+            expand::ColorLook own = params.color;
+            own.offset += copies[i].shift;
+            copies[i].jumps = i > 0 && copies[i].shift == copies[i - 1].shift ? copies[i - 1].jumps : color_jumps(*params.ramp, own);
+        }
         if (SUCCEEDED(hr)) hr = fill(nodes_, nodes.data(), nodes.size(), sizeof(expand::Node));
         if (SUCCEEDED(hr)) hr = fill(pieces_, pieces.data(), pieces.size(), sizeof(expand::Piece));
         if (SUCCEEDED(hr) && space) hr = fill(places_, space->places.data(), space->places.size(), sizeof(expand::Place));
@@ -668,8 +681,9 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
         // 同じ形のコピーを何本ずつ描くか
         double largest = 1.0;
         for (const Copy& c : copies) largest = std::max(largest, static_cast<double>(c.scale) * c.scale * std::max(c.width, 1.0f));
-        std::size_t copies_per_draw = kCopiesPerDraw;
-        if (soft && !params.separate) copies_per_draw = static_cast<std::size_t>(std::clamp(pixels_per_draw / std::max(loads.back() * largest, 1.0), 1.0, static_cast<double>(kCopiesPerDraw)));
+        std::size_t copies_per_draw = params.style.trace ? kTracedPerDraw : kCopiesPerDraw;
+        const double most_pixels = pixels_per_draw / (params.style.trace ? kTracedWeight : 1.0);
+        if (soft && !params.separate) copies_per_draw = static_cast<std::size_t>(std::clamp(most_pixels / std::max(loads.back() * largest, 1.0), 1.0, static_cast<double>(copies_per_draw)));
         ctx->RSSetState(raster_.Get());
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         for (int top = 0; top < height && SUCCEEDED(hr); top += tile) {
@@ -707,6 +721,8 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                 m.look = look_of(params.style, (soft ? expand::kSoftEdge : best_soft(samples_)) / s);
                 m.soft_blur = params.soft.blur;
                 m.soft_inner = std::clamp(params.soft.inner, 0.0f, 1.0f);
+                m.trace = params.style.trace ? 1 : 0;
+                m.copy_step = front_first ? 0xffffffffu : 1u;
                 m.samples = static_cast<std::uint32_t>(samples_);
                 for (int i = 0; samples_ > 1 && i < samples_; ++i) {
                     const int* const at = samples_ == 8 ? kPattern8[i] : kPattern4[i];
@@ -726,7 +742,7 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                 ctx->OMSetDepthStencilState((soft ? no_depth_ : newer_copy_).Get(), 0);
                 // 1 本だけなら、縁の帯どうしが重なる所 (交差・角・曲線のつなぎ目) は濃い方を残す。
                 // コピーがあるときは、コピーどうしを重ねるので、そこだけわずかに濃くなる (docs/s4-dash-repeater.md)
-                ctx->OMSetBlendState((soft || copies.size() > 1 ? over_ : densest_).Get(), nullptr, 0xFFFFFFFFu);
+                ctx->OMSetBlendState((front_first ? under_ : soft || copies.size() > 1 ? over_ : densest_).Get(), nullptr, 0xFFFFFFFFu);
                 const D3D11_VIEWPORT area{0.0f, 0.0f, static_cast<float>(x1 - x0), static_cast<float>(y1 - y0), 0.0f, 1.0f};
                 ctx->RSSetViewports(1, &area);
                 ID3D11ShaderResourceView* const lists[6] = {nodes_.view.Get(), pieces_.view.Get(), copies_.view.Get(), nullptr, places_.view.Get(), ranks_.view.Get()};
@@ -736,11 +752,11 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                 ctx->PSSetShader((soft ? soft_ps_ : mesh_ps_).Get(), nullptr, 0);
                 ctx->PSSetConstantBuffers(0, 1, mesh_constants_.GetAddressOf());
                 ctx->PSSetShaderResources(3, 1, ramp_.view.GetAddressOf());
-                if (soft) ctx->PSSetShaderResources(0, 1, nodes_.view.GetAddressOf());  // とがった角の向こうの線を見る
+                if (soft || params.style.trace) ctx->PSSetShaderResources(0, 1, nodes_.view.GetAddressOf());  // とがった角の向こうの線や、色のために線の先を見る
                 // 立体の線。濃さ 1 の中身は、手前のもので上書きする。残り (縁の帯と、半透明のもの) は space_mesh.hpp の Overlap を見る
                 for (std::size_t from = 0; space && from < pieces.size() && SUCCEEDED(hr);) {
                     const bool solid = from < space->solid;
-                    const std::size_t count = draw_count(loads, from, std::min((solid ? space->solid : pieces.size()) - from, kPiecesPerDraw), pixels_per_draw);
+                    const std::size_t count = draw_count(loads, from, std::min((solid ? space->solid : pieces.size()) - from, kPiecesPerDraw), most_pixels);
                     m.first_piece = static_cast<std::uint32_t>(from);
                     m.depth_look = solid ? space->solid_depth : space->soft_depth;
                     m.base_w = space->base_w;
@@ -756,22 +772,24 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                     if (pieces.size() > kPiecesPerDraw || (soft && count < pieces.size())) ctx->Flush();
                     from += count;
                 }
-                for (std::size_t from = begin; !space && from < end && SUCCEEDED(hr); from += copies_per_draw) {
-                    const std::size_t to = std::min(from + copies_per_draw, end);
+                for (std::size_t done = 0; !space && done < end - begin && SUCCEEDED(hr); done += copies_per_draw) {
+                    const std::size_t some = std::min(copies_per_draw, end - begin - done), from = front_first ? end - done - some : begin + done, to = from + some;
                     std::size_t first = 0, count = pieces.size();
                     if (params.separate && !areas.empty()) {
-                        count = 0;
+                        first = pieces.size();
+                        std::size_t past = 0;
                         for (std::size_t i = from; i < to; ++i) {
                             if (areas[i].count == 0) continue;
-                            if (count == 0) first = areas[i].first;
-                            count = areas[i].first + areas[i].count - first;
+                            first = std::min<std::size_t>(first, areas[i].first);
+                            past = std::max<std::size_t>(past, areas[i].first + areas[i].count);
                         }
+                        count = past > first ? past - first : 0;
                     }
                     if (count == 0) continue;
-                    m.first_copy = params.separate ? 0 : static_cast<std::uint32_t>(from);
+                    m.first_copy = params.separate ? 0 : static_cast<std::uint32_t>(front_first ? to - 1 : from);
                     const std::size_t instances = params.separate ? 1 : to - from, last = first + count;
                     while (first < last && SUCCEEDED(hr)) {
-                        const std::size_t part = instances > 1 ? last - first : draw_count(loads, first, last - first, pixels_per_draw / largest);
+                        const std::size_t part = instances > 1 ? last - first : draw_count(loads, first, last - first, most_pixels / largest);
                         m.first_piece = static_cast<std::uint32_t>(first);
                         hr = set_constants(mesh_constants_.Get(), &m, sizeof(m));
                         if (FAILED(hr)) break;

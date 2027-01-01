@@ -17,7 +17,8 @@ struct Node {
     float at_beyond;            // 線の端の、丸や四角の中での、色の位置の増え方 (1px あたり)
     float fade;                 // 濃さに掛ける値
     float copy;                 // コピーの番号 (コピーごとに形が違うとき。同じ形を並べるときは 0)
-    // 「やわらか」(soft_shape.hlsl) では、z = 線の初めからの長さ、slope_in = 継ぎ目で分け合う幅の上限 (fold)。
+    // 色が線に沿って変わるとき (stroke_touch.hlsl) は、z = 線の初めからの長さ
+    // 「やわらか」(soft_shape.hlsl) では、いつも z = 線の初めからの長さ、slope_in = 継ぎ目で分け合う幅の上限 (fold)。
     // とがった角では、slope_in・slope_out = 角の手前と先の、まっすぐな所の長さ、at_beyond = その先で重なりを許し始める長さ
 };
 
@@ -25,12 +26,12 @@ struct Node {
 struct Piece {
     uint kind;                  // 下から 8 ビットずつ、PIECE_…・始まりの向き・終わりの向き (REF_…)・PIECE_SOFT など
     uint node;                  // 点の番号
-    uint next;                  // PIECE_BODY: 次の点の番号
+    uint next;                  // PIECE_BODY: 次の点の番号。ほかは、色のために線をたどってよい、最後の点の番号 (stroke_touch.hlsl)
     float sweep;                // PIECE_ARC: 回る角度 (ラジアン。符号つき)。PIECE_SQUARE: 0 なら切り落とし
-    uint first, count;          // PIECE_ARC: 何番目の刻みから・全部でいくつか
+    uint first, count;          // PIECE_ARC: 何番目の刻みから・全部でいくつか。PIECE_BODY: count = 線をたどってよい点の数
     uint clip_start, clip_end;  // 線の始まり・終わりの面で切るとき、その点の番号 + 1 (0 = 切らない)
     // 「やわらか」では、clip_start・clip_end = 近くのとがった角 (手前の角・閉じ目の角) の点の番号 + 1。0 = 無い。
-    // その角の向こうの線は、そこから番号の小さい方へ first 個・count 個の区間
+    // その角の向こうの線は、そこから番号の小さい方へ first 個・count 個の区間。sweep = 点 next から番号の小さい方へ、線をたどってよい点の数
 };
 
 #define PIECE_BODY 0u    // 点から次の点まで
@@ -43,6 +44,9 @@ struct Piece {
 #define PIECE_SOFT 0x01000000u    // 帯 (無ければ中身)
 #define PIECE_SECOND 0x02000000u  // 帯の後ろ半分 (扇の外側の 2〜4 番目)
 #define PIECE_HARD_CLIP 0x04000000u  // 端の面で、帯なしで切る (四角い端で、はみ出した所を除く)
+
+// 「くっきり」の部品の点 node から、線の先へたどってよい点の数 (stroke_touch.hlsl)。閉じた線では、閉じ目の先へ少し続いている
+STROKE_FN uint trail_count(Piece p) { return (p.kind & 255u) == PIECE_BODY ? p.count : p.next - p.node; }
 
 // 点から縁へ向かう向きの選び方
 #define REF_OUT 1u      // 出る向きを使う (無ければ入る向き)

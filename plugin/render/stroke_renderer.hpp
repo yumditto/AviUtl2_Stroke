@@ -31,7 +31,7 @@ struct Copy {
     float scale = 1;  // turn の拡大率
     float hue = 0;    // 色相をずらす量 (1 = 1 周)
     float shift = 0;  // 色の位置をずらす量 (ColorLook::offset に足す)
-    float unused = 0;
+    std::uint32_t jumps = 0;  // color_jumps()。Renderer が入れる
 };
 static_assert(sizeof(Copy) == 48);
 inline constexpr std::size_t kMaxCopies = 65535;  // 深度で見分けられる数
@@ -127,7 +127,7 @@ private:
     ComPtr<ID3D11Buffer> mesh_constants_, resolve_constants_;
     ComPtr<ID3D11RasterizerState> raster_;
     ComPtr<ID3D11DepthStencilState> newer_copy_, behind_, no_depth_;
-    ComPtr<ID3D11BlendState> over_, densest_;
+    ComPtr<ID3D11BlendState> over_, under_, densest_;
     ComPtr<ID3D11Query> disjoint_, begin_, end_;
     List nodes_, pieces_, copies_, ramp_, places_, ranks_;
     std::uint64_t ramp_id_ = 0;  // ramp_ に入っている表の番号

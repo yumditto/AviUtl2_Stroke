@@ -97,7 +97,8 @@ private:
 };
 
 // コピーごとの部品を 1 つの並びにまとめ、点にコピーの番号 (meshes の何番目か) を付ける。
-// all の中身は捨てるが、場所は使い回す (大きな場所を毎回取り直すと遅い)。workers = 使うスレッドの数
-void merge_meshes(StrokeMesh& all, std::span<const StrokeMesh> meshes, std::size_t workers = 1);
+// all の中身は捨てるが、場所は使い回す (大きな場所を毎回取り直すと遅い)。workers = 使うスレッドの数。
+// last_first なら、後のコピーの部品を先に並べる (StrokeStyle::front_first())
+void merge_meshes(StrokeMesh& all, std::span<const StrokeMesh> meshes, std::size_t workers = 1, bool last_first = false);
 
 }  // namespace stroke

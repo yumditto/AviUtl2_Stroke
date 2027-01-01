@@ -102,6 +102,7 @@ Look LookItems::read(const Values& v) const {
         l.fade_far = std::max(v(space.fade_far_item), 0.0);
         l.ribbon.solid = l.facing == Facing::Ribbon;
     }
+    l.style.trace = color_basis_item.value <= static_cast<int>(Basis::Visible) && !single_color(gradient());  // 「破線 1 つずつ」は、粒の端から端まで色を変える
     l.deform = deform.read(v, with_space_);
     l.half = std::max(static_cast<double>(l.style.width), 0.0) * 0.5;
     l.wide = widest(l.layout.width);

@@ -1,4 +1,5 @@
 // 描き方「やわらか」(docs/s7-soft-deform.md)。1 区間を台形 1 枚で覆い、画素ごとに濃さを決めて、線の初めから順に重ねる (soft_shape.hlsl)
+// 色が線に沿って変わるとき (trace) は、線が逆に並んでいて、終わりの方から先に、先に描いたものの下へ重ねていく (docs/s7-overlap.md)
 // 深度も MSAA も使わない。色と濃さはリニア・乗算済みα で重ねていき、本体の画像の値へ直すのは stroke_resolve.hlsl の pssoft
 // 設定 (Draw)・点や部品の並び・色の表は stroke_mesh.hlsl と同じ。look.soft には、縁をなめらかにする幅の半分 (px) が入っている
 
@@ -17,6 +18,7 @@ struct SoftVarying {
     nointerpolation float4 colors : COLORS;    // 点 a・点 b の色の位置と、線の端の先での増え方
     nointerpolation float3 copy : COPY;        // コピーの不透明度・色相・色の位置
     nointerpolation float2 size : SIZE;        // 太さを変えたコピーの、太さの倍率と拡大率 (Copy::width・scale)
+    nointerpolation uint3 trail : TRAIL;       // Trail::first・count と、Copy::jumps
     nointerpolation float3 along : ALONG;      // SoftLine::along と kind (整数)
 };
 
@@ -32,6 +34,7 @@ SoftVarying packed(Piece piece, SoftLine l, Node a, Node b, Copy copy, float2 p)
     o.corners = uint4(piece.clip_start, piece.first, piece.clip_end, piece.count);
     o.copy = float3(copy.opacity, copy.hue, copy.shift);
     o.size = float2(1.0, 1.0);
+    o.trail = trail_of(piece.next, uint(piece.sweep), 0xffffffffu, copy);  // 線は逆に並んでいるので、番号の小さい方へたどる
     o.along = float3(l.along, float(l.kind));
     o.position = float4(0.0, 0.0, 0.0, 1.0);
     return o;
@@ -59,7 +62,7 @@ SoftLine unpacked(SoftVarying v) {
 SoftVarying vssoft(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     const Piece piece = pieces[vertex / SOFT_VERTICES + first_piece];
     Node a = nodes[piece.node], b = nodes[piece.next];
-    const Copy copy = copies[instance + first_copy + uint(a.copy)];
+    const Copy copy = copies[first_copy + instance * copy_step + uint(a.copy)];
     if (copy.width != 1.0 || copy.scale != 1.0) {
         const float fold_a = a.slope_in, fold_b = b.slope_in;
         a = copied_node(a, copy.width, copy.scale);
@@ -174,7 +177,15 @@ float4 pssoft(SoftVarying v) : SV_Target {
     float at = v.at.z;
     if (color.basis == COLOR_ALONG) at = lerp(v.colors.x, v.colors.y, s.beyond) + v.colors.z * s.past_a + v.colors.w * s.past_b;
     at = saturate(at);
-    const float4 c = line_color(at, length(float2(ddx(at), ddy(at))), v.copy.y, v.copy.z);
+    const float2 dx = ddx(v.at.xy), dy = ddy(v.at.xy);
+    const float wide = length(float2(ddx(at), ddy(at)));
+    float4 c = 0.0;
+    [branch] if (trace == 0u) {
+        c = line_color(at, wide, v.copy.y, v.copy.z);
+    } else if (layers.y > layers.x && s.share > 0.0) {
+        const Trail trail = {v.trail.xy, 0xffffffffu};
+        c = touch_color(soft_touch(nodes, trail, 1.0 - s.beyond, v.at.xy, touch_size(v.size.x, v.size.y), soft_blur), dx, dy, v.copy, v.trail.z);
+    }
     const float whole = soft_inner * v.copy.x * c.a;
     const float alpha = whole > 0.0 ? soft_alpha(s.share, whole, layers.x, layers.y) : 0.0;
     float3 rgb = c.rgb / max(c.a, 1e-6) * color.glow;

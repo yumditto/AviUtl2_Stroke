@@ -114,7 +114,7 @@ SpacePart build_space_part(const std::vector<SpaceLine>& lines, const StrokeStyl
     builder.base_w = frame.base_w;
     builder.depth_zoom = frame.zoom;
     builder.section_length = frame.section;
-    for (const SpaceLine& line : lines) builder.add(line);
+    builder.add_all(lines);
     part.nodes = std::move(builder.mesh.nodes);
     part.places = std::move(builder.places);
     part.pieces = builder.take_pieces();
@@ -135,7 +135,7 @@ void SpaceMesh::clear() {
     bounds = {};
 }
 
-// 描く順のまとまり。Overlap::Layers と Solid では奥から
+// 描く順のまとまり。Overlap::Layers と Solid では奥から (「やわらか」の StrokeStyle::front_first() では手前から)
 struct Block {
     double nearness = 0;
     std::size_t part = 0;
@@ -210,7 +210,7 @@ void arrange(SpaceMesh& all, std::span<SpacePart> parts, const StrokeStyle& styl
             traits[i].push_back({density(p, part.nodes), is_solid(p, part.nodes), two_bands(p)});
             reach[p.node] = std::max(reach[p.node], static_cast<float>(reach_of(p, style)));
             p.node += base;
-            p.next = is_body(p) ? p.next + base : p.node;
+            p.next = is_body(p) || style.trace ? p.next + base : p.node;
             if (p.clip_start) p.clip_start += base;
             if (p.clip_end) p.clip_end += base;
         }
@@ -266,7 +266,9 @@ void arrange(SpaceMesh& all, std::span<SpacePart> parts, const StrokeStyle& styl
     all.solid_depth = nearest;
 
     std::vector<Block> blocks;
-    for (std::size_t i = 0; i < parts.size(); ++i) {
+    const bool front_first = style.front_first();
+    for (std::size_t k = 0; k < parts.size(); ++k) {
+        const std::size_t i = front_first ? parts.size() - 1 - k : k;
         const uint count = static_cast<uint>(parts[i].pieces.size());
         if (count == 0) continue;
         // 同じ面の上のコピーは、コピーの順に重ねる
@@ -278,11 +280,12 @@ void arrange(SpaceMesh& all, std::span<SpacePart> parts, const StrokeStyle& styl
         if (style.soft) {
             for (Block& b : blocks) b.nearness = std::round(b.nearness * base_w * 1e6);
         }
-        std::stable_sort(blocks.begin(), blocks.end(), [](const Block& a, const Block& b) { return a.nearness < b.nearness; });
+        std::stable_sort(blocks.begin(), blocks.end(), [&](const Block& a, const Block& b) { return front_first ? a.nearness > b.nearness : a.nearness < b.nearness; });
     }
 
     if (style.soft) {
-        // 深度は使わず、奥から順に重ねる。まとまりの中は線の順で、奥へ向かうまとまりだけ、逆の順
+        // 深度は使わず、奥から順に重ねる。まとまりの中は線の順で、奥へ向かうまとまりだけ、逆の順。
+        // front_first なら、線が逆に並んでいて、手前から順に描く。どちらも、奥行きが変わらないまとまりでは、並んでいる順のまま
         all.solid = 0;
         all.ranks.clear();
         all.pieces.resize(total);
@@ -296,7 +299,8 @@ void arrange(SpaceMesh& all, std::span<SpacePart> parts, const StrokeStyle& styl
             const SpacePart& part = parts[b.part];
             const Piece* const from = part.pieces.data() + b.first;
             const uint base = static_cast<uint>(first_node[b.part]);
-            const bool away = !flat && part.places[from[b.count - 1].next - base].w > part.places[from[0].node - base].w;
+            const float start = part.places[from[0].node - base].w, end = part.places[from[b.count - 1].next - base].w;
+            const bool away = !flat && (front_first ? end < start : end > start);
             for (uint i = 0; i < b.count; ++i) all.pieces[b.piece + i] = from[away ? b.count - 1 - i : i];
         });
         if (!flat) cut_apart(all.pieces, parts, blocks);

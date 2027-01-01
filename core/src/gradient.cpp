@@ -6,6 +6,7 @@
 #include <numbers>
 
 #include "stroke/color.hpp"
+#include "stroke/stroke_touch.hpp"
 
 namespace stroke {
 
@@ -181,6 +182,14 @@ private:
 
 Rgba color_at(const Gradient& gradient, double t) { return Steps(gradient).at(t); }
 
+bool single_color(const Gradient& gradient) {
+    const int count = std::clamp(gradient.count, 1, kMaxColors);
+    return std::all_of(gradient.stops.begin(), gradient.stops.begin() + count, [&](ColorStop s) {
+        s.at = gradient.stops[0].at;
+        return s == gradient.stops[0];
+    });
+}
+
 Ramp make_ramp(const Gradient& gradient) {
     static std::atomic<std::uint64_t> next{1};
     Ramp ramp;
@@ -231,6 +240,22 @@ Rgba ramp_color(const Ramp& ramp, const expand::ColorLook& look, float at, float
         out[k] = (static_cast<float>(whole(b) - whole(a)) + part(b) - part(a)) / cells / static_cast<float>(kRampOne);
     }
     return {out[0], out[1], out[2], out[3]};
+}
+
+std::uint32_t color_jumps(const Ramp& ramp, const expand::ColorLook& look) {
+    constexpr float kSame = 0.02f;
+    const Rgba start = ramp_color(ramp, look, 0, 0), end = ramp_color(ramp, look, 1, 0);
+    const auto apart = [](float x, float y) { return std::abs(expand::srgb_from(x) - expand::srgb_from(y)) > kSame; };
+    std::uint32_t jumps = end.a >= start.a - kSame ? expand::kJumpEnds : 0;
+    if (apart(start.r, end.r) || apart(start.g, end.g) || apart(start.b, end.b) || apart(start.a, end.a)) {
+        if (jumps) jumps |= expand::kJumpStops;
+        if (end.a > start.a + kSame) jumps |= expand::kJumpFallsAtSeam;
+    }
+    expand::ColorLook once = look;
+    once.repeat = 1;
+    once.offset = 0;
+    if (!look.mirror && ramp_color(ramp, once, 1, 0).a > ramp_color(ramp, once, 0, 0).a + kSame) jumps |= expand::kJumpFallsAtTurn;
+    return jumps;
 }
 
 Rgba turned_hue(const Rgba& c, float degrees) {

@@ -3,10 +3,11 @@
 # 元: yumditto/AviUtl2_Element3D plugin/render/shaders.cmake (024efc0)。一覧と名前を変え、core と共用のファイルを読めるようにした
 
 # shaders/ の .hlsl。#include されるだけのものも入れる
-# stroke_expand・stroke_color・soft_shape は core の C++ と共用なので、core/include/stroke/ にある
+# stroke_expand・stroke_color・stroke_touch・soft_shape は core の C++ と共用なので、core/include/stroke/ にある
 set(_shader_files
   stroke_expand
   stroke_color
+  stroke_touch
   soft_shape
   stroke_alpha
   stroke_mesh

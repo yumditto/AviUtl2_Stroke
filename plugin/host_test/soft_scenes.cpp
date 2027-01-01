@@ -158,7 +158,7 @@ void shapes(FakeHost& host, Panel& p) {
 }
 
 void colors(FakeHost& host, Panel& p) {
-    // 線に沿った色は、「くっきり」の芯の色と同じ
+    // 線に沿った色は、ぼかしが 0 に近ければ、「くっきり」の芯の色と同じ
     p.reset();
     p.track(L"太さ") = 40;
     p.rainbow();
@@ -166,6 +166,8 @@ void colors(FakeHost& host, Panel& p) {
     p.select(L"描き方") = kSoft;
     Frame soft = host.render();
     save(soft, L"111_soft_rainbow.png");
+    p.track(L"やわらか::ぼかし") = 1;
+    soft = host.render();
     double worst = 0;
     for (const FlatContour& line : flatten(to_path(PathData{}), 0.1, 20)) {
         for (const FlatPoint& q : line.points) {

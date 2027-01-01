@@ -24,12 +24,16 @@ struct StrokeStyle {
     // 描き方「やわらか」(docs/s7-soft-deform.md)。部品は 1 区間に 1 つで、線の初めから順に並ぶ。端と角は、いつも丸い
     bool soft = false;
     float soft_blur = 1;  // ぼかし (0〜1)。ぼけているほど、見えない細かさを省ける
+    // 色が線に沿って変わる (stroke_touch.hlsl)。画素から線をたどれるように、点と部品に番号と長さを入れる。
+    // 「やわらか」では、線を終わりから初めへ逆に並べ、後の線が上に来るように、手前から順に描く (docs/s7-overlap.md)
+    bool trace = false;
+    bool front_first() const { return soft && trace; }
 };
 
 struct StrokeMesh {
     std::vector<expand::Node> nodes;
     // 描く順番に並んでいる (先に描いたものが手前)。線の終わりの方が先で、「後から描いた線が上」になる。
-    // 前半が中身、後半が縁の帯。「やわらか」では、後のものが手前
+    // 前半が中身、後半が縁の帯。「やわらか」では、後のものが手前 (StrokeStyle::front_first() なら、先のものが手前)
     std::vector<expand::Piece> pieces;
     Bounds bounds;  // 全部の部品が入る範囲。部品が無ければ大きさ 0
 };
