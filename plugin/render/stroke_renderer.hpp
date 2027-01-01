@@ -76,6 +76,7 @@ struct DrawParams {
 struct DrawReport {
     int samples = 0;                // MSAA の点の数
     int draws = 0;  // 線を描く命令の数
+    int marks = 0;  // もう透けていない画素を省いた回数 (Renderer::mark_every)
     int tiles = 0, drawn_tiles = 0; // 分けた数と、線があって描いた数
     std::uint64_t memory = 0;       // 描くための画像の大きさ (バイト)
     double gpu_ms = -1;             // 測れなければ負
@@ -100,6 +101,8 @@ public:
     int max_tile = 2048;
     // 「やわらか」で、1 回の命令で塗る画素の数の目安。深度で省けないので、太い線を重ねると、同じ画素を何度も塗る。テストで小さくする
     double pixels_per_draw = 5e8;
+    // 手前から順に描く「やわらか」では、絵の広さのこの倍を塗るたびに、もう透けていない画素を省く (mark_covered())。テストでは、大きくして省かないようにもする
+    double mark_every = 1.5;
 
 private:
     template <typename T>
@@ -114,7 +117,8 @@ private:
 
     bool ensure(ID3D11Device* device, std::wstring& error);
     HRESULT ensure_surface(int width, int height, std::wstring& note);
-    HRESULT ensure_soft_surface(int width, int height);
+    HRESULT ensure_soft_surface(int width, int height, bool front_first);
+    void mark_covered(int width, int height);
     HRESULT draw_depth(const SpaceMesh& space, const DrawParams& params, int width, int height);
     HRESULT fill(List& list, const void* data, std::size_t count, std::size_t stride);
     HRESULT set_constants(ID3D11Buffer* buffer, const void* data, std::size_t size);
@@ -123,7 +127,7 @@ private:
     ComPtr<ID3D11DeviceContext1> context_;
     ComPtr<ID3DDeviceContextState> state_;  // 自前の状態
     ComPtr<ID3D11VertexShader> mesh_vs_, space_vs_, cover_vs_, soft_vs_, soft_space_vs_, resolve_vs_, alpha_vs_;
-    ComPtr<ID3D11PixelShader> mesh_ps_, cover_ps_, soft_ps_, soft_cover_ps_, resolve_ps_, mix_ps_, soft_resolve_ps_, soft_mix_ps_, alpha_ps_;
+    ComPtr<ID3D11PixelShader> mesh_ps_, cover_ps_, soft_ps_, soft_cover_ps_, resolve_ps_, mix_ps_, soft_resolve_ps_, soft_mix_ps_, covered_ps_, alpha_ps_;
     ComPtr<ID3D11Buffer> mesh_constants_, resolve_constants_;
     ComPtr<ID3D11RasterizerState> raster_;
     ComPtr<ID3D11DepthStencilState> newer_copy_, behind_, no_depth_;
@@ -141,6 +145,7 @@ private:
     // 「やわらか」の描き込み先 (1 画素に 1 点)。使い回す
     ComPtr<ID3D11RenderTargetView> soft_color_;
     ComPtr<ID3D11ShaderResourceView> soft_color_view_;
+    ComPtr<ID3D11DepthStencilView> soft_covered_;  // 手前から順に描くときの、もう塗らなくてよい画素の印
     int soft_width_ = 0, soft_height_ = 0;
 
     // 元の画像の写しと、その不透明度。足りなくなったら大きくする

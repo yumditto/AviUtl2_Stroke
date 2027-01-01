@@ -101,6 +101,11 @@ float4 line_at(int2 p, bool soft) {
 float4 psmain(float4 position : SV_Position) : SV_Target { return line_at(int2(position.xy), false); }
 float4 pssoft(float4 position : SV_Position) : SV_Target { return line_at(int2(position.xy), true); }
 
+// 手前から順に描く「やわらか」で、もう透けていない画素に、深度で印を付ける。その下に重ねても何も変わらないので、次からは塗らない (docs/s7-overlap.md)
+void pscovered(float4 position : SV_Position) {
+    if (soft_source.Load(int3(position.xy, 0)).a < 0.9995) discard;
+}
+
 float4 image_at(int2 p) {
     p -= image_place;
     return any(p < 0) || any(p >= image_size) ? float4(0.0, 0.0, 0.0, 0.0) : image.Load(int3(p, 0));

@@ -406,5 +406,6 @@ void soft_scenes(FakeHost& host);
 // S7 の場面 (変形)。deform_scenes.cpp
 void deform_scenes(FakeHost& host);
 void overlap_scenes(FakeHost& host);
+void overlap_cost(FakeHost& host);
 
 }  // namespace stroke::host_test

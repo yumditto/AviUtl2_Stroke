@@ -28,6 +28,8 @@ struct StrokeStyle {
     // 「やわらか」では、線を終わりから初めへ逆に並べ、後の線が上に来るように、手前から順に描く (docs/s7-overlap.md)
     bool trace = false;
     bool front_first() const { return soft && trace; }
+    float loose = 1;  // front_first() の線で、点を減らしてよい度合い (1〜kMostLoose)。コピーが多くて重いときに上げる (docs/s7-overlap.md)
+    static constexpr float kMostLoose = 5;
 };
 
 struct StrokeMesh {

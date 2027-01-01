@@ -1,5 +1,6 @@
 // 場面: 線が自分と重なる所の色 (docs/s7-overlap.md)
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <numbers>
@@ -178,6 +179,63 @@ void overlap_scenes(FakeHost& host) {
         start(scenes[0], soft);  // ペン「平」
         p.select(L"ペン") = 1;
         shoot(L"wave_flat", soft);
+    }
+}
+
+// たくさん重ねた「やわらか」の重さの目安 (CPU で描くので、実機の重さではない)。実機の I5 (docs/s7-check.md) の、縦横半分の場面
+void overlap_cost(FakeHost& host) {
+    Panel p{host};
+    // もう透けていない画素を省いても、同じ絵になる (同じ形のコピー・形の違うコピー・立体ではない 1 本)
+    {
+        render::Renderer renderer;
+        render::DrawReport report;
+        Gradient colors;
+        colors.stops[0] = {0.0f, 255, 60, 40};
+        colors.stops[1] = {0.5f, 60, 255, 90};
+        colors.stops[2] = {1.0f, 80, 80, 255};
+        colors.count = 3;
+        const Ramp ramp = make_ramp(colors);
+        StrokeStyle style;
+        style.width = 120;
+        style.soft = style.trace = true;
+        style.soft_blur = 0.5f;
+        const StrokeMesh one = build_mesh(lay_out(flatten(to_path(wave(0.3f)), 0.1, 60), {}, 60, 0.1), style, 0.1);
+        std::vector<render::Copy> copies(30);
+        for (std::size_t i = 0; i < copies.size(); ++i) copies[i].move[1] = static_cast<float>(i) * 6;
+        StrokeMesh each;
+        merge_meshes(each, std::vector<StrokeMesh>(copies.size(), one), 1, true);
+        for (const bool separate : {false, true}) {
+            render::DrawParams params;
+            params.ramp = &ramp;
+            params.style = style;
+            params.soft.blur = 0.5f;
+            params.copies = copies;
+            params.separate = separate;
+            renderer.mark_every = 1e9;
+            const Frame all = render_direct(host, renderer, separate ? each : one, params, report);
+            const int none = report.marks;
+            renderer.mark_every = 0.2;
+            const Frame some = render_direct(host, renderer, separate ? each : one, params, report);
+            const Difference d = differ(all, some);
+            std::printf("見えない画素を省く (%s): %d 回、違い 最大 %.4f\n", separate ? "形の違うコピー" : "同じ形のコピー", report.marks, static_cast<double>(d.worst));
+            check(all.ok && some.ok && none == 0 && report.marks > 3 && d.worst < 0.03f, "見えない画素を省くと、絵が変わる (%d 回、最大 %.4f)", report.marks, static_cast<double>(d.worst));
+        }
+    }
+    for (const int soft : {100, 30}) {
+        p.reset();
+        host.data(0) = wave(0.35f);
+        p.rainbow();
+        p.track(L"太さ") = 100;
+        p.select(L"描き方") = 1;
+        p.track(L"やわらか::ぼかし") = soft;
+        host.render();  // シェーダを作る時間を除く
+        p.track(L"リピーター::数") = 100;
+        p.track(L"リピーター::平行") = 2.5;
+        const auto from = std::chrono::steady_clock::now();
+        const Frame f = host.render();
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+        save(f, (L"131_overlap_copies_soft" + std::to_wstring(soft) + L".png").c_str(), 960, 540);
+        std::printf("太さ 100 を 100 本 (ぼかし %d): %.0f ms\n", soft, ms);
     }
 }
 

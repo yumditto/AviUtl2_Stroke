@@ -204,6 +204,7 @@ void compose(Drawing& d, LineCache& cache, const LineInput& line, const LookItem
         return;
     }
 
+    d.style.loose = std::clamp(static_cast<float>(places.size()) / 8.0f, 1.0f, StrokeStyle::kMostLoose);
     double scale = 1, width = 1, shift = 0;
     for (const CopyPlace& p : places) {
         d.copies.push_back(gpu_copy(p));
@@ -247,7 +248,9 @@ void compose(Drawing& d, LineCache& cache, const LineInput& line, const LookItem
         const Look& by = own.look(i);
         std::vector<FlatContour> room;
         const std::vector<FlatContour>& own_line = own.at(i, room);
-        meshes[i] = build_mesh(lay_out(own_line, by.layout, by.half, fine), by.style, fine);
+        StrokeStyle style = by.style;
+        style.loose = d.style.loose;
+        meshes[i] = build_mesh(lay_out(own_line, by.layout, by.half, fine), style, fine);
         const double reach = std::max(by.half * by.wide * widest_point(own_line), 0.5);
         const double over = meshes[i].pieces.empty() ? 0.0 : overhang(line_bounds(own_line, reach), meshes[i].bounds);
         if (&own_line == &lines) whole.add_to(areas[i].bounds, areas[i].any, reach + over, p);

@@ -457,27 +457,38 @@ private:
                 if (closed && (k == 0 || k + 1 == n)) marks[0] = marks[n - 1] = 1;
             }
         }
-        if (std::find(marks.begin(), marks.end(), 1) == marks.end()) return;
+        // 色が線に沿って変わるときは、重いので、なめらかな所の点も減らす。「平行」のコピーでは、一番外の線に合わせて、必要な数の何倍もの点がある。
+        // 立体の線では、コピーどうしが同じ所で切れるように、減らさない (cuts_at())
+        const bool thin = !kSpace && style_.front_first();
+        if (!thin && std::find(marks.begin(), marks.end(), 1) == marks.end()) return;
         for (std::size_t i = 0; i < n; ++i) pts[i].corner = pts[i].corner || marks[i];
         std::vector<P> out{pts[0]};
         for (std::size_t a = 0; a + 1 < n;) {
             std::size_t b = a + 1;
-            while (b + 1 < n && marks[b] && b - a < 64 && fits(pts, a, b + 1)) ++b;
+            double most = turn(pts[a].out, pts[b].in);
+            const double radius = pts[a].radius(), slack = soft_slack(radius), least = thin_slack(radius);
+            const auto smooth = [&] {  // path.cpp の Builder と同じ決め方
+                most = std::max(most, turn(pts[a].out, pts[b + 1].in));
+                return thin && !pts[b].corner && most < 0.35 && ((pts[b + 1].s - pts[a].s) * most + radius * most * most) / 8.0 <= least && fits(pts, a, b + 1, std::min(least, slack));
+            };
+            while (b + 1 < n && b - a < 64 && (marks[b] ? fits(pts, a, b + 1, slack) : smooth())) ++b;
             out.push_back(pts[b]);
             a = b;
         }
         pts = std::move(out);
     }
 
-    // 「やわらか」で、形のずれが見えない範囲 (px)
+    // 「やわらか」で、形のずれが見えない範囲 (px)。ぼけの幅の 1%
     double soft_slack(double radius) const {
         const double blur = std::isfinite(style_.soft_blur) ? std::clamp(static_cast<double>(style_.soft_blur), 0.0, 1.0) : 1.0;
         return std::max(tolerance_ * 0.5, radius * blur * 0.01);
     }
-    // a と b の間の点が、まっすぐな区間で置きかえられるか
-    bool fits(const std::vector<P>& pts, std::size_t a, std::size_t b) const {
+    // なめらかな所の点を減らすときの、ずれの上限 (px)。1 本なら、点の細かさはふつうの線と同じ。コピーが多いときは、プレビュー (tolerance_ = 0.1) で、ぼけの幅の 0.5% まで
+    double thin_slack(double radius) const { return tolerance_ * std::max(1.0, soft_slack(radius) * static_cast<double>(style_.loose)); }
+    // a と b の間の点が、まっすぐな区間で置きかえられるか。slack = ずれの上限 (px)
+    bool fits(const std::vector<P>& pts, std::size_t a, std::size_t b, double slack) const {
         const P &from = pts[a], &to = pts[b];
-        const double slack = soft_slack(from.radius()), wx = to.p.x - from.p.x, wy = to.p.y - from.p.y, size = wx * wx + wy * wy, whole = to.s - from.s;
+        const double wx = to.p.x - from.p.x, wy = to.p.y - from.p.y, size = wx * wx + wy * wy, whole = to.s - from.s;
         if (!(whole > 0.0)) return false;
         for (std::size_t k = a + 1; k < b; ++k) {
             const P& p = pts[k];

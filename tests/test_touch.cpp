@@ -255,6 +255,32 @@ TEST_CASE("色をたどるための点や部品を足しても、形は変わら
     }
 }
 
+TEST_CASE("やわらか: 細かすぎる点は減らす。形も色の位置も変わらない") {
+    // 「平行」のコピーでは、一番外の線に合わせて、点がとても細かい
+    const double half = 60;
+    const std::vector<FlatContour> fine = lay_out(flatten(wave(), 0.1, 2000), {}, half, 0.1);
+    const std::size_t points = fine.at(0).points.size();
+    StrokeStyle style = traced(static_cast<float>(half * 2), true);
+    const StrokeMesh less = build_mesh(fine, style, 0.1);
+    style.trace = false;
+    const StrokeMesh all = build_mesh(fine, style, 0.1);
+    MESSAGE(points, " 点の線の部品: ", all.pieces.size(), " → ", less.pieces.size());
+    CHECK(less.pieces.size() * 2 < all.pieces.size());
+    style.trace = true;
+    style.loose = StrokeStyle::kMostLoose;  // コピーが多いとき
+    const StrokeMesh least = build_mesh(fine, style, 0.1);
+    MESSAGE("コピーが多いとき: ", least.pieces.size());
+    CHECK(least.pieces.size() * 4 < all.pieces.size());
+    const SoftPicture exact = draw_soft(all, 700, 400, 1, 1);
+    for (const StrokeMesh* const mesh : {&less, &least}) {
+        const SoftPicture some = draw_soft(*mesh, 700, 400, 1, 1);
+        double worst = 0;
+        for (std::size_t k = 0; k < some.alpha.size(); ++k) worst = std::max(worst, std::abs(some.alpha[k] - exact.alpha[k]));
+        MESSAGE("濃さの違い ", worst);
+        CHECK(worst < 0.03);
+    }
+}
+
 TEST_CASE("閉じた線: 閉じ目の先へ続く点と、そこで止めるかどうか") {
     const auto trail_end = [](const Path& path, bool soft) {
         const StrokeMesh mesh = build_mesh(lay_out(flatten(path, 0.05, 20), {}, 20, 0.05), traced(40, soft), 0.05);

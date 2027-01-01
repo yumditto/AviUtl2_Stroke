@@ -39,6 +39,7 @@ set(_shader_variants
   "stroke_resolve|psmix|ps_5_0"
   "stroke_resolve|pssoft|ps_5_0"
   "stroke_resolve|pssoftmix|ps_5_0"
+  "stroke_resolve|pscovered|ps_5_0"
 )
 
 # --- .hlsl を C++ の文字列として埋め込む (実行時にコンパイルするとき用) ---
