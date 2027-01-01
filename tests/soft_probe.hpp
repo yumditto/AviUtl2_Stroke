@@ -47,18 +47,41 @@ inline SoftPicture draw_soft(const StrokeMesh& mesh, int width, int height, floa
                 if (plus && minus) continue;
                 const SoftSpot s = soft_spot(l, p, blur);
                 const float strength = a.strength * a.fade + (b.strength * b.fade - a.strength * a.fade) * s.forward;
-                float prior = 0.0f;
-                const auto behind = [&](uint corner, uint count) {
-                    if (corner == 0) return;
-                    const Node* const n = &mesh.nodes[corner - 1];
-                    const float gone = soft_gone(l, s, *n);
-                    for (uint i = 0; i < count; ++i) prior = std::max(prior, soft_prior(*n, *(n - i - 1), *(n - i), p, gone, l.edge_a, blur));
-                };
-                behind(piece.clip_start, piece.first);
-                behind(piece.clip_end, piece.count);
+                // stroke_soft.hlsl の layers_of() と同じ
+                float before = 0.0f, after = s.density * strength;
+                if ((piece.clip_start | piece.clip_end) != 0 && s.density > 0.0f) {
+                    std::vector<SoftStrand> behind;
+                    const auto look = [&](uint corner, uint count) {
+                        if (corner == 0) return;
+                        const Node* const n = &mesh.nodes[corner - 1];
+                        const float gone = soft_gone(l, s, *n);
+                        for (uint i = 0; i < count; ++i) {
+                            behind.push_back(soft_strand(*n, *(n - i - 1), *(n - i), p, gone, l.edge_a, blur));
+                            if (behind.back().density <= 0.0f) behind.pop_back();
+                        }
+                    };
+                    look(piece.clip_start, piece.first);
+                    look(piece.clip_end, piece.count);
+                    const auto partner = [&](const SoftStrand& base, float& most) {
+                        SoftStrand found = base;
+                        most = soft_alone(base);
+                        for (const SoftStrand& other : behind) {
+                            if (const float both = soft_both(base, other); both > most) most = both, found = other;
+                        }
+                        return found;
+                    };
+                    SoftStrand mate = partner({s.density, strength, 1.0f, s.way}, after);
+                    if (!behind.empty()) {
+                        if (after <= s.density * strength) mate = *std::max_element(behind.begin(), behind.end(), [](const SoftStrand& c, const SoftStrand& d) { return soft_alone(c) < soft_alone(d); });
+                        float first = 0.0f, second = 0.0f;
+                        partner(partner(mate, first), second);
+                        before = std::max(first, second);
+                        after = std::max(after, before);
+                    }
+                }
                 const std::size_t at = static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + static_cast<std::size_t>(x);
                 if (s.density > 0.0f) out.share[at] += static_cast<double>(s.share);
-                out.alpha[at] += (1.0 - out.alpha[at]) * static_cast<double>(soft_alpha(s, center * strength, center * prior));
+                out.alpha[at] += (1.0 - out.alpha[at]) * static_cast<double>(soft_alpha(s.share, center, before, after));
             }
         }
     }

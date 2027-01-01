@@ -5,8 +5,8 @@
 // となりの区間と重なる所は「分け前」(share) で分け合う。分け前は、継ぎ目の点だけで決まる関数の差なので、全部の区間で足すとちょうど 1 になる。
 // 濃さ d の 1 枚を分け前 w で描くときは 1 - (1 - d)^w にするので、分けて重ねても、1 枚で描いたのと同じ濃さになる
 //
-// とがった角では分け合わない。どちらの区間も丸い端として描き、角の先の区間は、手前の線の濃さ (soft_prior) に足りない分だけを塗る。
-// 重ねた結果は 2 つの濃い方になる。どの値も場所に対して切れ目なく変わるので、角のすぐ先で線が終わっても、曲がっても、筋が出ない
+// とがった角では分け合わない。どちらの区間も丸い端として描き、角の先の区間は、手前の線 (soft_strand) だけの濃さから、
+// 自分も入れた濃さ (soft_both) になるまで、足りない分だけを塗る。どの値も場所に対して切れ目なく変わるので、角のすぐ先で線が終わっても、曲がっても、筋が出ない
 
 // PIECE_BODY の kind に付ける、点 a・点 b の側の形
 #define SOFT_ROUND_A 0x0100u  // 点の先へ、丸く伸ばす (線の端と、とがった角)
@@ -122,6 +122,7 @@ struct SoftSpot {
     float forward;  // 0 = 点 a、1 = 点 b
     float beyond;   // forward と同じ。ただし、なめらかな継ぎ目では、0〜1 の外へ延ばす (色が、となりの区間と同じ変わり方になるように)
     float past_a, past_b;  // 線の端の先へ出た長さ (点 a の側は負)
+    float2 way;     // 画素から、線の一番近い所への向き (長さ 1)
 };
 
 STROKE_FN SoftSpot soft_spot(SoftLine l, float2 p, float blur) {
@@ -134,14 +135,19 @@ STROKE_FN SoftSpot soft_spot(SoftLine l, float2 p, float blur) {
     s.forward = clamp(at, 0.0f, 1.0f);
     s.beyond = clamp(at, round_a || hard_a ? 0.0f : -2.0f, round_b || hard_b ? 1.0f : 3.0f);
     float radius = clamp(l.radius_a + (l.radius_b - l.radius_a) * at, min(l.radius_a, l.radius_b) * 0.5f, max(l.radius_a, l.radius_b) * 1.5f);
-    float away = abs(qa.y * l.along.x - qa.x * l.along.y);
+    const float side = qa.y * l.along.x - qa.x * l.along.y;
+    float away = abs(side);
+    s.way = float2(l.along.y * side, l.along.x * -side);
     if (round_a && ua < 0.0f) {
         away = sqrt(qa.x * qa.x + qa.y * qa.y);
         radius = l.radius_a;
+        s.way = qa * -1.0f;
     } else if (round_b && ub > 0.0f) {
         away = sqrt(qb.x * qb.x + qb.y * qb.y);
         radius = l.radius_b;
+        s.way = qb * -1.0f;
     }
+    s.way = s.way * (1.0f / max(away, 1e-6f));
     const float edge = l.edge_a + (l.edge_b - l.edge_a) * s.forward, inside = radius + edge - away;
     s.density = soft_step(inside / min(radius * blur + 2.0f * edge, radius + edge));
     s.cover = clamp(inside / (2.0f * edge), 0.0f, 1.0f);
@@ -156,18 +162,43 @@ STROKE_FN SoftSpot soft_spot(SoftLine l, float2 p, float blur) {
 // とがった角から、この画素に一番近い所までの長さのうち、まっすぐな所を過ぎた分
 STROKE_FN float soft_gone(SoftLine l, SoftSpot s, Node corner) { return max(abs(l.from + (l.to - l.from) * s.forward - corner.z) - corner.slope_out, 0.0f); }
 
-// とがった角の手前の線の 1 区間 (a〜b) が、もう塗ってある濃さ (芯を 1 とする)。gone = この区間の soft_gone()、edge = 縁をなめらかにする幅の半分。
-// 角から線に沿って遠く離れた所どうしは、別の線と同じにふつうに重ねるので、0 に近づける
-STROKE_FN float soft_prior(Node corner, Node a, Node b, float2 p, float gone, float edge, float blur) {
+// とがった角の近くで、画素に届いている線の 1 本。塗っている区間か、手前の線の 1 区間
+struct SoftStrand {
+    float density;   // 芯の濃さを 1 としたときの濃さ
+    float strength;  // その場所の、芯の濃さ
+    float keep;      // 1 = ひと続きの線として溶け合う、0 = 別の線として、ふつうに重ねる
+    float2 way;      // SoftSpot::way
+};
+
+// 手前の線の 1 区間 (a〜b)。gone = 塗っている区間の soft_gone()、edge = 縁をなめらかにする幅の半分。角から線に沿って遠く離れるほど、keep を 0 に近づける
+STROKE_FN SoftStrand soft_strand(Node corner, Node a, Node b, float2 p, float gone, float edge, float blur) {
     const float qx = p.x - a.x, qy = p.y - a.y, wx = b.x - a.x, wy = b.y - a.y, size = wx * wx + wy * wy;
     const float t = size > 1e-10f ? clamp((qx * wx + qy * wy) / size, 0.0f, 1.0f) : 0.0f;
-    const float dx = qx - wx * t, dy = qy - wy * t, radius = a.radius + (b.radius - a.radius) * t, inside = radius + edge - sqrt(dx * dx + dy * dy);
-    const float strength = a.strength * a.fade + (b.strength * b.fade - a.strength * a.fade) * t;
+    const float dx = wx * t - qx, dy = wy * t - qy, away = sqrt(dx * dx + dy * dy), radius = a.radius + (b.radius - a.radius) * t, inside = radius + edge - away;
     const float apart = (gone + max(abs(a.z + (b.z - a.z) * t - corner.z) - corner.slope_in, 0.0f)) / max(corner.at_beyond, 1e-3f);
-    return soft_step(inside / min(radius * blur + 2.0f * edge, radius + edge)) * strength * (1.0f - soft_step((apart - SOFT_KEEP) / (1.0f - SOFT_KEEP)));
+    SoftStrand o;
+    o.density = soft_step(inside / min(radius * blur + 2.0f * edge, radius + edge));
+    o.strength = a.strength * a.fade + (b.strength * b.fade - a.strength * a.fade) * t;
+    o.keep = 1.0f - soft_step((apart - SOFT_KEEP) / (1.0f - SOFT_KEEP));
+    o.way = float2(dx, dy) * (1.0f / max(away, 1e-6f));
+    return o;
 }
 
-// 芯の濃さ center (0〜1) のときの、この画素の濃さ。prior = 角の手前の線の濃さ (center を掛けたもの)
-STROKE_FN float soft_alpha(SoftSpot s, float center, float prior) {
-    return 1.0f - pow(min((1.0f - min(center * s.density, SOFT_DENSEST)) / (1.0f - min(prior, SOFT_DENSEST)), 1.0f), s.share);
+STROKE_FN float soft_alone(SoftStrand x) { return x.keep * x.density * x.strength; }
+
+// 2 本が届いている所の濃さ。x と y を入れ替えても同じ。
+// 画素から見て 2 本が同じ側にあるとき (角の外側・線の端・重なって戻る線) は、濃い方。両側から挟むとき (角の内側) は、ふつうに重ねた濃さ。
+// その間は、向きの違いでなめらかに移る。濃い方だけを使うと、角の内側で 2 本が入れ替わる所に、折れ目の筋が見える
+STROKE_FN float soft_both(SoftStrand x, SoftStrand y) {
+    const float u = -log(1.0f - min(x.density, SOFT_DENSEST)), v = -log(1.0f - min(y.density, SOFT_DENSEST)), high = max(u, v), low = min(u, v);
+    const float open = 0.5f - 0.5f * (x.way.x * y.way.x + x.way.y * y.way.y);  // 0 = 同じ側、1 = 両側
+    float deep = high;
+    if (open > 1e-3f && low > high * 1e-4f) deep = high * pow(1.0f + pow(low / high, 1.0f / open), open);
+    const float both = (1.0f - exp(-deep)) * (x.strength * u + y.strength * v) / max(u + v, 1e-6f);
+    return x.keep * y.keep * both + x.keep * (1.0f - y.keep) * x.density * x.strength + y.keep * (1.0f - x.keep) * y.density * y.strength;
+}
+
+// 芯の濃さ center (0〜1) のときの、この画素の濃さ。before = 手前の線だけの濃さ、after = この区間も入れた濃さ (どちらも、芯を 1 とする)
+STROKE_FN float soft_alpha(float share, float center, float before, float after) {
+    return 1.0f - pow(min((1.0f - min(center * after, SOFT_DENSEST)) / (1.0f - min(center * before, SOFT_DENSEST)), 1.0f), share);
 }

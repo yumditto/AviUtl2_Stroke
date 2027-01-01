@@ -174,7 +174,7 @@ std::vector<double> soft_loads(const DrawParams& p, double scale, double most) {
             const expand::Place& q = space->places[piece.node];
             zoom *= std::hypot(q.ux, q.uy, std::hypot(q.vx, q.vy)) / std::max(static_cast<double>(q.w) + space->base_w, 1.0);
         }
-        const double corners = 1.0 + (piece.first + piece.count) * 0.25;  // とがった角の向こうの線を調べる分
+        const double corners = 1.0 + (piece.first + piece.count);  // とがった角の向こうの線を調べる分
         sums.push_back(sums.back() + std::min((length * 5.0 + wide) * wide * 2.0 * zoom * zoom, most) * corners);
     }
     return sums;

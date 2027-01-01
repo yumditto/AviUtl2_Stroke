@@ -101,36 +101,82 @@ SoftVarying vssoftspace(uint vertex : SV_VertexID) {
     return o;
 }
 
-// とがった角の向こうの線が、もう塗ってある濃さ。corner = 角の点の番号 + 1 (0 = 無い)、count = 区間の数
-float prior_of(SoftVarying v, SoftLine l, SoftSpot s, uint corner, uint count) {
-    float prior = 0.0;
-    if (corner != 0u) {
-        const Node turn = nodes[corner - 1u];
-        const float gone = soft_gone(l, s, turn), edge = lerp(l.edge_a, l.edge_b, s.forward);
-        const bool sized = v.size.x != 1.0 || v.size.y != 1.0;
-        Node b = turn;
-        if (sized) b = copied_node(b, v.size.x, v.size.y);
-        [loop] for (uint i = 1u; i <= count; ++i) {
-            Node a = nodes[corner - 1u - i];
-            if (sized) a = copied_node(a, v.size.x, v.size.y);
-            prior = max(prior, soft_prior(turn, a, b, v.at.xy, gone, edge, soft_blur));
-            b = a;
+// とがった角の向こうの線を全部調べて、base と組にしたときに一番濃いもの (partner) を探す。densest = 1 本だけで一番濃いもの
+struct SoftSearch {
+    float most;
+    SoftStrand partner, densest;
+};
+
+void search(SoftVarying v, SoftLine l, SoftSpot s, uint corner, uint count, SoftStrand base, inout SoftSearch found) {
+    if (corner == 0u) return;
+    const Node turn = nodes[corner - 1u];
+    const float gone = soft_gone(l, s, turn), edge = lerp(l.edge_a, l.edge_b, s.forward);
+    const bool sized = v.size.x != 1.0 || v.size.y != 1.0;
+    Node b = turn;
+    if (sized) b = copied_node(b, v.size.x, v.size.y);
+    [loop] for (uint i = 1u; i <= count; ++i) {
+        Node a = nodes[corner - 1u - i];
+        if (sized) a = copied_node(a, v.size.x, v.size.y);
+        const SoftStrand strand = soft_strand(turn, a, b, v.at.xy, gone, edge, soft_blur);
+        b = a;
+        [branch] if (strand.density > 0.0) {
+            const float both = soft_both(base, strand);
+            if (both > found.most) {
+                found.most = both;
+                found.partner = strand;
+            }
+            if (soft_alone(strand) > soft_alone(found.densest)) found.densest = strand;
         }
     }
-    return prior;
+}
+
+SoftSearch search_all(SoftVarying v, SoftLine l, SoftSpot s, SoftStrand base) {
+    SoftSearch found;
+    found.most = soft_alone(base);
+    found.partner = base;
+    found.densest = base;
+    found.densest.density = 0.0;
+    search(v, l, s, v.corners.x, v.corners.y, base, found);
+    search(v, l, s, v.corners.z, v.corners.w, base, found);
+    return found;
+}
+
+// x = 手前の線だけの濃さ、y = この区間も入れた濃さ。どちらも、線の 2 か所の組 (soft_both()) のうち、一番濃いもの。
+// 手前の線だけの組は、全部は調べない。この区間の相手から始めて、その相手、そのまた相手とたどる。この区間の組に近い組が見つかるので、
+// 同じ濃さの短い区間がたくさん並んでも、小さなずれが積み重ならない
+float2 layers_of(SoftVarying v, SoftLine l, SoftSpot s, float strength) {
+    const float alone = s.density * strength;
+    float2 r = float2(0.0, alone);
+    [branch] if ((v.corners.x | v.corners.z) != 0u && s.density > 0.0 && s.share > 0.0) {
+        SoftStrand own;
+        own.density = s.density;
+        own.strength = strength;
+        own.keep = 1.0;
+        own.way = s.way;
+        SoftSearch found = search_all(v, l, s, own);
+        r.y = found.most;
+        [branch] if (found.densest.density > 0.0) {
+            if (found.most <= alone) found.partner = found.densest;
+            found = search_all(v, l, s, found.partner);
+            r.x = found.most;
+            found = search_all(v, l, s, found.partner);
+            r.x = max(r.x, found.most);
+            r.y = max(r.x, r.y);
+        }
+    }
+    return r;
 }
 
 float4 pssoft(SoftVarying v) : SV_Target {
     const SoftLine l = unpacked(v);
     const SoftSpot s = soft_spot(l, v.at.xy, soft_blur);
-    const float prior = max(prior_of(v, l, s, v.corners.x, v.corners.y), prior_of(v, l, s, v.corners.z, v.corners.w));
-    const float strength = lerp(v.folds.z, v.folds.w, s.forward);
+    const float2 layers = layers_of(v, l, s, lerp(v.folds.z, v.folds.w, s.forward));
     float at = v.at.z;
     if (color.basis == COLOR_ALONG) at = lerp(v.colors.x, v.colors.y, s.beyond) + v.colors.z * s.past_a + v.colors.w * s.past_b;
     at = saturate(at);
     const float4 c = line_color(at, length(float2(ddx(at), ddy(at))), v.copy.y, v.copy.z);
     const float whole = soft_inner * v.copy.x * c.a;
-    const float alpha = whole > 0.0 ? soft_alpha(s, whole * strength, whole * prior) : 0.0;
+    const float alpha = whole > 0.0 ? soft_alpha(s.share, whole, layers.x, layers.y) : 0.0;
     float3 rgb = c.rgb / max(c.a, 1e-6) * color.glow;
     // 1.0 を超える明るさは、縁の画素では抑える (stroke_mesh.hlsl の psmain と同じ)
     const float peak = max(rgb.r, max(rgb.g, rgb.b));

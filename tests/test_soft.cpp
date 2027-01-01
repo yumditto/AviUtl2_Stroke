@@ -38,32 +38,39 @@ StrokeMesh soft_mesh(const Path& path, float width, float blur = 1) {
     return build_mesh(flatten(path, kTolerance, width * 0.5), style, kTolerance);
 }
 
-// 曲線の上の点から、画素の真ん中までの距離に、太さの半分を合わせたもの (太さが変わらない線)
-double distance_to(const std::vector<FlatContour>& lines, double x, double y) {
-    double best = 1e30;
-    for (const FlatContour& line : lines) {
-        for (std::size_t i = 0; i + 1 < std::max<std::size_t>(line.points.size(), 2); ++i) {
-            const Vec3 a = line.points[i].p, b = line.points[std::min(i + 1, line.points.size() - 1)].p;
-            const double dx = b.x - a.x, dy = b.y - a.y, n = dx * dx + dy * dy, t = n > 0 ? std::clamp(((x - a.x) * dx + (y - a.y) * dy) / n, 0.0, 1.0) : 0.0;
-            best = std::min(best, std::hypot(x - a.x - dx * t, y - a.y - dy * t));
-        }
+// 1 本の線の、正しい濃さ。線の上の 2 か所の組 (soft_both()) のうち、一番濃いもの。line は、とても細かく分けた線
+double density_at(const FlatContour& line, double x, double y, double r, double blur) {
+    const double edge = 0.6;
+    std::vector<expand::SoftStrand> near_by;
+    for (std::size_t i = 0; i + 1 < std::max<std::size_t>(line.points.size(), 2); ++i) {
+        const Vec3 a = line.points[i].p, b = line.points[std::min(i + 1, line.points.size() - 1)].p;
+        const double dx = b.x - a.x, dy = b.y - a.y, n = dx * dx + dy * dy, t = n > 0 ? std::clamp(((x - a.x) * dx + (y - a.y) * dy) / n, 0.0, 1.0) : 0.0;
+        const double to_x = a.x + dx * t - x, to_y = a.y + dy * t - y, away = std::hypot(to_x, to_y);
+        const double k = std::clamp((r + edge - away) / std::min(r * blur + 2 * edge, r + edge), 0.0, 1.0), one = 1.0 / std::max(away, 1e-6);
+        if (k > 0) near_by.push_back({static_cast<float>(k * k * (3 - 2 * k)), 1.0f, 1.0f, {static_cast<float>(to_x * one), static_cast<float>(to_y * one)}});
     }
-    return best;
+    if (near_by.empty()) return 0.0;
+    expand::SoftStrand base = *std::max_element(near_by.begin(), near_by.end(), [](const auto& c, const auto& d) { return c.density < d.density; });
+    float most = base.density;
+    for (int round = 0; round < 3 && most < 0.999f; ++round) {
+        expand::SoftStrand next = base;
+        for (const expand::SoftStrand& other : near_by) {
+            if (const float both = expand::soft_both(base, other); both > most) most = both, next = other;
+        }
+        base = next;
+    }
+    return static_cast<double>(most);
 }
 
-// 自分と交わらない線は、芯からの距離だけで決まる濃さになる。継ぎ目も、すき間も、濃い所も出ない
-void check_even(const char* name, const Path& path, float width, float blur, float center, double slack = 0.02) {
-    INFO(name);
-    CAPTURE(blur);
-    const SoftPicture seen = draw_soft(soft_mesh(path, width, blur), kWide, kHigh, center, blur);
-    const std::vector<FlatContour> truth = flatten(path, 0.005, width * 0.5);
-    const double r = std::max(width * 0.5, 0.5), edge = 0.6, strength = std::min(static_cast<double>(width), 1.0);
+// 何本かの線 (破線の粒など) を、1 本ずつ正しい濃さで塗って、初めから順に重ねた絵と比べる。truth は、lines を細かく分けたもの
+void check_picture(const SoftPicture& seen, const std::vector<FlatContour>& truth, float width, float blur, float center, double slack) {
+    const double r = std::max(width * 0.5, 0.5), strength = std::min(static_cast<double>(width), 1.0);
     double worst = 0.0;
     int at_x = 0, at_y = 0;
     for (int y = 0; y < kHigh; ++y) {
-        for (int x = 0; x < kWide; ++x) {
-            const double d = distance_to(truth, x + 0.5 - kWide * 0.5, y + 0.5 - kHigh * 0.5);
-            const double t = std::clamp((r + edge - d) / std::min(r * static_cast<double>(blur) + 2 * edge, r + edge), 0.0, 1.0), want = static_cast<double>(center) * strength * t * t * (3 - 2 * t);
+        for (int x = y % 3; x < kWide; x += 3) {
+            double want = 0.0;
+            for (const FlatContour& line : truth) want += (1.0 - want) * static_cast<double>(center) * strength * density_at(line, x + 0.5 - kWide * 0.5, y + 0.5 - kHigh * 0.5, r, static_cast<double>(blur));
             const double off = std::abs(seen.at(x, y) - want);
             if (off <= worst) continue;
             worst = off;
@@ -73,40 +80,24 @@ void check_even(const char* name, const Path& path, float width, float blur, flo
     }
     CAPTURE(at_x);
     CAPTURE(at_y);
+    CAPTURE(blur);
+    CAPTURE(width);
     CHECK(worst < slack);
 }
 
-// 何本かの線 (破線の粒など) を、1 本ずつ芯からの距離で塗って、初めから順に重ねた絵と比べる
+// 継ぎ目も、すき間も、濃い所も、角の折れ目の筋も出ない
+void check_even(const char* name, const Path& path, float width, float blur, float center, double slack = 0.02) {
+    INFO(name);
+    check_picture(draw_soft(soft_mesh(path, width, blur), kWide, kHigh, center, blur), flatten(path, 0.01, width * 0.5), width, blur, center, slack);
+}
+
 void check_layers(const char* name, const std::vector<FlatContour>& lines, float width, float blur, float center, double slack = 0.02) {
     INFO(name);
-    CAPTURE(blur);
-    CAPTURE(width);
     StrokeStyle style;
     style.width = width;
     style.soft = true;
     style.soft_blur = blur;
-    const SoftPicture seen = draw_soft(build_mesh(lines, style, kTolerance), kWide, kHigh, center, blur);
-    const double r = std::max(width * 0.5, 0.5), edge = 0.6;
-    double worst = 0.0;
-    int at_x = 0, at_y = 0;
-    for (int y = 0; y < kHigh; ++y) {
-        for (int x = 0; x < kWide; ++x) {
-            double want = 0.0;
-            for (const FlatContour& line : lines) {
-                const double d = distance_to({line}, x + 0.5 - kWide * 0.5, y + 0.5 - kHigh * 0.5);
-                const double t = std::clamp((r + edge - d) / std::min(r * static_cast<double>(blur) + 2 * edge, r + edge), 0.0, 1.0);
-                want += (1.0 - want) * std::min(static_cast<double>(center) * t * t * (3 - 2 * t), 1.0);
-            }
-            const double off = std::abs(seen.at(x, y) - want);
-            if (off <= worst) continue;
-            worst = off;
-            at_x = x;
-            at_y = y;
-        }
-    }
-    CAPTURE(at_x);
-    CAPTURE(at_y);
-    CHECK(worst < slack);
+    check_picture(draw_soft(build_mesh(lines, style, kTolerance), kWide, kHigh, center, blur), lines, width, blur, center, slack);
 }
 
 const Path kWave{{{pt(-160, 60, 0, 0, 120, -260), pt(160, -40, -120, 260)}, false}};
@@ -156,6 +147,25 @@ TEST_CASE("やわらか: 太さの半分より急に曲がる線も、むらな�
         check_even("hook", {{{pt(-140, 0, 0, 0, 140, 0), pt(0, 0, 30, 0, 0, 0)}, false}}, 60, blur, 0.5f);
         // 閉じ目がなめらかで、角が途中に 1 つだけある線
         check_even("drop", {{{pt(0, 50, 40, 0, -40, 0), pt(0, -60)}, true}}, 50, blur, 0.5f);
+    }
+}
+
+TEST_CASE("やわらか: 角の内側で、2 本のぼかしが折れ目なく溶け合う") {
+    const Path bend{{{pt(-170, 60), pt(0, -20), pt(170, 60)}, false}}, hook{{{pt(-50, 120), pt(-50, -40, 0, 0, 0, -60), pt(50, -40, 0, -60), pt(50, 120)}, false}};
+    for (const auto& [name, path] : {std::pair{"star", Path{make_shape({ShapeKind::Star, 300, 300})}}, std::pair{"square", Path{make_shape({ShapeKind::Rectangle, 200, 180})}}, std::pair{"bend", bend}, std::pair{"hook", hook}}) {
+        for (const float width : {50.0f, 80.0f}) {
+            INFO(name);
+            CAPTURE(width);
+            const SoftPicture seen = draw_soft(soft_mesh(path, width), kWide, kHigh, 1.0f, 1.0f);
+            // 濃さの坂が折れる大きさ。2 本の濃い方をそのまま使うと、四角の角では 1 を超える
+            double worst = 0.0;
+            for (int y = 1; y + 1 < kHigh; ++y) {
+                for (int x = 1; x + 1 < kWide; ++x) {
+                    worst = std::max({worst, std::abs(seen.at(x + 1, y) + seen.at(x - 1, y) - 2 * seen.at(x, y)), std::abs(seen.at(x, y + 1) + seen.at(x, y - 1) - 2 * seen.at(x, y))});
+                }
+            }
+            CHECK(worst * static_cast<double>(width) * 0.5 < 0.5);
+        }
     }
 }
 

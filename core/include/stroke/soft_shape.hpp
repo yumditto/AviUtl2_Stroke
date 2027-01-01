@@ -4,6 +4,8 @@
 
 namespace stroke::expand {
 
+using std::exp;
+using std::log;
 using std::pow;
 
 #define STROKE_FN inline
