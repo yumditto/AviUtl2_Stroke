@@ -13,17 +13,18 @@ namespace {
 
 constexpr int kSoft = 1;
 
-StrokeStyle soft_style(float width) {
+StrokeStyle soft_style(float width, float blur = 1) {
     StrokeStyle s;
     s.width = width;
     s.soft = true;
+    s.soft_blur = blur;
     return s;
 }
 
 // GPU の絵が、同じ計算を CPU でしたものと合うか
-void check_soft(const char* name, const Frame& f, const Path& path, float width, float center, float blur) {
+void check_soft(const char* name, const Frame& f, const Path& path, float width, float center, float blur, const Layout& layout = {}) {
     constexpr int kWide = 900, kHigh = 700;
-    const StrokeMesh mesh = build_mesh(flatten(path, 0.1, width * 0.5), soft_style(width), 0.1);
+    const StrokeMesh mesh = build_mesh(lay_out(flatten(path, 0.1, width * 0.5), layout, width * 0.5, 0.1), soft_style(width, blur), 0.1);
     const test::SoftPicture truth = test::draw_soft(mesh, kWide, kHigh, center, blur);
     const int dx = static_cast<int>(std::lround(f.left())) + kWide / 2, dy = static_cast<int>(std::lround(f.top())) + kHigh / 2;
     double worst = 0, sum = 0;
@@ -40,6 +41,25 @@ void check_soft(const char* name, const Frame& f, const Path& path, float width,
         }
     }
     check(f.ok && sum > 100 && worst < 0.02, "%s: 濃さが、計算と %.3f 違う (画素 %d, %d。濃さの合計 %.0f)", name, worst, bad_x, bad_y, sum);
+}
+
+// 濃さが、となりの画素との間で急に変わる筋が無いか (ぼかし 100 の線)
+void check_smooth(const char* name, const Frame& f, double width) {
+    double worst = 0;
+    int bad_x = 0, bad_y = 0;
+    const auto at = [&](int x, int y) { return static_cast<double>(f.picture.at(x, y).a); };
+    for (int y = 1; y + 2 < f.picture.height; ++y) {
+        for (int x = 1; x + 2 < f.picture.width; ++x) {
+            const double over = std::abs((at(x + 1, y) - at(x, y)) * 1.5 - (at(x + 2, y) - at(x - 1, y)) * 0.5);
+            const double down = std::abs((at(x, y + 1) - at(x, y)) * 1.5 - (at(x, y + 2) - at(x, y - 1)) * 0.5);
+            if (std::max(over, down) <= worst) continue;
+            worst = std::max(over, down);
+            bad_x = x;
+            bad_y = y;
+        }
+    }
+    std::printf("%s: となりの画素との差の乱れ %.3f\n", name, worst);
+    check(f.ok && worst * width < 8.0, "%s: 濃さが急に変わる筋がある (%.3f、画素 %d, %d)", name, worst, bad_x, bad_y);
 }
 
 // 画素の色 (乗算を戻したもの)
@@ -79,7 +99,48 @@ void shapes(FakeHost& host, Panel& p) {
         p.track(L"やわらか::内部") = 60;
         check_soft(name, host.render(), {make_shape({kind, 300, 300})}, 30, 0.6f, 1.0f);
     }
+    // 角のすぐ先で終わる破線 (実機で、角に細い切れ目が見えた場面)
+    p.reset();
+    p.select(L"描き方") = kSoft;
+    p.select(L"種類") = 1;
+    p.select(L"図形") = static_cast<int>(ShapeKind::Star);
+    p.track(L"幅") = p.track(L"高さ") = 520;
+    p.track(L"太さ") = 44;
+    p.select(L"破線") = 1;
+    p.track(L"破線::長さ") = 70;
+    p.track(L"破線::間隔") = 30;
+    for (int i = 0; i < 4; ++i) {
+        p.track(L"破線::オフセット") = i * 25;
+        Layout layout;
+        layout.dash.mode = DashMode::Dash;
+        layout.dash.length = 70;
+        layout.dash.gap = 30;
+        layout.dash.offset = i * 0.25;
+        const Frame f = host.render();
+        save(f, (L"111_soft_corner_" + std::to_wstring(i) + L".png").c_str(), 640, 600);
+        check_soft("角の破線", f, {make_shape({ShapeKind::Star, 520, 520})}, 44, 1.0f, 1.0f, layout);
+        check_smooth("角の破線", f, 44);
+    }
+    // 太さを変えたコピーの角も、その太さで描いたものと同じ
+    p.select(L"破線") = 0;
+    p.track(L"幅") = p.track(L"高さ") = 260;
+    p.track(L"太さ") = 22;
+    Frame thin = host.render();
+    thin.param.cx -= 800;
+    p.track(L"太さ") = 44;
+    p.track(L"リピーター::数") = 2;
+    p.track(L"リピーター::X") = 800;
+    p.track(L"リピーター::太さ") = 50;
+    const Difference sized = differ(host.render(), thin, 401, 2000);
+    check(sized.worst < 0.02f, "太さを変えたコピーの角が違う (%.3f)", static_cast<double>(sized.worst));
+    p.track(L"リピーター::数") = 1;
     // 不透明度は、線の全体にまとめて効く。交わる所だけが濃くなることはない
+    p.reset();
+    p.select(L"描き方") = kSoft;
+    p.select(L"種類") = 1;
+    p.select(L"図形") = static_cast<int>(ShapeKind::Infinity);
+    p.track(L"幅") = p.track(L"高さ") = 300;
+    p.track(L"太さ") = 30;
     p.track(L"やわらか::内部") = 100;
     p.track(L"やわらか::ぼかし") = 0;
     p.track(L"不透明度") = 40;
@@ -415,6 +476,38 @@ void outline_effect(FakeHost& host) {
         const Pixel edge = color_at(f, 100, 0), far_out = color_at(f, 135, 0);
         const float shown = f.ok ? edge.a : 0;
         check(f.ok && (far_out.a == 0.0f) && (mode == 3 || shown > 0.9f), "「輪郭ストローク」の「やわらか」が描けていない (合成 %d、輪郭の濃さ %.2f)", mode, static_cast<double>(shown));
+    }
+    // 星の画像の輪郭を、破線で縁取る
+    p.reset();
+    p.select(L"描き方") = kSoft;
+    p.track(L"太さ") = 44;
+    p.select(L"破線") = 1;
+    p.track(L"破線::長さ") = 70;
+    p.track(L"破線::間隔") = 30;
+    Picture star;
+    star.width = star.height = 600;
+    const Contour shape = make_shape({ShapeKind::Star, 520, 520});
+    for (int y = 0; y < 600; ++y) {
+        for (int x = 0; x < 600; ++x) {
+            int hits = 0;
+            for (int k = 0; k < 16; ++k) {
+                const double px = x - 300 + (k % 4 + 0.5) / 4, py = y - 300 + (k / 4 + 0.5) / 4;
+                bool in = false;
+                for (std::size_t i = 0; i < shape.points.size(); ++i) {
+                    const PathPoint &a = shape.points[i], &b = shape.points[(i + 1) % shape.points.size()];
+                    if ((a.y > py) != (b.y > py) && px < a.x + (py - a.y) / (b.y - a.y) * (b.x - a.x)) in = !in;
+                }
+                hits += in;
+            }
+            const float a = static_cast<float>(hits) / 16.0f;
+            star.pixels.push_back({a, a, a, a});
+        }
+    }
+    for (int i = 0; i < 4; ++i) {
+        p.track(L"破線::オフセット") = i * 25;
+        const Frame f = host.render_on(star);
+        save(f, (L"120_soft_effect_star_" + std::to_wstring(i) + L".png").c_str(), 640, 600);
+        check_smooth("星の画像の縁取り", f, 44);
     }
     p.reset();
     host.use(Effect::Media);

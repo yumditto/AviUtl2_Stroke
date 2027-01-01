@@ -23,6 +23,7 @@ struct StrokeStyle {
     float spread = 1;         // この形を太くして描くコピーがあるとき、その倍率の一番大きい値 (1 以上)
     // 描き方「やわらか」(docs/s7-soft-deform.md)。部品は 1 区間に 1 つで、線の初めから順に並ぶ。端と角は、いつも丸い
     bool soft = false;
+    float soft_blur = 1;  // ぼかし (0〜1)。ぼけているほど、見えない細かさを省ける
 };
 
 struct StrokeMesh {

@@ -89,6 +89,7 @@ Look LookItems::read(const Values& v) const {
     l.layout.dash = repeat.dash_params(v, l.style);
     if (soft()) {
         l.style.soft = true;
+        l.style.soft_blur = static_cast<float>(std::clamp(v(soft_blur_item) / 100.0, 0.0, 1.0));
         l.style.start = l.style.end = Cap::Round;
         l.style.join = Join::Round;
         l.style.miter_limit = 1.0f;

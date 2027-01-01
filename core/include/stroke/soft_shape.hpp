@@ -13,7 +13,7 @@ using std::pow;
 inline constexpr uint kSoftRoundA = SOFT_ROUND_A, kSoftRoundB = SOFT_ROUND_B, kSoftHardA = SOFT_HARD_A, kSoftHardB = SOFT_HARD_B;
 inline constexpr uint kSoftCutA = SOFT_CUT_A, kSoftCutB = SOFT_CUT_B;
 inline constexpr uint kSoftVertices = SOFT_VERTICES;
-inline constexpr float kSoftEdge = SOFT_EDGE;
+inline constexpr float kSoftEdge = SOFT_EDGE, kSoftKeep = SOFT_KEEP;
 #undef SOFT_ROUND_A
 #undef SOFT_ROUND_B
 #undef SOFT_HARD_A
@@ -26,5 +26,6 @@ inline constexpr float kSoftEdge = SOFT_EDGE;
 #undef SOFT_CUT_B
 #undef SOFT_NARROW
 #undef SOFT_DENSEST
+#undef SOFT_KEEP
 
 }  // namespace stroke::expand

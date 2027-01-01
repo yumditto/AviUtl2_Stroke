@@ -47,9 +47,18 @@ inline SoftPicture draw_soft(const StrokeMesh& mesh, int width, int height, floa
                 if (plus && minus) continue;
                 const SoftSpot s = soft_spot(l, p, blur);
                 const float strength = a.strength * a.fade + (b.strength * b.fade - a.strength * a.fade) * s.forward;
+                float prior = 0.0f;
+                const auto behind = [&](uint corner, uint count) {
+                    if (corner == 0) return;
+                    const Node* const n = &mesh.nodes[corner - 1];
+                    const float gone = soft_gone(l, s, *n);
+                    for (uint i = 0; i < count; ++i) prior = std::max(prior, soft_prior(*n, *(n - i - 1), *(n - i), p, gone, l.edge_a, blur));
+                };
+                behind(piece.clip_start, piece.first);
+                behind(piece.clip_end, piece.count);
                 const std::size_t at = static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + static_cast<std::size_t>(x);
                 if (s.density > 0.0f) out.share[at] += static_cast<double>(s.share);
-                out.alpha[at] += (1.0 - out.alpha[at]) * static_cast<double>(soft_alpha(s, center * strength));
+                out.alpha[at] += (1.0 - out.alpha[at]) * static_cast<double>(soft_alpha(s, center * strength, center * prior));
             }
         }
     }

@@ -12,11 +12,13 @@ struct Node {
     float out_x, out_y;         // 出る向き
     float radius;               // 太さの半分 (px)
     float strength;             // 濃さ (0〜1)
-    float slope_in, slope_out;  // 長さ 1px あたりの radius の増え方。ペン「丸」の縁の向きに使う (「やわらか」の slope_in は、soft_shape.hlsl の fold)
+    float slope_in, slope_out;  // 長さ 1px あたりの radius の増え方。ペン「丸」の縁の向きに使う
     float at_out;               // 色の位置。出る側 (閉じ目でだけ、入る側と違う)
     float at_beyond;            // 線の端の、丸や四角の中での、色の位置の増え方 (1px あたり)
     float fade;                 // 濃さに掛ける値
     float copy;                 // コピーの番号 (コピーごとに形が違うとき。同じ形を並べるときは 0)
+    // 「やわらか」(soft_shape.hlsl) では、z = 線の初めからの長さ、slope_in = 継ぎ目で分け合う幅の上限 (fold)。
+    // とがった角では、slope_in・slope_out = 角の手前と先の、まっすぐな所の長さ、at_beyond = その先で重なりを許し始める長さ
 };
 
 // 部品 (32 バイト)。1 つが三角形 4 枚まで。形は kind と、どの点の何番目かだけで決まる
@@ -27,6 +29,8 @@ struct Piece {
     float sweep;                // PIECE_ARC: 回る角度 (ラジアン。符号つき)。PIECE_SQUARE: 0 なら切り落とし
     uint first, count;          // PIECE_ARC: 何番目の刻みから・全部でいくつか
     uint clip_start, clip_end;  // 線の始まり・終わりの面で切るとき、その点の番号 + 1 (0 = 切らない)
+    // 「やわらか」では、clip_start・clip_end = 近くのとがった角 (手前の角・閉じ目の角) の点の番号 + 1。0 = 無い。
+    // その角の向こうの線は、そこから番号の小さい方へ first 個・count 個の区間
 };
 
 #define PIECE_BODY 0u    // 点から次の点まで

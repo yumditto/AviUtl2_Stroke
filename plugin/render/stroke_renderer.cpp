@@ -174,7 +174,8 @@ std::vector<double> soft_loads(const DrawParams& p, double scale, double most) {
             const expand::Place& q = space->places[piece.node];
             zoom *= std::hypot(q.ux, q.uy, std::hypot(q.vx, q.vy)) / std::max(static_cast<double>(q.w) + space->base_w, 1.0);
         }
-        sums.push_back(sums.back() + std::min((length * 5.0 + wide) * wide * 2.0 * zoom * zoom, most));
+        const double corners = 1.0 + (piece.first + piece.count) * 0.25;  // とがった角の向こうの線を調べる分
+        sums.push_back(sums.back() + std::min((length * 5.0 + wide) * wide * 2.0 * zoom * zoom, most) * corners);
     }
     return sums;
 }
@@ -735,6 +736,7 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                 ctx->PSSetShader((soft ? soft_ps_ : mesh_ps_).Get(), nullptr, 0);
                 ctx->PSSetConstantBuffers(0, 1, mesh_constants_.GetAddressOf());
                 ctx->PSSetShaderResources(3, 1, ramp_.view.GetAddressOf());
+                if (soft) ctx->PSSetShaderResources(0, 1, nodes_.view.GetAddressOf());  // とがった角の向こうの線を見る
                 // 立体の線。濃さ 1 の中身は、手前のもので上書きする。残り (縁の帯と、半透明のもの) は space_mesh.hpp の Overlap を見る
                 for (std::size_t from = 0; space && from < pieces.size() && SUCCEEDED(hr);) {
                     const bool solid = from < space->solid;
