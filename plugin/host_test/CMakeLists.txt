@@ -1,14 +1,17 @@
 # 仮の本体: できあがった stroke.aux2 を読み込み、WARP (CPU で描く D3D11) のデバイスを渡して、描画とアンカーを確かめる。
 # CI の Windows ジョブで実行する (docs/s0-foundation.md)
 add_executable(stroke_host_test
+  deform_scenes.cpp
   effect_scenes.cpp
   fake_host.cpp
   fake_space.cpp
   image_io.cpp
   main.cpp
+  overlap_scenes.cpp
   path_scenes.cpp
   repeat_scenes.cpp
   repeat_limits.cpp
+  soft_scenes.cpp
   source_scenes.cpp
   space_limits.cpp
   space_scenes.cpp
@@ -40,4 +43,8 @@ if(NOT CMAKE_CROSSCOMPILING)
   add_test(NAME stroke_host_test_effect COMMAND stroke_host_test --part effect ${_args})
   add_test(NAME stroke_host_test_space COMMAND stroke_host_test --part space ${_args})
   add_test(NAME stroke_host_test_space_limits COMMAND stroke_host_test --part space_limits ${_args})
+  add_test(NAME stroke_host_test_soft COMMAND stroke_host_test --part soft ${_args})
+  add_test(NAME stroke_host_test_overlap COMMAND stroke_host_test --part overlap ${_args})
+  add_test(NAME stroke_host_test_overlap_cost COMMAND stroke_host_test --part overlap_cost ${_args})
+  add_test(NAME stroke_host_test_deform COMMAND stroke_host_test --part deform ${_args})
 endif()

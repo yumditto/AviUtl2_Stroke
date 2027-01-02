@@ -15,7 +15,7 @@ StrokeMesh build_mesh(const std::vector<FlatContour>& lines, const StrokeStyle& 
     std::size_t points = 0;
     for (const FlatContour& line : lines) points += line.points.size();
     builder.reserve(points, lines.size());
-    for (const FlatContour& line : lines) builder.add(line);
+    builder.add_all(lines);
     return builder.finish(style);
 }
 

@@ -91,6 +91,8 @@ struct SpaceSpot {
 struct SpaceLine {
     FlatContour line;
     std::vector<SpaceSpot> spots;
+    std::vector<double> places;  // 点が、写す前の線のどこか (長さに対する割合)。コピーどうしで、同じ所を見分けるため
+    double length = 0;           // 写す前の線の長さ (オブジェクトの px)
     bool on_screen = false;  // 平らな座標が画面の px そのもの (カメラに向ける)
     bool cut_start = false, cut_end = false;  // カメラの近くや、見えない所で切った端。端の形を付けない
 };

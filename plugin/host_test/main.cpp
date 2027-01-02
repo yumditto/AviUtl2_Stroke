@@ -1,9 +1,10 @@
 // 仮の本体で stroke.aux2 を動かすテスト
 //
-//   stroke_host_test.exe [--part shape|style|path|repeat|limits|source|effect|space|space_limits] [--out DIR] [--plugin FILE] [--built-in]
+//   stroke_host_test.exe [--part shape|style|path|repeat|limits|source|effect|space|space_limits|soft|deform|overlap|overlap_cost] [--out DIR] [--plugin FILE] [--built-in]
 //     --part     shape = 線の形 (S1) まで、style = 太さ・色・トリム (S2)、path = パスの編集 (S3)、
 //                repeat = 破線・リピーター (S4)、limits = その無茶な値と重さ、source = テキスト・SVG・軌跡・線の順番 (S5)、
-//                effect = フィルタ効果 (S5)、space = 3D (S6)、space_limits = その無茶な値と重さ。無ければ全部
+//                effect = フィルタ効果 (S5)、space = 3D (S6)、space_limits = その無茶な値と重さ、
+//                soft = 描き方「やわらか」(S7)、deform = 変形 (S7)、overlap = 線が重なる所の色 (S7)、overlap_cost = その重さ。無ければ全部
 //     --out      描いた絵 (PNG) を書く所
 //     --plugin   読み込む .aux2 (既定: この exe の隣の stroke.aux2)
 //     --built-in シェーダがビルド時に作ったものでなければ失敗にする (CI の Windows 用)
@@ -49,7 +50,8 @@ int main() {
         std::printf("動かせません: %s\n", error.c_str());
         return 2;
     }
-    if (part == L"style" || part == L"path" || part == L"repeat" || part == L"limits" || part == L"source" || part == L"effect" || part == L"space" || part == L"space_limits") {
+    if (part == L"style" || part == L"path" || part == L"repeat" || part == L"limits" || part == L"source" || part == L"effect" || part == L"space" || part == L"space_limits" ||
+        part == L"soft" || part == L"deform" || part == L"overlap" || part == L"overlap_cost") {
         if (part == L"style") style_scenes(host);
         else if (part == L"path") path_scenes(host);
         else if (part == L"repeat") repeat_scenes(host);
@@ -57,6 +59,10 @@ int main() {
         else if (part == L"effect") effect_scenes(host);
         else if (part == L"space") space_scenes(host);
         else if (part == L"space_limits") space_limits(host);
+        else if (part == L"soft") soft_scenes(host);
+        else if (part == L"deform") deform_scenes(host);
+        else if (part == L"overlap") overlap_scenes(host);
+        else if (part == L"overlap_cost") overlap_cost(host);
         else repeat_limits(host);
         host.unload();
         std::printf("%d 個の確認のうち %d 個が NG\n", g_checks, g_failures);
@@ -549,6 +555,8 @@ int main() {
         effect_scenes(host);
         space_scenes(host);
         space_limits(host);
+        soft_scenes(host);
+        deform_scenes(host);
     }
     host.unload();
     std::printf("%d 個の確認のうち %d 個が NG (1 回の描画と読み戻し %.2f ms、WARP)\n", g_checks, g_failures, ms);

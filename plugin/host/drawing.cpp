@@ -8,6 +8,7 @@
 #include "log.hpp"
 #include "shader_code.hpp"
 #include "stroke/bezier.hpp"
+#include "stroke/deform.hpp"
 #include "stroke/share_work.hpp"
 
 namespace stroke::host {
@@ -31,13 +32,15 @@ double widest_point(const std::vector<FlatContour>& lines) {
 
 // 折れ線は、形か細かさが変わったときだけ作り直す。太さを動かしても、2 倍か半分になるまでは同じものを使う。
 // reach = 線の芯から、描く所までの距離 (px。点ごとの太さは入れない)
-const std::vector<FlatContour>& flat_lines(LineCache& cache, const Path& path, double tolerance, double reach, const Ribbon& ribbon) {
-    const LineKey key{tolerance, std::exp2(std::ceil(std::log2(std::max(reach * widest_point(path), 1.0)))), ribbon};
+double rounded_reach(const Path& path, double reach) { return std::exp2(std::ceil(std::log2(std::max(reach * widest_point(path), 1.0)))); }
+const std::vector<FlatContour>& flat_lines(LineCache& cache, const Path& path, double tolerance, double reach, const Look& look) {
+    const LineKey key{tolerance, rounded_reach(path, reach), look.ribbon, look.deform};
     if (!cache.valid || !(cache.key == key) || !same_path(cache.path, path)) {
         cache.valid = cache.moved_valid = false;
         cache.shifted.clear();
         cache.lines = flatten(path, key.tolerance, key.radius, key.ribbon);
-        if (ribbon.solid) add_sides(cache.lines);
+        if (key.deform.any()) cache.lines = deform_lines(cache.lines, key.deform, key.tolerance, key.radius);
+        if (key.ribbon.solid) add_sides(cache.lines);
         cache.key = key;
         cache.path = path;
         cache.valid = true;
@@ -48,7 +51,7 @@ const std::vector<FlatContour>& flat_lines(LineCache& cache, const Path& path, d
 // 線全体を外側へ shift だけずらしたもの (フィルタ効果の「位置」)。lines は flat_lines() の返したもの
 const std::vector<FlatContour>& moved_lines(LineCache& cache, const std::vector<FlatContour>& lines, const Look& look, double shift, double tolerance) {
     if (shift == 0.0) return lines;
-    const MoveKey key{shift, look.style.join, look.style.miter_limit, tolerance, look.style.pen == Pen::Round ? look.half : 0.0};
+    const MoveKey key{shift, look.style.join, look.style.miter_limit, tolerance, look.style.pen == Pen::Round ? look.half : 0.0, 0.0, {}};
     if (!cache.moved_valid || !(cache.move == key)) {
         cache.moved_valid = false;
         const ParallelLines parallel(lines, key.join, key.miter_limit, tolerance);
@@ -80,7 +83,7 @@ render::Copy gpu_copy(const CopyPlace& p) {
     return c;
 }
 
-// コピーごとに違う線。「時間」「平行」「トリム」があるときに使う
+// コピーごとに違う線。「時間」「平行」「トリム」「変形」があるときに使う
 class CopyLines {
 public:
     // 項目の値は、本体に聞くことがあるので、ここで順番に読む
@@ -88,28 +91,34 @@ public:
               const std::vector<FlatContour>& flat, const std::vector<FlatContour>& lines, double fine)
         : cache_(cache), line_(line), places_(places), lines_(lines), fine_(fine), now_(line.sources ? source_values({}, *line.sources) : SourceValues{}), work_(places.size()) {
         const float offset = items.color_offset({});
+        reach_ = 0.0;
+        for (const CopyPlace& p : places) reach_ = std::max(reach_, look.half * look.wide * p.width + std::abs(p.parallel));
+        reach_ = rounded_reach(line.path, reach_ + std::abs(line.shift));
         for (std::size_t i = 0; i < places.size(); ++i) {
             const CopyPlace& p = places[i];
             const Values v = past.at(p.time);
             Work& w = work_[i];
             w.look = p.time != 0.0 ? items.read(v) : look;
             w.look.layout.trim.offset += p.trim;
+            if (p.deform != 1.0 || p.wave != 0.0) w.look.deform = w.look.deform.scaled(p.deform, p.wave);
             w.look.half *= p.width;
             w.look.style.width *= static_cast<float>(p.width);
             w.source = p.time != 0.0 && line.sources ? source_values(v, *line.sources) : now_;
             w.same = w.source == now_ && w.look.ribbon == look.ribbon;
+            w.bent = !(w.look.deform == look.deform);
             w.shift = p.time != 0.0 ? items.color_offset(v) - offset : 0.0f;
         }
-        // 「平行」の線は、形とずらす量が前と同じなら作り直さない (トリムや色だけを動かすとき)
+        // 「平行」や「変形」の線は、形とずらす量が前と同じなら作り直さない (トリムや色だけを動かすとき)
         cache.shifted.resize(places.size());
         for (std::size_t i = 0; i < places.size(); ++i) {
             const double by = places[i].parallel;
             ShiftedLines& s = cache.shifted[i];
-            const MoveKey key{by + line.shift, look.style.join, look.style.miter_limit, fine};
-            if (!work_[i].same || by == 0.0) s = {};
+            const bool bent = work_[i].bent;
+            const MoveKey key{by + line.shift, look.style.join, look.style.miter_limit, fine, 0.0, bent ? reach_ : 0.0, bent ? work_[i].look.deform : Deform{}};
+            if (!work_[i].same || (by == 0.0 && !bent)) s = {};
             else if (!s.valid || !(s.key == key)) s = {false, key, {}};
             else continue;
-            if (work_[i].same && by != 0.0 && !parallel_) parallel_.emplace(flat, look.style.join, look.style.miter_limit, fine);
+            if (work_[i].same && !bent && by != 0.0 && !parallel_) parallel_.emplace(flat, look.style.join, look.style.miter_limit, fine);
         }
     }
 
@@ -123,17 +132,14 @@ public:
         const Look& own = w.look;
         if (!w.same) {
             const Path path = w.source == now_ ? line_.path : source_line(w.source);
-            room = flatten(path, fine_, (own.half * own.wide + std::abs(p.parallel)) * widest_point(path), own.ribbon);
-            if (p.parallel != 0.0 || line_.shift != 0.0) {
-                // 「位置」だけのときは、元の線と同じく、重なりをまとめない
-                room = ParallelLines(room, own.style.join, own.style.miter_limit, fine_).at(p.parallel + line_.shift, p.parallel != 0.0);
-            }
-            if (own.ribbon.solid) add_sides(room);
+            make(room, path, (own.half * own.wide + std::abs(p.parallel)) * widest_point(path), own, p.parallel);
             return room;
         }
-        if (p.parallel == 0.0) return lines_;
+        if (p.parallel == 0.0 && !w.bent) return lines_;
         ShiftedLines& s = cache_.shifted[i];
-        if (!s.valid) {
+        if (!s.valid && w.bent) {
+            make(s.lines, line_.path, reach_, own, p.parallel);
+        } else if (!s.valid) {
             s.lines = parallel_->at(s.key.shift, true);
             if (own.ribbon.solid) add_sides(s.lines);
         }
@@ -142,23 +148,36 @@ public:
     }
 
 private:
+    void make(std::vector<FlatContour>& out, const Path& path, double radius, const Look& own, double parallel) const {
+        out = flatten(path, fine_, radius, own.ribbon);
+        if (own.deform.any()) out = deform_lines(out, own.deform, fine_, radius);
+        if (parallel != 0.0 || line_.shift != 0.0) {
+            // 「位置」だけのときは、元の線と同じく、重なりをまとめない
+            out = ParallelLines(out, own.style.join, own.style.miter_limit, fine_).at(parallel + line_.shift, parallel != 0.0);
+        }
+        if (own.ribbon.solid) add_sides(out);
+    }
+
     struct Work {
         Look look;
         SourceValues source;
-        bool same = true;  // 形が今と同じなので、今の折れ線を使える
+        bool same = true;   // 線の元が今と同じ
+        bool bent = false;  // 変形が今と違う
         float shift = 0;   // 色の位置のずれ
     };
     LineCache& cache_;
     const LineInput& line_;
     const std::vector<CopyPlace>& places_;
     const std::vector<FlatContour>& lines_;
-    double fine_;
+    double fine_, reach_ = 0;
     SourceValues now_;
     std::vector<Work> work_;
     std::optional<ParallelLines> parallel_;
 };
 
-bool differs_by_copy(const CopyPlace& p) { return p.parallel != 0.0 || p.trim != 0.0 || p.time != 0.0; }
+bool differs_by_copy(const CopyPlace& p, const Look& look) {
+    return p.parallel != 0.0 || p.trim != 0.0 || p.time != 0.0 || (look.deform.any() && p.deform != 1.0) || (look.deform.wave != 0.0 && p.wave != 0.0);
+}
 
 Bounds joined(const Bounds& a, const Bounds& b) {
     return {std::min(a.left, b.left), std::min(a.top, b.top), std::max(a.right, b.right), std::max(a.bottom, b.bottom)};
@@ -175,7 +194,7 @@ void compose(Drawing& d, LineCache& cache, const LineInput& line, const LookItem
     const std::vector<CopyPlace> places = place_copies(repeater);
     if (places.size() == 1) {
         const std::vector<FlatContour>& lines =
-            moved_lines(cache, flat_lines(cache, line.path, tolerance, look.half * look.wide + std::abs(line.shift), look.ribbon), look, line.shift, tolerance);
+            moved_lines(cache, flat_lines(cache, line.path, tolerance, look.half * look.wide + std::abs(line.shift), look), look, line.shift, tolerance);
         d.mesh = build_mesh(lay_out(lines, look.layout, look.half, tolerance), look.style, tolerance);
         // 画像の範囲は、トリムする前の線の全体。トリムを動かしても、後ろに付けた効果の基準 (画像の中心と大きさ) が揺れない
         d.area = d.bounds = line_bounds(lines, std::max(look.half * look.wide * widest_point(lines), 0.5));
@@ -185,18 +204,19 @@ void compose(Drawing& d, LineCache& cache, const LineInput& line, const LookItem
         return;
     }
 
+    d.style.loose = std::clamp(static_cast<float>(places.size()) / 8.0f, 1.0f, StrokeStyle::kMostLoose);
     double scale = 1, width = 1, shift = 0;
     for (const CopyPlace& p : places) {
         d.copies.push_back(gpu_copy(p));
         scale = std::max(scale, p.scale);
         width = std::max(width, p.width);
         shift = std::max(shift, std::abs(p.parallel));
-        d.separate = d.separate || differs_by_copy(p);
+        d.separate = d.separate || differs_by_copy(p, look);
     }
     // 粒の長さは端の丸みを入れて数えるので、太さが変わると芯の長さも変わる
     d.separate = d.separate || (look.layout.dash.mode != DashMode::None && repeater.width != 1.0);
     const double fine = tolerance / std::min(scale, 16.0);  // 大きくするコピーでも、曲線がカクカクしないように
-    const std::vector<FlatContour>& flat = flat_lines(cache, line.path, fine, look.half * look.wide * width + shift + std::abs(line.shift), look.ribbon);
+    const std::vector<FlatContour>& flat = flat_lines(cache, line.path, fine, look.half * look.wide * width + shift + std::abs(line.shift), look);
     const std::vector<FlatContour>& lines = moved_lines(cache, flat, look, line.shift, fine);
     d.area = line_bounds(lines, std::max(look.half * look.wide * widest_point(lines), 0.5));
     bool any = false;
@@ -228,13 +248,15 @@ void compose(Drawing& d, LineCache& cache, const LineInput& line, const LookItem
         const Look& by = own.look(i);
         std::vector<FlatContour> room;
         const std::vector<FlatContour>& own_line = own.at(i, room);
-        meshes[i] = build_mesh(lay_out(own_line, by.layout, by.half, fine), by.style, fine);
+        StrokeStyle style = by.style;
+        style.loose = d.style.loose;
+        meshes[i] = build_mesh(lay_out(own_line, by.layout, by.half, fine), style, fine);
         const double reach = std::max(by.half * by.wide * widest_point(own_line), 0.5);
         const double over = meshes[i].pieces.empty() ? 0.0 : overhang(line_bounds(own_line, reach), meshes[i].bounds);
         if (&own_line == &lines) whole.add_to(areas[i].bounds, areas[i].any, reach + over, p);
         else Hull(own_line).add_to(areas[i].bounds, areas[i].any, reach + over, p);
     });
-    merge_meshes(d.mesh, meshes, workers);
+    merge_meshes(d.mesh, meshes, workers, look.style.front_first());
     for (const Area& a : areas) {
         if (!a.any) continue;
         d.bounds = any ? joined(d.bounds, a.bounds) : a.bounds;
@@ -245,9 +267,13 @@ void compose(Drawing& d, LineCache& cache, const LineInput& line, const LookItem
 namespace {
 
 // 線が、画面でどれだけ大きく写るか (いちばんカメラに近い所。1 = 1px が 1px)
-double magnification(const Path& path, const std::vector<Move3>& moves, const View& view) {
+double magnification(const Path& path, const Deform& deform, const std::vector<Move3>& moves, const View& view) {
     std::vector<Vec3> points;  // 曲線は、点とハンドルを囲む形の外へ出ない
-    for (const Contour& c : path) {
+    if (deform.any()) {  // 変形した線は、粗い折れ線で見積もる
+        for (const FlatContour& c : deform_lines(flatten(path, 2.0, 0.0), deform, 2.0, 0.0)) {
+            for (const FlatPoint& p : c.points) points.push_back(p.p);
+        }
+    } else for (const Contour& c : path) {
         for (const PathPoint& p : c.points) {
             for (const Vec3& q : {position(p), position(p) + in_handle(p), position(p) + out_handle(p)}) points.push_back(q);
         }
@@ -321,6 +347,7 @@ constexpr double kLeastSection = 24;     // まとまりの、一番短い長さ
 }  // namespace
 
 bool needs_space(const Path& line, const LookItems& items, const Look& look) {
+    if (look.deform.leaves_plane()) return true;
     if (look.facing != Facing::Plane || look.fade_near > 0.0 || look.fade_far > 0.0) return true;
     const Repeater r = items.repeat.repeater();
     if (r.count > 1 && (r.z != 0.0 || r.rotation_x != 0.0 || r.rotation_y != 0.0)) return true;
@@ -348,14 +375,14 @@ void compose_space(Drawing& d, LineCache& cache, const LineInput& line, const Lo
         d.copies.push_back(gpu_copy(p));
         width = std::max(width, p.width);
         shift = std::max(shift, std::abs(p.parallel));
-        varied = varied || differs_by_copy(p);
+        varied = varied || differs_by_copy(p, look);
         clear = clear && p.opacity >= 1.0;
     }
     for (int i = 0; i < gradient.count; ++i) clear = clear && gradient.stops[static_cast<std::size_t>(i)].a == 255;
     const bool fades = look.fade_near > 0.0 || look.fade_far > 0.0;
     // 近づいて大きく写る所でも、曲線がカクカクしないように。少し動いただけで作り直さないように、約 1.2 倍ごとにする
-    const double fine = tolerance / std::exp2(std::clamp(std::ceil(std::log2(std::max(magnification(line.path, moves, view), 1e-6)) * 4.0) / 4.0, 0.0, 4.0));
-    const std::vector<FlatContour>& flat = flat_lines(cache, line.path, fine, look.half * look.wide * width + shift + std::abs(line.shift), look.ribbon);
+    const double fine = tolerance / std::exp2(std::clamp(std::ceil(std::log2(std::max(magnification(line.path, look.deform, moves, view), 1e-6)) * 4.0) / 4.0, 0.0, 4.0));
+    const std::vector<FlatContour>& flat = flat_lines(cache, line.path, fine, look.half * look.wide * width + shift + std::abs(line.shift), look);
     const std::vector<FlatContour>& lines = moved_lines(cache, flat, look, line.shift, fine);
     d.area = line_bounds(lines, std::max(look.half * look.wide * widest_point(lines), 0.5));
 
@@ -391,12 +418,12 @@ void compose_space(Drawing& d, LineCache& cache, const LineInput& line, const Lo
         return {m.z.x * by, m.z.y * by, m.z.z * by, (m.z.k - front) * by};
     };
 
-    d.opaque = clear && !fades;
+    d.opaque = clear && !fades && !look.style.soft;
     const Overlap overlap = fades || (places.size() > 1 && !clear) ? Overlap::Layers : places.size() > 1 ? Overlap::Solid : Overlap::Line;
     SpaceFrame frame{std::max(view.w.k, view.near_w), view.zoom};
-    if (overlap == Overlap::Layers) {
+    if (overlap == Overlap::Layers || look.style.soft) {
         const double seen = view.zoom / frame.base_w, all = total_length(lines) * static_cast<double>(places.size()) * seen;
-        frame.section = std::max({kLeastSection, look.half * 2.0 * seen, all / kMostSections});
+        frame.section = std::max({kLeastSection, look.style.soft ? 0.0 : look.half * 2.0 * seen, all / kMostSections});
     }
     std::optional<CopyLines> own;
     std::vector<FlatContour> laid;  // どのコピーも同じ形のとき
@@ -452,6 +479,11 @@ render::DrawParams draw_params(const Drawing& d, const LookItems& items, const R
     p.space = d.in_space ? &d.space : nullptr;
     p.opaque = d.in_space && d.opaque;
     p.style = d.style;
+    if (d.style.soft) {
+        const auto share = [](const FILTER_ITEM_TRACK& item) { return static_cast<float>(std::clamp(item.value / 100.0, 0.0, 1.0)); };
+        p.soft = {share(items.soft_blur_item), share(items.soft_inner_item), static_cast<float>(items.soft_hue_item.value / 360.0), share(items.soft_saturation_item),
+                  share(items.soft_light_item)};
+    }
     p.copies = d.copies;
     p.separate = d.separate;
     p.ramp = &ramp;

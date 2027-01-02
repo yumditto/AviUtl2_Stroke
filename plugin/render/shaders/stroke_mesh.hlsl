@@ -7,12 +7,15 @@
 // 形が違うコピーは、点に番号を付けて 1 つの並びにしておく (Node::copy)。
 // 縁の帯は、画素の中の点 (MSAA) ごとに濃さを調べて平均する。点の数 (8) の段より細かい、なめらかな縁になる。
 // 色は、線の上の位置 (または画面の X・Y) から表を引く。位置は画素ごとに計算する (docs/s2-width-color-trim.md)。
+// 線に沿って色が変わるときは、丸いブラシを動かしたときに、その画素へ最後に触れた丸の位置を使う (stroke_touch.hlsl)
 // 出力は乗算済みα・リニア。本体の画像の値へ直すのは stroke_resolve.hlsl
 
 #define STROKE_FN
 #define STROKE_PRECISE precise
 #include "stroke_expand.hlsl"
 #include "stroke_color.hlsl"
+#define STROKE_NODES StructuredBuffer<Node>
+#include "stroke_touch.hlsl"
 
 cbuffer Draw : register(b0) {
     float2 origin;     // 描く範囲の左上から見た、オブジェクトの原点 (px)
@@ -30,6 +33,10 @@ cbuffer Draw : register(b0) {
     float front_w;         // vscover だけで使う。一番手前の奥行き
     float cover_band;      // vscover だけで使う。線のまわりの帯の幅の半分 (px)
     float cover_least;     // pscover だけで使う。cover_share() がこれより大きければ、その線の画素とみなす
+    float soft_blur;       // 「やわらか」(stroke_soft.hlsl) だけで使う。ぼかし (0〜1)
+    float soft_inner;      // 同じく、内部の濃さ (0〜1)
+    uint trace;            // 1 = 色が線に沿って変わる (stroke_touch.hlsl)
+    uint copy_step;        // instance が 1 つ進むと、コピーの番号がいくつ変わるか (1 か、-1 を表す 0xffffffff)
 };
 
 struct Copy {
@@ -40,7 +47,7 @@ struct Copy {
     float scale;        // turn の拡大率
     float hue;          // 色相をずらす量 (1 = 1 周)
     float shift;        // 色の位置をずらす量 (ColorLook::offset に足す)
-    float unused;
+    uint jumps;         // JUMP_… (stroke_color.hlsl)
 };
 
 StructuredBuffer<Node> nodes : register(t0);
@@ -58,7 +65,16 @@ struct Varying {
     nointerpolation float3 copy : COPY;     // コピーの不透明度・色相・色の位置
     float3 edge : EDGE;                     // 縁の帯・線の始まりの面・終わりの面の濃さ (0〜1 に切ってから掛ける)
     nointerpolation uint soft : SOFT;       // 0 = 中だけなので、濃さを調べなくてよい
+    float3 place : PLACE;                   // 平らな座標での場所と、部品の中での割合 (last_touch() の p・forward)
+    nointerpolation uint3 trail : TRAIL;    // Trail::first・count と、Copy::jumps
+    nointerpolation float2 size : SIZE;     // touch_radius() の size
 };
+
+// 点 first から番号を step ずつ進めて、count 個先までたどれる線の、Trail::first・count
+uint3 trail_of(uint first, uint count, uint step, Copy copy) { return uint3(first, trace != 0u ? touch_count(nodes[first + count * step], count, copy.jumps) : 0u, copy.jumps); }
+
+// touch_radius() の size
+float2 touch_size(float width, float scale) { return width != 1.0 || scale != 1.0 ? float2(max(width, 1e-6), 0.5 / max(scale, 1e-6)) : float2(0.0, 0.0); }
 
 struct VertexOut {
     Varying v;
@@ -69,7 +85,7 @@ VertexOut vsmain(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     Piece piece = pieces[vertex / 12u + first_piece];
     Node a = nodes[piece.node];
     Node b = nodes[(piece.kind & 255u) == PIECE_BODY ? piece.next : piece.node];
-    const uint number = instance + first_copy + uint(a.copy);
+    const uint number = first_copy + instance * copy_step + uint(a.copy);
     const Copy copy = copies[number];
     Look own = look;
     if (copy.width != 1.0 || copy.scale != 1.0) {
@@ -103,6 +119,9 @@ VertexOut vsmain(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     const float2 ends = color_at(piece, a, b);
     o.v.at = color.basis == COLOR_ALONG ? color_place(piece, a, b, c) : ((color.basis == COLOR_X ? c.p.x : c.p.y) - color.from) * color.scale;
     o.v.limit = color.basis == COLOR_ALONG && a.at_beyond == 0.0 ? float2(min(ends.x, ends.y), max(ends.x, ends.y)) : float2(0.0, 1.0);
+    o.v.place = float3(c.p, c.forward);
+    o.v.trail = trail_of(piece.node, trail_count(piece), 1u, copy);
+    o.v.size = touch_size(copy.width, copy.scale);
     const float2 q = float2(copy.turn.x * c.p.x + copy.turn.y * c.p.y, copy.turn.z * c.p.x + copy.turn.w * c.p.y) + copy.move + origin;
     // 帯は、一番濃い所でも中身より必ず小さくする。同じ深さになると、下を通る線の帯の色が上の線に混ざる
     const float level = c.edge * strength * ((piece.kind & PIECE_SOFT) != 0u ? 250.0 : 254.0);
@@ -155,6 +174,9 @@ VertexOut vsspace(uint vertex : SV_VertexID) {
         o.v.at = nodes[from].at_in + q.color_x * (c.p.x - nodes[from].x) + q.color_y * (c.p.y - nodes[from].y);
         o.v.limit = float2(0.0, 1.0);
     }
+    o.v.place = float3(c.p, c.forward);
+    o.v.trail = trail_of(piece.node, trail_count(piece), 1u, copy);
+    o.v.size = float2(0.0, 0.0);
     const float deep = c.w + base_w;
     const float2 q = float2(c.x, c.y) + origin * deep;
     const float level = c.edge * strength * (soft ? 250.0 : 254.0);
@@ -247,15 +269,50 @@ float4 ramp_color(float at, float width, float shift) {
     return min((float4(b.whole - a.whole) + b.rest - a.rest) * (unit / wide * 1.000001), 1.0);
 }
 
-float4 psmain(Varying v) : SV_Target {
-    float4 c = ramp_color(clamp(v.at, v.limit.x, v.limit.y), length(float2(ddx(v.at), ddy(v.at))), v.copy.z);
-    if (v.copy.y != 0.0 && c.a > 0.0) {
+// 線の色 (乗算済みα)。turn = 色相をずらす量
+float4 line_color(float at, float width, float turn, float shift) {
+    float4 c = ramp_color(at, width, shift);
+    if (turn != 0.0 && c.a > 0.0) {
         Tint t;
         t.r = c.r / c.a;
         t.g = c.g / c.a;
         t.b = c.b / c.a;
-        t = turned_hue(t, v.copy.y);
+        t = turned_hue(t, turn);
         c.rgb = float3(t.r, t.g, t.b) * c.a;
+    }
+    return c;
+}
+
+// 線に沿って変わる色。dx・dy = 隣の画素との、平らな座標での差
+float4 touch_color(Touch t, float2 dx, float2 dy, float3 copy, uint jumps) {
+    const float wide = length(float2(dot(t.speed, dx), dot(t.speed, dy)));  // 画素の幅が、線の何 px に当たるか
+    float4 c = line_color(t.at, wide * abs(t.slope), copy.y, copy.z);
+    const float share = 0.5 - t.seam / max(wide, 1e-6);
+    [branch] if (share > 0.0) c = lerp(c, line_color(t.other, 0.0, copy.y, copy.z), share);  // 閉じ目をまたぐ画素
+    [branch] if ((jumps & (JUMP_FALLS_AT_SEAM | JUMP_FALLS_AT_TURN)) != 0u) {
+        // 見えている部品の場所から、先へ一番近い、透ける方へ跳ぶ所。閉じ目の先は、1 を足した位置で考える
+        const float one = max(max(length(dx), length(dy)) * abs(t.pace), 1e-6), from = t.from - one * 0.5, repeat = max(color.repeat, 1e-3), offset = color.offset + copy.z;
+        const float to = t.at < t.from ? t.at + 1.0 : t.at;
+        float jump = 9.0;
+        if ((jumps & JUMP_FALLS_AT_TURN) != 0u) {
+            jump = (floor(from * repeat - offset) + 1.0 + offset) / repeat;
+            if (jump >= 1.0) jump = 1.0 + (floor(-offset) + 1.0 + offset) / repeat;
+        }
+        if ((jumps & JUMP_FALLS_AT_SEAM) != 0u) jump = min(jump, 1.0);
+        [branch] if (jump < to + max(one, wide * abs(t.slope)) * 0.5) c = lerp(line_color((jump > 1.0 ? jump - 1.0 : jump) - 0.75 / (repeat * float(color.cells)), 0.0, copy.y, copy.z), c, saturate(0.5 + (t.from - jump) / one));
+    }
+    return c;
+}
+
+float4 psmain(Varying v) : SV_Target {
+    const float2 dx = ddx(v.place.xy), dy = ddy(v.place.xy);
+    const float wide = length(float2(ddx(v.at), ddy(v.at)));
+    float4 c;
+    [branch] if (trace != 0u) {
+        const Trail trail = {v.trail.xy, 1u};
+        c = touch_color(last_touch(nodes, trail, saturate(v.place.z), v.place.xy, v.size, max(length(dx), length(dy))), dx, dy, v.copy, v.trail.z);
+    } else {
+        c = line_color(clamp(v.at, v.limit.x, v.limit.y), wide, v.copy.y, v.copy.z);
     }
     float cover = v.strength;
     if (v.soft != 0u) {

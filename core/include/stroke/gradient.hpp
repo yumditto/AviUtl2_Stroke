@@ -60,10 +60,17 @@ struct Ramp {
 // 表の元になる色。位置 t (0〜1) での値 (乗算済みα・リニア)
 Rgba color_at(const Gradient& gradient, double t);
 
+// 全部の色が同じ (どこを引いても同じ色)
+bool single_color(const Gradient& gradient);
+
 Ramp make_ramp(const Gradient& gradient);
 
 // 線の位置 at を中心に、幅 width (どちらも 0〜1) の間の平均。画素シェーダと同じ計算 (明るさは掛けない)
 Rgba ramp_color(const Ramp& ramp, const expand::ColorLook& look, float at, float width);
+
+// 色の位置が線の終わりから初めへ跳ぶ所 (閉じ目) と、表の終わりから初めへ跳ぶ所 (繰り返しや「位置」のずらし) の描き方。expand::kJump… (stroke_touch.hpp) の組み合わせ。
+// look の offset には、コピーごとのずらしも足しておく
+std::uint32_t color_jumps(const Ramp& ramp, const expand::ColorLook& look);
 
 // 色相を degrees 度回した色 (乗算済みα・リニア)。画素シェーダと同じ計算
 Rgba turned_hue(const Rgba& color, float degrees);

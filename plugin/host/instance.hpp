@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "source_cache.hpp"
+#include "stroke/deform.hpp"
 #include "stroke/gradient.hpp"
 #include "stroke/image_outline.hpp"
 #include "stroke/path.hpp"
@@ -20,6 +21,7 @@ struct LineKey {
     double tolerance = 0;
     double radius = 0;
     Ribbon ribbon;
+    Deform deform;
     bool operator==(const LineKey&) const = default;
 };
 
@@ -30,10 +32,12 @@ struct MoveKey {
     float miter_limit = 0;
     double tolerance = 0;
     double half = 0;  // すき間に合わせて細くするときの、線の太さの半分 (0 = 細くしない)
+    double radius = 0;  // LineKey と同じ。コピーごとに「変形」が違うときだけ使う
+    Deform deform;
     bool operator==(const MoveKey&) const = default;
 };
 
-// リピーターの「平行」で、lines をずらしたもの。コピー 1 本ごと
+// リピーターの「平行」や「変形」で、lines と違う形になったもの。コピー 1 本ごと
 struct ShiftedLines {
     bool valid = false;
     MoveKey key;

@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "deform_items.hpp"
 #include "repeat_items.hpp"
 #include "space_items.hpp"
 #include "stroke/canvas.hpp"
@@ -17,6 +18,7 @@
 
 namespace stroke::host {
 
+enum class DrawStyle : int { Crisp = 0, Soft = 1 };  // 描き方
 enum class Quality : int { Auto = 0, Preview = 1, Best = 2 };
 // 色の基準。奥行きは、メディアオブジェクトだけが選べる (docs/s6-3d.md)
 enum class Basis : int { Whole = 0, Visible = 1, Dash = 2, ScreenX = 3, ScreenY = 4, Depth = 5 };
@@ -24,6 +26,7 @@ enum class Basis : int { Whole = 0, Visible = 1, Dash = 2, ScreenX = 3, ScreenY 
 enum class PenChoice : int { Round = 0, Flat = 1, Ball = 2 };
 using ColorList = FILTER_ITEM_COLOR_LIST<kMaxColors>;
 
+inline FILTER_ITEM_SELECT::ITEM draw_style_list[] = {{L"くっきり", static_cast<int>(DrawStyle::Crisp)}, {L"やわらか", static_cast<int>(DrawStyle::Soft)}, {nullptr, 0}};
 inline FILTER_ITEM_SELECT::ITEM cap_list[] = {
     {L"丸", static_cast<int>(Cap::Round)}, {L"四角", static_cast<int>(Cap::Square)}, {L"切り落とし", static_cast<int>(Cap::Butt)}, {nullptr, 0}};
 inline FILTER_ITEM_SELECT::ITEM join_list[] = {
@@ -72,6 +75,7 @@ struct Look {
     StrokeStyle style;
     Layout layout;
     Ribbon ribbon;
+    Deform deform;
     double half = 0;  // 太さの半分 (px)
     double wide = 1;  // 太さのモードの、一番太い所の倍率
     // 立体 (docs/s6-3d.md)
@@ -85,6 +89,7 @@ struct LookItems {
     explicit LookItems(bool with_space);
 
     FILTER_ITEM_GROUP group_line{L"線"};
+    FILTER_ITEM_SELECT draw_style_item{L"描き方", static_cast<int>(DrawStyle::Crisp), draw_style_list};
     FILTER_ITEM_TRACK width_item{L"太さ", 20.0, 0.0, 2000.0, 0.1, nullptr, 0.25};
     FILTER_ITEM_SELECT start_cap_item{L"始点の端", static_cast<int>(Cap::Round), cap_list};
     FILTER_ITEM_SELECT end_cap_item{L"終点の端", static_cast<int>(Cap::Round), cap_list};
@@ -96,6 +101,14 @@ struct LookItems {
     FILTER_ITEM_TRACK opacity_item{L"不透明度", 100.0, 0.0, 100.0, 0.1};
 
     // ここから下は「グループ::名前」。画面には :: の後ろだけが出る
+    // 「描き方」が「やわらか」のときだけ出る (docs/s7-soft-deform.md)
+    FILTER_ITEM_GROUP group_soft{L"やわらか"};
+    FILTER_ITEM_TRACK soft_blur_item{L"やわらか::ぼかし", 100.0, 0.0, 100.0, 0.1};
+    FILTER_ITEM_TRACK soft_inner_item{L"やわらか::内部", 100.0, 0.0, 100.0, 0.1};
+    FILTER_ITEM_TRACK soft_hue_item{L"やわらか::薄い所の色相", 0.0, -360.0, 360.0, 0.1};
+    FILTER_ITEM_TRACK soft_saturation_item{L"やわらか::薄い所の彩度", 0.0, 0.0, 100.0, 0.1};
+    FILTER_ITEM_TRACK soft_light_item{L"やわらか::濃い所の明るさ", 0.0, 0.0, 100.0, 0.1};
+
     FILTER_ITEM_GROUP group_width{L"太さ"};
     FILTER_ITEM_SELECT width_mode_item{L"太さ::モード", static_cast<int>(WidthMode::Constant), width_mode_list};
     FILTER_ITEM_TRACK width_start_item{L"太さ::始点", 100.0, 0.0, 1000.0, 0.1, nullptr, 0.2};
@@ -135,6 +148,7 @@ struct LookItems {
     FILTER_ITEM_SELECT quality_item{L"品質", static_cast<int>(Quality::Auto), quality_list};
     FILTER_ITEM_CHECK log_item{L"ログ出力", false};
 
+    DeformItems deform;
     RepeatItems repeat;
     SpaceItems space;  // 立体の項目を出さないときは、初めの値のまま
 
@@ -144,6 +158,7 @@ struct LookItems {
     float color_offset(const Values& v) const;
     // 色の置き方。area = 線の全体が入る範囲 (画面の X・Y が基準のとき、その端から端まで)
     expand::ColorLook color_look(const Bounds& area) const;
+    bool soft() const { return draw_style_item.value == static_cast<int>(DrawStyle::Soft); }
     bool best_quality() const;  // 「最高」で描くか。「自動」は、書き出しのときだけ
     std::wstring label(const Look& look) const;         // ログ用
     std::wstring color_label(const Gradient& g) const;  // ログ用。色の並びの値を全部 (本体が色を足したときの位置も分かる)

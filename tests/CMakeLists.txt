@@ -7,6 +7,7 @@ add_executable(stroke_core_tests
   test_canvas.cpp
   test_color.cpp
   test_dash.cpp
+  test_deform.cpp
   test_gradient.cpp
   test_layout.cpp
   test_image_outline.cpp
@@ -19,7 +20,9 @@ add_executable(stroke_core_tests
   test_shapes.cpp
   test_sources.cpp
   test_space.cpp
+  test_soft.cpp
   test_stroke_mesh.cpp
+  test_touch.cpp
   test_width.cpp
 )
 target_link_libraries(stroke_core_tests PRIVATE stroke::core stroke_doctest)

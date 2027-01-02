@@ -93,12 +93,10 @@ inline void check_line(const char* name, const Frame& f, const Line& l, bool bes
 
 // core の計算 (単体テストで正解の形と比べてある) から作った形と比べる。1 画素を (1 / step)² に分けて数える。
 // 正解は部品の形から数える (1px より細い所は薄い)。opacity = 不透明度
-inline void check_mesh(const char* name, const Frame& f, const Path& path, const StrokeStyle& style, float step, float opacity = 1.0f, bool best = false,
-                const Layout& layout = Layout(), double twist_start = 0, double twist_end = 0) {
+inline void check_mesh(const char* name, const Frame& f, const StrokeMesh& mesh, const StrokeStyle& style, float step, float opacity = 1.0f, bool best = false) {
     const Picture& p = f.picture;
     check(f.ok && !p.pixels.empty(), "%s: 描けていない", name);
     if (p.pixels.empty()) return;
-    const StrokeMesh mesh = build_mesh(lay_out(flatten(path, 0.02, style.width * 0.5, {style.pen == Pen::Flat, twist_start, twist_end}), layout, style.width * 0.5, 0.02), style, 0.02);
     test::Grid g;
     g.step = step;
     g.left = f.left();
@@ -145,6 +143,12 @@ inline void check_mesh(const char* name, const Frame& f, const Path& path, const
     const float slack = edge_slack(best) + step * 0.6f;
     check(worst < slack, "%s: 濃さが正解と %.3f 違う画素がある (%.0f, %.0f)", name, worst, f.left() + static_cast<float>(bad_x), f.top() + static_cast<float>(bad_y));
     check(std::abs(area - want_area) <= want_area * 0.01 + 1.0, "%s: 面積 %.1f (正解 %.1f)", name, area, want_area);
+}
+inline void check_mesh(const char* name, const Frame& f, const Path& path, const StrokeStyle& style, float step, float opacity = 1.0f, bool best = false,
+                const Layout& layout = Layout(), double twist_start = 0, double twist_end = 0) {
+    if (f.picture.pixels.empty()) return check(false, "%s: 描けていない", name);
+    const std::vector<FlatContour> lines = flatten(path, 0.02, style.width * 0.5, {style.pen == Pen::Flat, twist_start, twist_end});
+    check_mesh(name, f, build_mesh(lay_out(lines, layout, style.width * 0.5, 0.02), style, 0.02), style, step, opacity, best);
 }
 
 // 両端のアンカーが、線の端の真ん中に出ているか
@@ -397,5 +401,11 @@ void effect_scenes(FakeHost& host);
 // 3D (S6)
 void space_scenes(FakeHost& host);
 void space_limits(FakeHost& host);
+// S7 の場面 (やわらか)。soft_scenes.cpp
+void soft_scenes(FakeHost& host);
+// S7 の場面 (変形)。deform_scenes.cpp
+void deform_scenes(FakeHost& host);
+void overlap_scenes(FakeHost& host);
+void overlap_cost(FakeHost& host);
 
 }  // namespace stroke::host_test

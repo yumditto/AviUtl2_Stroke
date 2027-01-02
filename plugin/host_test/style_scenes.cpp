@@ -108,8 +108,11 @@ struct Items {
 };
 
 // 線の中の画素の色を、位置 at(x, y) から計算した色と比べる。境目では、1 画素の幅で平均した色が正解。
-// ends = 線の端 (その先は端の色のまま)。戻り値は一番大きい差 (本体の画像の値で)
+// ends = 線の端 (その先は端の色のまま)。戻り値は一番大きい差 (本体の画像の値で)。
+// per_pixel = 1 画素での、位置の変わり方。0 なら、位置の変わり方が場所で違うので、画素の中の 8x8 個の点の平均を正解にする。
+// そのとき、1 画素の中で色が大きく変わる所 (縞の境目) だけは、平均のしかたの違いの分、kStep まで許す
 float check_colors(const char* name, const Frame& f, const Items& it, const std::function<double(double, double)>& at, double per_pixel, float slack) {
+    constexpr float kStep = 0.3f;
     const Gradient g = it.gradient();
     float worst = 0;
     int bad_x = 0, bad_y = 0, count = 0;
@@ -121,8 +124,13 @@ float check_colors(const char* name, const Frame& f, const Items& it, const std:
             if (!(t >= -9.0)) continue;  // 比べない所
             float want[4] = {};
             constexpr int kTaps = 64;
+            float low = 1e9f, high = -1e9f;
+            bool outside = false;
             for (int i = 0; i < kTaps; ++i) {
-                const double u = std::clamp(t + per_pixel * ((i + 0.5) / kTaps - 0.5), 0.0, 1.0 - 1e-9) * repeat - offset, turn = std::floor(u);
+                const double here = per_pixel > 0 ? t + per_pixel * ((i + 0.5) / kTaps - 0.5)
+                                                  : at(static_cast<double>(f.left()) + x + (i % 8 + 0.5) / 8, static_cast<double>(f.top()) + y + (i / 8 + 0.5) / 8);
+                outside = outside || here < -9.0;
+                const double u = std::clamp(here, 0.0, 1.0 - 1e-9) * repeat - offset, turn = std::floor(u);
                 double v = u - turn;
                 if (it.mirror->value && std::fmod(std::abs(turn), 2.0) == 1.0) v = 1 - v;
                 const Rgba k = color_at(g, v);
@@ -130,7 +138,10 @@ float check_colors(const char* name, const Frame& f, const Items& it, const std:
                 want[1] += k.g / kTaps;
                 want[2] += k.b / kTaps;
                 want[3] += k.a / kTaps;
+                low = std::min(low, k.r - k.b);
+                high = std::max(high, k.r - k.b);
             }
+            if (outside) continue;
             ++count;
             const float a = want[3] * static_cast<float>(it.opacity->value / 100), glow = 1 + static_cast<float>(it.glow->value);
             float d = std::abs(c.a - a);
@@ -140,6 +151,7 @@ float check_colors(const char* name, const Frame& f, const Items& it, const std:
                 const float w = a > 0 ? linear_to_srgb(want[i] / want[3] * glow) * a : 0.0f;
                 d = std::max(d, std::abs(got[i] - w) / std::max(w, 1.0f));
             }
+            if (per_pixel == 0 && high - low > 0.1f) d *= std::min(slack / kStep, 1.0f);
             if (d <= worst) continue;
             worst = d;
             bad_x = x;
@@ -191,7 +203,9 @@ void style_scenes(FakeHost& host) {
     it.width->value = 40;
     it.start_cap->value = it.end_cap->value = static_cast<int>(Cap::Butt);
     set_points(data, {pt(-250, 0), pt(250, 0)});
-    const auto along = [](double x, double y) { return std::abs(y) < 18 && std::abs(x) < 249 ? (x + 250) / 500 : -10; };
+    // 色の位置は、丸いブラシを動かして、最後に触れた所 (docs/s7-overlap.md)。まっすぐな線では、丸の先の方の縁が届くところ
+    const auto touch = [](double x, double y, double end) { return std::min(x + std::sqrt(std::max(20.0 * 20.0 - y * y, 0.0)), end); };
+    const auto along = [&](double x, double y) { return std::abs(y) < 18 && std::abs(x) < 249 ? (touch(x, y, 250) + 250) / 500 : -10; };
     const auto rainbow = [&] { set_colors(it.color, {{0xff3050, 0}, {0xffc020, 35}, {0x20c0ff, 70}, {0x6030ff, 100}}); };
     rainbow();
     const char* const mix_names[] = {"Oklab", "OkLCh", "リニアRGB", "sRGB", "HSL"};
@@ -200,7 +214,7 @@ void style_scenes(FakeHost& host) {
         it.mix->value = i;
         const Frame f = host.render();
         save(f, mix_files[i]);
-        check_colors(mix_names[i], f, it, along, 1 / 500.0, 0.006f);
+        check_colors(mix_names[i], f, it, along, 0, 0.006f);
     }
     it.mix->value = 0;
     for (const double blend : {0.0, 30.0}) {
@@ -209,7 +223,7 @@ void style_scenes(FakeHost& host) {
             it.offset->value = offset;
             const Frame f = host.render();
             if (blend == 0 && offset == 0) save(f, L"41_stripes.png");
-            check_colors("縞", f, it, along, 1 / 500.0, 0.05f);  // 境目の画素は、表の 1 段の分だけ違う
+            check_colors("縞", f, it, along, 0, 0.05f);  // 境目の画素は、表の 1 段の分だけ違う
         }
     }
     it.blend->value = 100;
@@ -220,7 +234,7 @@ void style_scenes(FakeHost& host) {
         it.offset->value = 20;
         const Frame f = host.render();
         save(f, i == 0 ? L"42_repeat.png" : i == 1 ? L"42_repeat_mirror.png" : i == 2 ? L"42_repeat_loop.png" : L"42_repeat_mirror_loop.png");
-        check_colors("繰り返し", f, it, along, 1 / 500.0, 0.02f);
+        check_colors("繰り返し", f, it, along, 0, 0.02f);
     }
     it.mirror->value = it.loop->value = false;
     it.repeat->value = 1;
@@ -241,14 +255,14 @@ void style_scenes(FakeHost& host) {
     it.opacity->value = 70;
     Frame f = host.render();
     save(f, L"43_transparent.png");
-    check_colors("透明を含む", f, it, along, 1 / 500.0, 0.006f);
+    check_colors("透明を含む", f, it, along, 0, 0.006f);
     it.opacity->value = 100;
     // 色相と発光
     rainbow();
     it.hue->value = 100;
     it.glow->value = 2;
     f = host.render();
-    check_colors("発光 2", f, it, along, 1 / 500.0, 0.006f);
+    check_colors("発光 2", f, it, along, 0, 0.006f);
     check(std::any_of(f.picture.pixels.begin(), f.picture.pixels.end(), [](const Pixel& p) { return p.r > 1.3f; }), "発光で 1.0 を超えない");
     it.hue->value = it.glow->value = 0;
 
@@ -257,11 +271,11 @@ void style_scenes(FakeHost& host) {
     it.trim_end->value = 60;
     const auto cut = [](double x, double y) { return std::abs(y) < 18 && x > -148 && x < 48; };
     f = host.render();
-    check_colors("トリム + パス全体", f, it, [&](double x, double y) { return cut(x, y) ? (x + 250) / 500 : -10; }, 1 / 500.0, 0.006f);
+    check_colors("トリム + パス全体", f, it, [&](double x, double y) { return cut(x, y) ? (touch(x, y, 50) + 250) / 500 : -10; }, 0, 0.006f);
     it.basis->value = 1;
     f = host.render();
     save(f, L"44_visible.png");
-    check_colors("トリム + 見えている範囲", f, it, [&](double x, double y) { return cut(x, y) ? (x + 150) / 200 : -10; }, 1 / 200.0, 0.006f);
+    check_colors("トリム + 見えている範囲", f, it, [&](double x, double y) { return cut(x, y) ? (touch(x, y, 50) + 150) / 200 : -10; }, 0, 0.006f);
     it.basis->value = 3;  // 線の見た目の左端から右端まで (太さの分を含む)。トリムで変わらない
     f = host.render();
     check_colors("画面のX", f, it, [&](double x, double y) { return cut(x, y) ? (x + 270) / 540 : -10; }, 1 / 540.0, 0.006f);
@@ -270,24 +284,24 @@ void style_scenes(FakeHost& host) {
     check_colors("画面のY", f, it, [&](double x, double y) { return cut(x, y) ? (y + 20) / 40 : -10; }, 1 / 40.0, 0.03f);
     it.reset();
 
-    // --- 色: 円の上で、位置 = 角度。閉じ目 (真上) の外でも中でも合う ---
+    // --- 色: 円の上で、位置 = 最後に触れた丸の角度。閉じ目 (真上) の外でも中でも合う ---
     it.source->value = 1;
     it.shape_width->value = it.shape_height->value = 280;
     it.width->value = 50;
     set_colors(it.color, {{0xff3050, 0}, {0xffc020, 25}, {0x20c070, 50}, {0x3060ff, 75}});
     it.loop->value = true;
     const auto angle = [](double x, double y) {
-        const double t = std::atan2(x, -y) / (2 * 3.14159265358979);
-        const double r = std::hypot(x, y);
+        const double r = std::hypot(x, y), ahead = std::acos(std::clamp((r * r + 140.0 * 140.0 - 25.0 * 25.0) / (2 * r * 140.0), -1.0, 1.0));
+        const double t = (std::atan2(x, -y) + ahead) / (2 * 3.14159265358979);
         return r > 118 && r < 162 && std::abs(x) > 1 ? t - std::floor(t) : -10;
     };
     f = host.render();
     save(f, L"45_ring_loop.png");
-    check_colors("円のループ", f, it, angle, 1 / 880.0, 0.012f);
+    check_colors("円のループ", f, it, angle, 0, 0.012f);
     it.loop->value = false;
     f = host.render();
     save(f, L"45_ring_seam.png");
-    check_colors("円の閉じ目", f, it, angle, 1 / 880.0, 0.012f);
+    check_colors("円の閉じ目", f, it, angle, 0, 0.012f);
     it.trim_offset->value = 37;
     const Frame turned = host.render();
     check(same(f.picture, turned.picture), "全部が見えていて「パス全体」なのに、トリムのオフセットで絵が変わる");
@@ -313,12 +327,14 @@ void style_scenes(FakeHost& host) {
         it.trim_start->value = 30;
         it.trim_end->value = 70;
         const Frame middle = host.render();
+        const Vec3 stop = std::find_if(line.points.begin(), line.points.end(), [&](const FlatPoint& q) { return q.s >= line.points.back().s * 0.7; })->p;
         const auto inside = [&](int x, int y) { return middle.picture.at(x, y).a == 1.0f; };
         int mixed = 0, compared = 0;
         for (int y = 1; y + 1 < f.picture.height; ++y) {
             for (int x = 1; x + 1 < f.picture.width; ++x) {
-                // 書き終わり (青) が上に乗る所は比べない (青い端の角は、上へ 16px まで出る)
-                if (f.top() + static_cast<float>(y) > -17 || !inside(x, y) || !inside(x - 1, y) || !inside(x + 1, y) || !inside(x, y - 1) || !inside(x, y + 1)) continue;
+                // 書き終わり (青) の丸い端が上に乗る所と、途中だけの線の終わり (そこから先の色が無い) は比べない
+                if (f.top() + static_cast<float>(y) > -27 || std::hypot(f.left() + static_cast<float>(x) - static_cast<float>(stop.x), f.top() + static_cast<float>(y) - static_cast<float>(stop.y)) < 51 ||
+                    !inside(x, y) || !inside(x - 1, y) || !inside(x + 1, y) || !inside(x, y - 1) || !inside(x, y + 1)) continue;
                 ++compared;
                 if (std::abs(middle.picture.at(x, y).g - f.picture.at(x, y).g) > 0.01f) ++mixed;
             }

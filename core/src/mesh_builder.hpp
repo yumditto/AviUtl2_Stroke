@@ -1,13 +1,17 @@
 #pragma once
 // 折れ線から部品を作る所。平らな線 (stroke_mesh.cpp) と立体の線 (space_mesh.cpp) で共用する。このファイルは core の中だけで使う
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <numbers>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
+#include "stroke/soft_shape.hpp"
+#include "stroke/stroke_touch.hpp"
 #include "stroke/space.hpp"
 #include "stroke/stroke_mesh.hpp"
 
@@ -18,6 +22,9 @@ using expand::Piece;
 using expand::uint;
 
 inline constexpr double kPi = std::numbers::pi;
+inline constexpr double kLeastSeam = 0.25;  // 「やわらか」の継ぎ目で分け合う幅の半分の、一番小さい値 (px)
+inline constexpr double kFadeFrom = 2.0;  // 「やわらか」の角から、まっすぐな所を過ぎて、太さの半分のこの倍までは、2 つの区間の濃い方を取る
+inline constexpr std::size_t kMostGuards = 96;  // 角の手前の線の、調べる区間の数の上限
 inline constexpr double kThinRadius = 0.5;  // これより細い線は、この太さのまま薄くする (1px より細い線がちらつかないように)
 
 struct Dir {
@@ -33,6 +40,28 @@ inline Dir flat_direction(const Vec3& v, const Vec3& other) {
         if (n > 1e-6) return {d.x / n, d.y / n};
     }
     return {};
+}
+
+// 線を、終わりから初めへ並べ直したもの (StrokeStyle::front_first())
+inline FlatContour turned(const FlatContour& line) {
+    FlatContour out = line;
+    std::reverse(out.points.begin(), out.points.end());
+    const double length = line.points.empty() ? 0.0 : line.points.back().s;
+    for (FlatPoint& p : out.points) {
+        p.s = length - p.s;
+        std::swap(p.in, p.out);
+        std::swap(p.at_in, p.at_out);
+        for (Vec3* const d : {&p.in, &p.out}) *d = {-d->x, -d->y, -d->z};
+    }
+    return out;
+}
+inline SpaceLine turned(const SpaceLine& line) {
+    SpaceLine out = line;
+    out.line = turned(line.line);
+    std::reverse(out.spots.begin(), out.spots.end());
+    std::reverse(out.places.begin(), out.places.end());
+    std::swap(out.cut_start, out.cut_end);
+    return out;
 }
 
 // 折れ線の点に、太さを合わせたもの
@@ -53,6 +82,7 @@ struct Point {
 // 立体の線の点。大きさは、点ごとに違う拡大率で画面に写る
 struct SpacePoint : Point {
     SpaceSpot spot;
+    double place = 0;      // SpaceLine::places
     double zoom = 1;       // 平らな座標の 1px が、画面で一番長く写る向きの長さ (px)
     double thin = kThinRadius;  // 画面で 0.5px になる半分の太さ
     double strength = 1;
@@ -131,6 +161,7 @@ inline SpacePoint between(const SpacePoint& a, const SpacePoint& b, double t, bo
     m.at_in = m.at_out = a.at_out + (b.at_in - a.at_out) * u;
     m.fade = a.fade + (b.fade - a.fade) * u;
     m.spot = between(a.spot, b.spot, u);
+    m.place = a.place + (b.place - a.place) * u;
     measure_spot(m);
     return m;
 }
@@ -152,19 +183,33 @@ public:
         pieces_.reserve(points + lines * 12);
     }
 
+    template <typename Line>
+    void add_all(const std::vector<Line>& lines) {
+        if (style_.front_first()) {
+            for (auto line = lines.rbegin(); line != lines.rend(); ++line) add(turned(*line));
+        } else {
+            for (const Line& line : lines) add(line);
+        }
+    }
     void add(const FlatContour& line) { add(line, nullptr); }
     void add(const SpaceLine& line) { add(line.line, &line); }
 
     void add(const FlatContour& line, const SpaceLine* space) {
         std::vector<P> pts = prepare(line, space);
         if (pts.empty()) return;
-        if (pts.size() == 1 && style_.start == Cap::Butt && style_.end == Cap::Butt) return;  // 長さの無い線
+        if (pts.size() == 1 && !style_.soft && style_.start == Cap::Butt && style_.end == Cap::Butt) return;  // 長さの無い線
+        // 閉じた線の、色のためにたどれるように足す点。「やわらか」では線が逆に並んでいるので、番号の小さい方へたどる
+        const uint extra = style_.trace && line.closed && pts.size() > 1 ? around(pts) : 0u;
+        if (style_.soft && extra > 0) {
+            mesh.nodes.resize(mesh.nodes.size() + extra);
+            if constexpr (kSpace) places.resize(places.size() + extra);
+        }
         const uint base = static_cast<uint>(mesh.nodes.size());
         for (const P& p : pts) {
             Node n{};
             n.x = static_cast<float>(p.p.x);
             n.y = static_cast<float>(p.p.y);
-            n.z = static_cast<float>(p.p.z);
+            n.z = static_cast<float>(style_.soft || style_.trace ? p.s : p.p.z);
             n.at_in = static_cast<float>(p.at_in);
             n.at_out = static_cast<float>(p.at_out);
             n.in_x = static_cast<float>(p.in.x);
@@ -182,10 +227,24 @@ public:
         }
         const std::size_t first_piece = pieces_.size();
         const uint last = static_cast<uint>(pts.size()) - 1;
+        trace_end_ = style_.soft ? base - extra : base + last + extra;
+        if (extra > 0) go_around(pts, base, extra);
         const bool cut_start = space && space->cut_start, cut_end = space && space->cut_end;
         if constexpr (kSpace) {
             open_section(pts.front());
-            sum_turns(pts);
+            if (!style_.soft) sum_turns(pts);
+        }
+        if (style_.soft) {
+            // 元の線の同じ所で切ると、すぐ隣のコピーとの前後が、線の途中で入れ替わらない。長さの違うコピーとも切れ目が合うように、2 の累乗に分ける
+            if constexpr (kSpace) {
+                const double count = space->length * depth_zoom / std::max(base_w, 1e-6) / section_length;
+                section_steps_ = std::exp2(std::ceil(std::log2(std::clamp(count, 1.0, 65536.0))));
+            }
+            measure_folds(pts, base, line.closed, cut_start, cut_end);
+            add_soft(pts, base, line.closed, cut_start, cut_end);
+            join_corners(pts, base, line.closed, first_piece);
+            if constexpr (kSpace) close_section();
+            return;
         }
         if (!line.closed && !cut_start) cap(base, pts.front(), true);
         for (uint i = 0; i < last; ++i) {
@@ -196,6 +255,7 @@ public:
             push(body);
             const P& p = pts[i + 1];
             if (p.corner && (i + 1 < last || line.closed)) join(base + i + 1, p);
+            if (i + 1 == last && mesh.nodes[trace_end_].fade < 0.0f) finish_disc(base + last, p);
             if constexpr (kSpace) {
                 run_section(pts[i], p);
                 if (!p.corner && i + 1 < last) next_section(pts, i + 1);
@@ -205,10 +265,20 @@ public:
             if (!cut_end) cap(base + last, pts.back(), false);
             clip_ends(pts, base, first_piece, cut_start, cut_end);
         }
+        for (std::size_t i = first_piece; style_.trace && i < pieces_.size(); ++i) {
+            Piece& p = pieces_[i];
+            if ((p.kind & 255u) == expand::kBody) p.count = trace_end_ - p.node;
+            else p.next = trace_end_;
+        }
         if constexpr (kSpace) close_section();
     }
 
     StrokeMesh finish(const StrokeStyle& style) {
+        if (style_.soft) {
+            mesh.pieces = std::move(pieces_);
+            measure(style);
+            return std::move(mesh);
+        }
         // 線の終わりの方を先に描く (先に描いたものが手前に残る)。1px より細くて薄い所は、濃い所を隠さないように後へ回す
         std::reverse(pieces_.begin(), pieces_.end());
         const auto strength = [&](const Piece& p) {
@@ -274,9 +344,23 @@ private:
         while (to + 1 < pts.size() && pts[to + 1].s - pts[i].s < reach) ++to;
         return turns_[to] - turns_[from] > kPi / 3.0;
     }
+    // 「やわらか」の立体の線を、点 i でまとまりに切るか。切れ目に一番近い点で切るので、線を逆にたどるコピーとも、同じ点で切れる
+    bool cuts_at([[maybe_unused]] const std::vector<P>& pts, [[maybe_unused]] std::size_t i) const {
+        if constexpr (kSpace) {
+            if (i == 0 || i + 1 >= pts.size()) return false;
+            const double mark = std::round(pts[i].place * section_steps_), here = std::abs(pts[i].place * section_steps_ - mark);
+            return here <= std::abs(pts[i - 1].place * section_steps_ - mark) && here < std::abs(pts[i + 1].place * section_steps_ - mark);
+        } else {
+            return false;
+        }
+    }
     void next_section(const std::vector<P>& pts, std::size_t i) {
         const double length = sections.back().length;
-        if (length < section_length || (length < section_length * 8.0 && bends_near(pts, i))) return;
+        if (style_.soft) {
+            if (!cuts_at(pts, i)) return;
+        } else if (length < section_length || (length < section_length * 8.0 && bends_near(pts, i))) {
+            return;
+        }
         close_section();
         open_section(pts[i]);
     }
@@ -298,7 +382,9 @@ private:
             p.half = half_width * std::max(f.width, 0.0);
             p.round = f.round;
             if constexpr (kSpace) {
-                p.spot = space->spots[static_cast<std::size_t>(&f - line.points.data())];
+                const auto index = static_cast<std::size_t>(&f - line.points.data());
+                p.spot = space->spots[index];
+                p.place = space->places[index];
                 measure_spot(p);
             }
             // 太さが 1px を切る所に点を足す。そこから先は太さを変えず、薄くしていく
@@ -322,14 +408,109 @@ private:
             pts[0].slope_in = pts[n - 1].slope_in;
             pts[n - 1].slope_out = pts[0].slope_out;
         }
+        if (style_.soft) face_forward(pts, line.closed);
+        // 閉じ目で線が自分と重なるときは、終わりの色が丸い形で上に乗るように、角と同じ扱いにする
+        if (style_.front_first() && line.closed && n > 1 && std::abs(pts[0].at_out - pts[n - 1].at_in) > 1e-6 && crowded(pts)) pts[0].corner = pts[n - 1].corner = true;
         for (std::size_t i = line.closed ? 0 : 1; i < (line.closed ? n : n - 1); ++i) connect(pts[i]);
+        if (style_.soft) tighten(pts, line.closed);
         return pts;
+    }
+
+    // 「平行」で内側へずらした線には、元の線の向きと逆に進む所がある。点の向きを、線の進む向きにそろえる
+    static void face_forward(std::vector<P>& pts, bool closed) {
+        const std::size_t n = pts.size();
+        const auto face = [](Dir& way, const P& a, const P& b) {
+            if (way.x * (b.p.x - a.p.x) + way.y * (b.p.y - a.p.y) < 0.0) way = {-way.x, -way.y};
+        };
+        for (std::size_t i = 0; i + 1 < n; ++i) {
+            face(pts[i].out, pts[i], pts[i + 1]);
+            face(pts[i + 1].in, pts[i], pts[i + 1]);
+        }
+        if (n < 2) return;
+        pts[0].in = closed ? pts[n - 1].in : pts[0].out;
+        pts[n - 1].out = closed ? pts[0].out : pts[n - 1].in;
+    }
+
+    // 「やわらか」で、太さの半分より急に曲がる所は、全部の点をとがった角にする。なめらかな継ぎ目の面は、曲がりの中心の先で順番が入れ替わり、
+    // 曲がりの内側を 2 度塗ってしまうため。とがった角は丸くつながるので、形が変わらない範囲で点を減らせる
+    void tighten(std::vector<P>& pts, bool closed) const {
+        const std::size_t n = pts.size();
+        if (n < 3) return;
+        const auto turn = [](const Dir& u, const Dir& v) {
+            const double c = std::abs(cross(u, v)), d = dot(u, v);
+            return c < d * 0.1 ? c / d : std::atan2(c, d);  // 小さな角度は、割り算だけで足りる
+        };
+        const auto tight = [&](const P& a, const P& p, const P& b) {
+            const Dir u{p.p.x - a.p.x, p.p.y - a.p.y}, v{b.p.x - p.p.x, b.p.y - p.p.y};
+            return (std::sqrt(dot(u, u)) + std::sqrt(dot(v, v))) * 0.5 < turn(u, v) * (p.radius() * 1.1 + 1.0);
+        };
+        std::vector<char> marks(n);
+        for (std::size_t i = 1; i + 1 < n; ++i) marks[i] = !pts[i].corner && tight(pts[i - 1], pts[i], pts[i + 1]);
+        if (closed && !pts[0].corner) marks[0] = marks[n - 1] = tight(pts[n - 2], pts[0], pts[1]);
+        // 曲がる向きがすぐ変わる所では、点の並びより、点での向きの方が急に変わる。継ぎ目の面はこの向きに立つ
+        for (std::size_t i = 0; i + 1 < n; ++i) {
+            const P &a = pts[i], &b = pts[i + 1];
+            if (b.s - a.s >= turn(a.out, b.in) * (std::max(a.radius(), b.radius()) * 1.1 + 1.0)) continue;
+            for (const std::size_t k : {i, i + 1}) {
+                if (pts[k].corner || (!closed && (k == 0 || k + 1 == n))) continue;
+                marks[k] = 1;
+                if (closed && (k == 0 || k + 1 == n)) marks[0] = marks[n - 1] = 1;
+            }
+        }
+        // 色が線に沿って変わるときは、重いので、なめらかな所の点も減らす。「平行」のコピーでは、一番外の線に合わせて、必要な数の何倍もの点がある。
+        // 立体の線では、コピーどうしが同じ所で切れるように、減らさない (cuts_at())
+        const bool thin = !kSpace && style_.front_first();
+        if (!thin && std::find(marks.begin(), marks.end(), 1) == marks.end()) return;
+        for (std::size_t i = 0; i < n; ++i) pts[i].corner = pts[i].corner || marks[i];
+        std::vector<P> out{pts[0]};
+        for (std::size_t a = 0; a + 1 < n;) {
+            std::size_t b = a + 1;
+            double most = turn(pts[a].out, pts[b].in);
+            const double radius = pts[a].radius(), slack = soft_slack(radius), least = thin_slack(radius);
+            const auto smooth = [&] {  // path.cpp の Builder と同じ決め方
+                most = std::max(most, turn(pts[a].out, pts[b + 1].in));
+                return thin && !pts[b].corner && most < 0.35 && ((pts[b + 1].s - pts[a].s) * most + radius * most * most) / 8.0 <= least && fits(pts, a, b + 1, std::min(least, slack));
+            };
+            while (b + 1 < n && b - a < 64 && (marks[b] ? fits(pts, a, b + 1, slack) : smooth())) ++b;
+            out.push_back(pts[b]);
+            a = b;
+        }
+        pts = std::move(out);
+    }
+
+    // 「やわらか」で、形のずれが見えない範囲 (px)。ぼけの幅の 1%
+    double soft_slack(double radius) const {
+        const double blur = std::isfinite(style_.soft_blur) ? std::clamp(static_cast<double>(style_.soft_blur), 0.0, 1.0) : 1.0;
+        return std::max(tolerance_ * 0.5, radius * blur * 0.01);
+    }
+    // なめらかな所の点を減らすときの、ずれの上限 (px)。1 本なら、点の細かさはふつうの線と同じ。コピーが多いときは、プレビュー (tolerance_ = 0.1) で、ぼけの幅の 0.5% まで
+    double thin_slack(double radius) const { return tolerance_ * std::max(1.0, soft_slack(radius) * static_cast<double>(style_.loose)); }
+    // a と b の間の点が、まっすぐな区間で置きかえられるか。slack = ずれの上限 (px)
+    bool fits(const std::vector<P>& pts, std::size_t a, std::size_t b, double slack) const {
+        const P &from = pts[a], &to = pts[b];
+        const double wx = to.p.x - from.p.x, wy = to.p.y - from.p.y, size = wx * wx + wy * wy, whole = to.s - from.s;
+        if (!(whole > 0.0)) return false;
+        for (std::size_t k = a + 1; k < b; ++k) {
+            const P& p = pts[k];
+            const double qx = p.p.x - from.p.x, qy = p.p.y - from.p.y, t = size > 0.0 ? std::clamp((qx * wx + qy * wy) / size, 0.0, 1.0) : 0.0, run = (p.s - from.s) / whole;
+            const auto off = [&](double x, double y, double z) { return std::abs(x + (y - x) * run - z); };
+            if (const double x = qx - wx * t, y = qy - wy * t; x * x + y * y > slack * slack) return false;
+            if (off(from.radius(), to.radius(), p.radius()) > slack) return false;
+            if (off(from.fade, to.fade, p.fade) > 0.002 || off(from.at_out, to.at_in, p.at_in) > 0.002 || p.at_in != p.at_out) return false;
+            if constexpr (kSpace) {
+                const auto seen = [&](auto get) { return off(get(from), get(to), get(p)); };
+                if (seen([](const P& q) { return q.spot.x / q.spot.w; }) > slack || seen([](const P& q) { return q.spot.y / q.spot.w; }) > slack) return false;
+                if (seen([](const P& q) { return q.spot.w; }) > p.spot.w * 1e-3 || seen([](const P& q) { return q.spot.color_x; }) > 1e-4) return false;
+            }
+        }
+        return true;
     }
 
     // 前後の区間を、縁の 1 点でつなぐ (なめらかな所) か、角として間を埋めるかを決める
     void connect(P& p) const {
         const double turn = std::atan2(cross(p.in, p.out), dot(p.in, p.out));
-        const double tilt = style_.pen == Pen::Round ? tilt_angle(p.slope_in) - tilt_angle(p.slope_out) : 0.0;
+        // 「やわらか」の縁は、太さの変わり方で傾けない
+        const double tilt = style_.pen == Pen::Round && !style_.soft ? tilt_angle(p.slope_in) - tilt_angle(p.slope_out) : 0.0;
         const double bend = std::abs(turn) + std::abs(tilt);
         if (!p.round && bend < 0.1 && p.radius() * p.zoom * spread_ * bend * bend / 8.0 <= tolerance_ * 0.5) {
             const Dir d{p.in.x + p.out.x, p.in.y + p.out.y};
@@ -342,6 +523,299 @@ private:
     }
 
     void push(const Piece& p) { pieces_.push_back(p); }
+
+    // なめらかな継ぎ目の幅。となりの継ぎ目と、区間の長さより大きく違うと、分け前の合計が 1 からずれるので、少しずつ変える
+    void measure_folds(const std::vector<P>& pts, uint base, bool closed, bool cut_start, bool cut_end) {
+        const std::size_t n = pts.size();
+        std::vector<double> seam(n);
+        const auto length = [&](std::size_t i) { return pts[i + 1].s - pts[i].s; };
+        for (std::size_t i = 0; i < n; ++i) {
+            const double before = i > 0 ? length(i - 1) : closed && n > 1 ? length(n - 2) : 0.0, after = i + 1 < n ? length(i) : closed && n > 1 ? length(0) : 0.0;
+            const bool sharp = pts[i].corner || (i == 0 && cut_start) || (i + 1 == n && cut_end) || cuts_at(pts, i);
+            seam[i] = sharp ? kLeastSeam : std::max(std::max(before, after) * 2.0, kLeastSeam);
+        }
+        const auto relax = [&](double& to, double from, double by) { to = std::min(to, from + by * 0.4); };
+        for (int round = 0; round < (closed ? 2 : 1); ++round) {
+            for (std::size_t i = 1; i < n; ++i) relax(seam[i], seam[i - 1], length(i - 1));
+            for (std::size_t i = n - 1; i > 0; --i) relax(seam[i - 1], seam[i], length(i - 1));
+            if (closed && n > 1) seam[0] = seam[n - 1] = std::min(seam[0], seam[n - 1]);
+        }
+        for (std::size_t i = 0; i < n; ++i) mesh.nodes[base + i].slope_in = static_cast<float>(seam[i]);
+    }
+
+    // --- 「やわらか」のとがった角 ---
+    // 角の先の区間は、手前の線の濃さに足りない分だけを塗る (soft_shape.hlsl の soft_prior())。そのために、角の先の区間に、手前の線の点の番号を入れる。
+    // 閉じた線では、閉じ目の角の手前の区間にも、線の初めの方を入れる。2 つの線が互いに相手の分を引くと薄くなるので、いつも後の方だけが引く
+
+    // 線の点の、番号で数えた場所。閉じた線では、番号が一周より先や、初めより前にも続く
+    struct Spot {
+        double x = 0, y = 0, s = 0;
+        std::size_t raw = 0;
+    };
+    struct Loop {
+        const std::vector<P>& pts;
+        bool closed;
+        int lap;  // 一周の点の数
+        // 立体の線を平らに広げた座標では、閉じた線の初めと終わりの場所と向きが合わない。初めの座標 → 終わりの座標
+        double turn_x = 1, turn_y = 0, x = 0, y = 0, length = 0;
+        Loop(const std::vector<P>& p, bool c) : pts(p), closed(c), lap(static_cast<int>(p.size()) - 1) {
+            if (!closed) return;
+            const P &a = pts.front(), &b = pts.back();
+            turn_x = dot(a.out, b.out);
+            turn_y = cross(a.out, b.out);
+            x = b.p.x - (a.p.x * turn_x - a.p.y * turn_y);
+            y = b.p.y - (a.p.x * turn_y + a.p.y * turn_x);
+            length = b.s - a.s;
+        }
+        Spot at(int i) const {
+            int laps = 0;
+            while (closed && i < 0) i += lap, --laps;
+            while (closed && i > lap) i -= lap, ++laps;
+            const P& p = pts[static_cast<std::size_t>(i)];
+            Spot t{p.p.x, p.p.y, p.s + length * laps, static_cast<std::size_t>(i)};
+            for (; laps > 0; --laps) t = {t.x * turn_x - t.y * turn_y + x, t.x * turn_y + t.y * turn_x + y, t.s, t.raw};
+            for (; laps < 0; ++laps) t = {(t.x - x) * turn_x + (t.y - y) * turn_y, (t.y - y) * turn_x - (t.x - x) * turn_y, t.s, t.raw};
+            return t;
+        }
+        const P& point(int i) const { return pts[static_cast<std::size_t>(i > lap ? i - lap : i)]; }  // i は 0〜lap * 2
+        double s(int i) const { return i > lap ? pts[static_cast<std::size_t>(i - lap)].s + length : pts[static_cast<std::size_t>(i)].s; }
+    };
+
+    // 角 i から end まで、線がほぼまっすぐに続く長さ。鋭い角の内側では、2 つの区間がこの長さまで重なる
+    static double straight(const Loop& line, int i, int end) {
+        const int step = end < i ? -1 : 1;
+        const double most = line.point(i).radius() * 40.0, from = line.s(i);  // most より先では、鋭い角でも重ならない
+        const Dir way = step > 0 ? line.point(i).out : line.point(i).in;
+        double length = 0.0;
+        while (i != end && length < most) {
+            const P& next = line.point(i + step);
+            if (dot(way, step > 0 ? next.in : next.out) < 0.94) break;
+            i += step;
+            length = std::abs(line.s(i) - from);
+            if (dot(way, step > 0 ? next.out : next.in) < 0.94) break;
+        }
+        return length;
+    }
+
+    // 角から角までの曲線の点を、形のずれが見えない範囲で減らした番号の並び。角は全部残す
+    std::vector<int> thinned(const Loop& line, const std::vector<int>& marks) const {
+        std::vector<int> out{marks.front()};
+        for (std::size_t r = 0; r + 1 < marks.size(); ++r) {
+            int a = marks[r];
+            for (int b = a + 1; b <= marks[r + 1]; ++b) {
+                if (b < marks[r + 1] && nearly_straight(line.at(a), line, a, b + 1)) continue;
+                out.push_back(b);
+                a = b;
+            }
+        }
+        return out;
+    }
+    // a と b の間の 3 点を見る。間はなめらかな曲線
+    bool nearly_straight(const Spot& from, const Loop& line, int a, int b) const {
+        const P &pa = line.point(a), &pb = line.point(b);
+        const Spot to = line.at(b);
+        const double slack = soft_slack(pa.radius()), wx = to.x - from.x, wy = to.y - from.y, size = wx * wx + wy * wy, whole = to.s - from.s;
+        if (!(whole > 0.0) || !(size > 0.0)) return false;
+        for (int k = 1; k <= 3; ++k) {
+            const int i = a + (b - a) * k / 4;
+            if (i == a) continue;
+            const Spot t = line.at(i);
+            const P& p = line.point(i);
+            const double qx = t.x - from.x, qy = t.y - from.y, run = (t.s - from.s) / whole;
+            const auto off = [&](double x, double y, double z) { return std::abs(x + (y - x) * run - z); };
+            if (std::abs(qx * wy - qy * wx) > slack * std::sqrt(size) || off(pa.radius(), pb.radius(), p.radius()) > slack || off(pa.fade, pb.fade, p.fade) > 0.01) return false;
+        }
+        return true;
+    }
+
+    static Node moved(Node n, const Spot& t) {
+        n.x = static_cast<float>(t.x);
+        n.y = static_cast<float>(t.y);
+        n.z = static_cast<float>(t.s);
+        return n;
+    }
+    // 角のためだけの点を足す。番号 i の点を、座標の番号を shift だけ戻して置く
+    uint copy_point(const Loop& line, uint base, int i, int shift) {
+        const Spot t = line.at(i - shift);
+        mesh.nodes.push_back(moved(mesh.nodes[base + t.raw], t));
+        if constexpr (kSpace) places.push_back(places[base + t.raw]);
+        return static_cast<uint>(mesh.nodes.size()) - 1;
+    }
+
+    // 閉じた線の終わりから、線をそのまま先へたどれるように、初めの方の点をもう一度並べる。その数。閉じ目の丸と重ならなくなる所まで
+    // 閉じ目の近くで線が自分と重なるときは、その最後の点に印を付ける (stroke_touch.hlsl の touch_count())
+    uint around(const std::vector<P>& pts) const {
+        const Loop line(pts, true);
+        const int way = style_.soft ? -1 : 1, seam = style_.soft ? 0 : line.lap;
+        const Spot from = line.at(seam);
+        for (int i = 1; i < line.lap; ++i) {
+            const Spot t = line.at(seam + way * i);
+            if (std::hypot(t.x - from.x, t.y - from.y) > (pts[0].radius() + pts[t.raw].radius()) * spread_ + 1.0) return static_cast<uint>(i);
+        }
+        return static_cast<uint>(line.lap);
+    }
+    static bool is_corner(const P& p) { return dot(p.in, p.out) < 0.94; }  // 約 20 度より曲がっている
+    // 閉じ目が角か、閉じ目の丸に、線のほかの所が重なっている (「無限大」の交わる所など)
+    bool crowded(const std::vector<P>& pts) const {
+        if (is_corner(style_.soft ? pts.front() : pts.back())) return true;
+        const auto place = [](const P& p) {
+            if constexpr (kSpace) return Spot{p.spot.x / p.spot.w, p.spot.y / p.spot.w, p.radius() * p.zoom};
+            else return Spot{p.p.x, p.p.y, p.radius()};  // s = 丸の大きさ
+        };
+        const Spot seam = place(pts.front());
+        const auto touches = [&](const P& from, const P& to) {
+            const Spot a = place(from), b = place(to);
+            const double wx = b.x - a.x, wy = b.y - a.y, size = wx * wx + wy * wy;
+            const double t = size > 0.0 ? std::clamp(((seam.x - a.x) * wx + (seam.y - a.y) * wy) / size, 0.0, 1.0) : 0.0;
+            return std::hypot(a.x + wx * t - seam.x, a.y + wy * t - seam.y) < ((a.s + b.s) * 0.5 + seam.s) * spread_;
+        };
+        // 閉じ目から続いている所は除く
+        std::size_t from = 0, to = pts.size() - 1;
+        while (from < to && touches(pts[from], pts[from + 1])) ++from;
+        while (to > from && touches(pts[to - 1], pts[to])) --to;
+        for (std::size_t i = from; i < to; ++i) {
+            if (touches(pts[i], pts[i + 1])) return true;
+        }
+        return false;
+    }
+    void go_around(const std::vector<P>& pts, uint base, uint extra) {
+        const Loop line(pts, true);
+        Node &first = mesh.nodes[base], &last = mesh.nodes[base + static_cast<uint>(line.lap)];
+        if (style_.soft) first.at_in = last.at_in;
+        else last.at_out = first.at_out;
+        const Node& seam = style_.soft ? first : last;
+        const P& end = style_.soft ? pts.front() : pts.back();
+        const bool parted = std::abs(seam.at_in - seam.at_out) > 1e-6f && crowded(pts);
+        for (int i = 1; i <= static_cast<int>(extra); ++i) {
+            if (!style_.soft) {
+                copy_point(line, base, line.lap + i, 0);
+                continue;
+            }
+            const uint to = base - static_cast<uint>(i), from = base + static_cast<uint>(line.at(-i).raw);
+            mesh.nodes[to] = moved(mesh.nodes[from], line.at(-i));
+            if constexpr (kSpace) places[to] = places[from];
+        }
+        if (parted) mesh.nodes[trace_end_].fade = -static_cast<float>(extra) - (is_corner(end) ? 0.5f : 0.0f);
+    }
+
+    struct Corner {
+        double ahead = 0, own = 0, fade = 0;  // 角の向こうとこちらの、まっすぐな所の長さと、その先でふつうに重ねるまでの長さ
+    };
+    void set_corner(uint node, const Corner& c) {
+        Node& n = mesh.nodes[node];
+        n.slope_in = static_cast<float>(c.ahead);
+        n.slope_out = static_cast<float>(c.own);
+        n.at_beyond = static_cast<float>(c.fade);
+    }
+
+    void join_corners(const std::vector<P>& pts, uint base, bool closed, std::size_t first_piece) {
+        const int last = static_cast<int>(pts.size()) - 1;
+        if (last < 1) return;
+        // 角と角の間に分ける。閉じた線は、初めの角から一周する
+        std::vector<int> marks;
+        if (!closed) marks.push_back(0);
+        for (int i = closed ? 0 : 1; i < last; ++i) {
+            if (pts[static_cast<std::size_t>(i)].corner) marks.push_back(i);
+        }
+        if (marks.size() < (closed ? 1u : 2u)) return;
+        marks.push_back(closed ? marks.front() + last : last);
+        const Loop line(pts, closed);
+        const int start = marks.front(), finish = marks.back();
+        const std::size_t runs = marks.size() - 1;
+        // 調べる点を減らす。1 つも減らず、閉じ目もまたがないときは、元の点をそのまま使う
+        const std::vector<int> chain = thinned(line, marks);
+        const bool same = start == 0 && static_cast<int>(chain.size()) == last + 1;
+        const int frames = start > 0 ? 2 : 1;  // 閉じ目の前と後では、座標が違う
+        std::array<uint, 2> first{base, 0};    // chain の初めの点の番号
+        for (int k = 0; k < frames && !same && runs > 1; ++k) {
+            first[static_cast<std::size_t>(k)] = static_cast<uint>(mesh.nodes.size());
+            for (const int i : chain) copy_point(line, base, i, k * last);
+        }
+        const auto piece = [&](int i) -> Piece& { return pieces_[first_piece + static_cast<std::size_t>(i >= last && closed ? i - last : i)]; };
+
+        std::size_t spot = 0;  // chain の中での、今の角の場所
+        for (std::size_t r = 1; r < runs; ++r) {
+            const int corner = marks[r];
+            while (chain[spot] != corner) ++spot;
+            const double from = line.s(corner);
+            Corner c{straight(line, corner, start), straight(line, corner, finish), line.point(corner).radius() * kFadeFrom / static_cast<double>(expand::kSoftKeep)};
+            std::size_t count = 0;
+            while (count < spot && count < kMostGuards && from - line.s(chain[spot - count]) < c.ahead + c.fade) ++count;
+            if (const double seen = from - line.s(chain[spot - count]); count < spot && seen < c.ahead + c.fade) {
+                c.ahead = std::min(c.ahead, seen * 0.5);
+                c.fade = std::min(c.fade, seen - c.ahead);
+            }
+            for (std::uint32_t node = 0, i = static_cast<uint>(corner), frame = 2; i < static_cast<uint>(marks[r + 1]); ++i) {
+                if (line.s(static_cast<int>(i)) - from > c.own + c.fade) break;
+                if (const uint f = closed && static_cast<int>(i) >= last ? 1 : 0; f != frame) {
+                    frame = f;
+                    node = first[f] + static_cast<uint>(spot);
+                    set_corner(node, c);
+                }
+                Piece& p = piece(static_cast<int>(i));
+                p.clip_start = node + 1;
+                p.first = static_cast<uint>(count);
+            }
+        }
+        if (closed) join_ends(line, base, marks, chain, piece);
+    }
+
+    // 閉じ目の角。線の終わりの方の区間に、線の初めの方を入れる
+    template <typename F>
+    void join_ends(const Loop& line, uint base, const std::vector<int>& marks, const std::vector<int>& chain, const F& piece) {
+        const int start = marks.front(), finish = marks.back();
+        const std::size_t runs = marks.size() - 1;
+        const double radius = line.point(finish).radius(), from = line.s(start), end = line.s(finish);
+        Corner c{straight(line, start, finish), straight(line, finish, start), radius * kFadeFrom / static_cast<double>(expand::kSoftKeep)};
+        if (runs == 1) {  // 同じ 1 本の初めと終わりなので、自分を引かない長さまでにする
+            const double most = (end - from) / 3.0;
+            c = {std::min(c.ahead, most), std::min(c.own, most), std::min(c.fade, most)};
+        }
+        std::size_t count = 0;
+        while (count + 1 < chain.size() && count < kMostGuards && line.s(chain[count]) - from < c.ahead + c.fade) ++count;
+        if (const double seen = line.s(chain[count]) - from; count + 1 < chain.size() && seen < c.ahead + c.fade) {
+            c.ahead = std::min(c.ahead, seen * 0.5);
+            c.fade = std::min(c.fade, seen - c.ahead);
+        }
+        uint node = 0;
+        int frame = -1;
+        for (std::size_t r = runs; r-- > (runs > 1 ? 1u : 0u);) {
+            // 区間 r の前までの線を使う
+            std::size_t own = count;
+            while (runs > 1 && own > 0 && chain[own] > marks[r]) --own;
+            for (int i = marks[r + 1] - 1; i >= marks[r]; --i) {
+                if (end - line.s(i + 1) > c.own + c.fade) return;
+                if (const int f = i >= line.lap ? 1 : 0; f != frame) {
+                    frame = f;
+                    for (std::size_t k = count + 1; k-- > 0;) node = copy_point(line, base, chain[k] - start + finish, f * line.lap);
+                    set_corner(node, c);
+                }
+                Piece& p = piece(i);
+                p.clip_end = node + 1;
+                p.count = static_cast<uint>(own);
+            }
+        }
+    }
+
+    // 「やわらか」の部品。1 区間に 1 つ
+    void add_soft(const std::vector<P>& pts, uint base, bool closed, bool cut_start, bool cut_end) {
+        const std::size_t count = std::max<std::size_t>(pts.size() - 1, 1);
+        const auto end = [&](const P& p, bool at_end, bool cut, uint round, uint hard) { return at_end ? (cut ? hard : round) : p.corner ? round | hard : 0u; };
+        for (std::size_t i = 0; i < count; ++i) {
+            const std::size_t next = std::min(i + 1, pts.size() - 1);  // 点だけの線では、同じ点
+            Piece body{};
+            body.kind = expand::kBody | end(pts[i], !closed && i == 0, cut_start, expand::kSoftRoundA, expand::kSoftHardA) |
+                        end(pts[next], !closed && i + 1 == count, cut_end, expand::kSoftRoundB, expand::kSoftHardB);
+            body.node = base + static_cast<uint>(i);
+            body.next = base + static_cast<uint>(next);
+            if (style_.trace) body.sweep = static_cast<float>(body.next - trace_end_);
+            push(body);
+            if constexpr (kSpace) {
+                run_section(pts[i], pts[next]);
+                if (i + 1 < count) next_section(pts, i + 1);
+            }
+        }
+    }
 
     // from の向きから sweep だけ回って to の向きまでの扇形。radius = 画面での半径
     void arc(uint node, double radius, uint from, uint to, double sweep) {
@@ -377,6 +851,16 @@ private:
                 arc(node, p.radius() * p.zoom, from, to, side < 0.0 ? gap : -gap);
             }
         }
+    }
+
+    // 印を付けた閉じ目で、線の終わりの丸のうち、join() が埋めない残り。初めの区間と重なる所なので、形は変わらない
+    void finish_disc(uint node, const P& p) {
+        const double turn = std::atan2(cross(p.in, p.out), dot(p.in, p.out)), side = turn < 0.0 ? 1.0 : -1.0;  // 角の外側
+        const bool round_pen = style_.pen == Pen::Round;
+        const double gap = std::abs(turn) + (round_pen ? tilt_angle(p.slope_in) - tilt_angle(p.slope_out) : 0.0);
+        const double rest = kPi + (round_pen ? 2.0 * tilt_angle(p.slope_in) : 0.0) - std::max(gap, 0.0);
+        const uint outer = side < 0.0 ? expand::kMinus : 0u, inner = side < 0.0 ? 0u : expand::kMinus;
+        if (rest > 0.0) arc(node, p.radius() * p.zoom, gap > 0.0 ? outer | expand::kOut : outer, inner, side < 0.0 ? rest : -rest);
     }
 
     void cap(uint node, const P& p, bool is_start) {
@@ -468,6 +952,8 @@ private:
     double tolerance_, spread_;
     std::vector<Piece> pieces_;
     std::vector<double> turns_;  // sum_turns() の結果
+    uint trace_end_ = 0;         // 今の線の、色のためにたどってよい最後の点
+    double section_steps_ = 1;   // 「やわらか」の線を、いくつのまとまりに分けるか
 };
 
 }  // namespace stroke::building

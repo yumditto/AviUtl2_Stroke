@@ -17,9 +17,11 @@ PastValues::PastValues(const FILTER_PROC_VIDEO& video) {
 
 Values PastValues::at(double delay) {
     Values v;
+    v.seconds_ = now_ / rate_;
     if (!(std::abs(delay) > 1e-9)) return v;
     v.past_ = this;
     v.frame_ = std::clamp(now_ - delay * rate_, 0.0, std::max(last_, now_));
+    v.seconds_ = v.frame_ / rate_;
     return v;
 }
 
