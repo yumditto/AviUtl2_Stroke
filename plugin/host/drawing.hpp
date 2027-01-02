@@ -26,6 +26,7 @@ struct Drawing {
     SpaceMesh space;                   // 立体の線 (in_space のとき)。mesh の代わり
     bool in_space = false;
     bool opaque = false;               // 立体の線で、どこも透けない
+    bool painted = false;              // 塗りがある
     std::vector<render::Copy> copies;  // 1 本だけなら空
     bool separate = false;             // コピーごとに形が違う
     Bounds area;                       // 元の線が入る範囲 (トリムする前。画面の X・Y が基準の色で使う)
@@ -37,13 +38,14 @@ struct LineInput {
     const Path& path;                      // 描く線
     const SourceCache* sources = nullptr;  // リピーターの「時間」で、線の形も前の時間の値で作り直すとき
     double shift = 0;                      // 線全体を外側へずらす量 (px)
+    const SvgLines* mark = nullptr;        // 端の飾りの「SVG」の形
 };
 
 // d は前に描いたときの物。中身は捨てるが、大きな場所は使い回す
 void compose(Drawing& d, LineCache& cache, const LineInput& line, const LookItems& items, const Look& look, PastValues& past, double tolerance);
 
 // 立体として描く線か (docs/s6-3d.md)
-bool needs_space(const Path& line, const LookItems& items, const Look& look);
+bool needs_space(const Path& line, const LookItems& items, const Look& look, const Values& v);
 // 立体の線。view = オブジェクトの座標から、絵の px への写し方。screen = 絵に出る範囲 (px)。ここに出ない所は作らない。
 // 無ければ全部を作り、d.bounds を、トリムする前の線の範囲にする
 void compose_space(Drawing& d, LineCache& cache, const LineInput& line, const LookItems& items, const Look& look, const Gradient& gradient, PastValues& past, double tolerance,
@@ -51,8 +53,10 @@ void compose_space(Drawing& d, LineCache& cache, const LineInput& line, const Lo
 
 const Ramp& color_ramp(RampCache& cache, const Gradient& key);
 
-// 描く場所 (origin) 以外を入れる
-render::DrawParams draw_params(const Drawing& d, const LookItems& items, const Ramp& ramp, bool best);
+// 描く場所 (origin) 以外を入れる。v = compose() に渡した時間の値
+render::DrawParams draw_params(const Drawing& d, const LookItems& items, const Values& v, Instance& inst, const Gradient& gradient, bool best);
+// 端の飾りの SVG を読む。使っていなければ何もしない。読めないときは、理由を warning に足す
+const SvgLines* mark_svg(Instance& inst, const LookItems& items, std::wstring& warning);
 
 // --- ログ ---
 void log_colors(Instance& inst, const LookItems& items, const Gradient& gradient);

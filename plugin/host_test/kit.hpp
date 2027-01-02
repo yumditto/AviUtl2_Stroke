@@ -405,6 +405,8 @@ void space_limits(FakeHost& host);
 void soft_scenes(FakeHost& host);
 // S7 の場面 (変形)。deform_scenes.cpp
 void deform_scenes(FakeHost& host);
+// S8 の場面 (塗り・端の飾り)。paint_scenes.cpp
+void paint_scenes(FakeHost& host);
 void overlap_scenes(FakeHost& host);
 void overlap_cost(FakeHost& host);
 

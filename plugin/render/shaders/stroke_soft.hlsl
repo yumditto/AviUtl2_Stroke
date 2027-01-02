@@ -335,7 +335,8 @@ SoftCoverPixel pssoftcover(SoftVarying v) {
         const SoftLine l = unpacked(v);
         const SoftSpot s = soft_spot(l, v.at.xy, soft_blur);
         // となりの区間との境は、点の所の面。計算の誤差で、どちらにも入らない画素が出ないように、少し重ねる
-        const bool first = (l.kind & (SOFT_ROUND_A | SOFT_HARD_A)) == SOFT_ROUND_A, last = (l.kind & (SOFT_ROUND_B | SOFT_HARD_B)) == SOFT_ROUND_B;
+        // とがった角では、どちらの区間も、点の先へ丸く伸ばす。伸ばさないと、角の外側が欠ける
+        const bool first = (l.kind & SOFT_ROUND_A) != 0u, last = (l.kind & SOFT_ROUND_B) != 0u;
         const bool before = !first && dot(v.at.xy - l.a, l.turn_a) < -l.edge_a * SOFT_CREASE;
         const bool after = !last && dot(v.at.xy - l.b, l.turn_b) > l.edge_b * SOFT_CREASE;
         density = before || after ? 0.0 : s.density;

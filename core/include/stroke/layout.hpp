@@ -15,6 +15,7 @@ struct Trim {
     double start = 0, end = 1;  // 逆でもよい (間が見える)
     double offset = 0;          // 終点の方へずらす量
     bool loop = true;           // 端からはみ出した分が、反対の端から出てくる
+    bool operator==(const Trim&) const = default;
 };
 
 // 何本もの線を描く順番 (docs/s5-sources.md)。番号はプロジェクトに保存されるので、変えない
@@ -25,6 +26,7 @@ struct Order {
     OrderUnit unit = OrderUnit::Letter;
     double shift = 1;  // 次を始めるまでの間。1 = 前を描き終わってから、0 = 全部同時に始める
     std::uint32_t seed = 0;
+    bool operator==(const Order&) const = default;
 };
 // 線ごとのトリム。トリムの 0〜1 を、全部の線を順番に描く時間とみなして、線ごとに割り振る。
 // かける時間は、線の長さに比例する (ペンの速さが同じ)。まとまりの中の線は、一緒に進む

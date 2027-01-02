@@ -109,15 +109,15 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
     const double tolerance = best ? 0.05 : 0.1;
     PastValues past(*video);
     const Look look = items.read(past.now());
-    const Gradient gradient = items.gradient();
+    const Gradient gradient = items.gradient(past.now());
 
     RenderGate gate;
     inst.log = items.log_item.value;
     Drawing& drawing = gate.drawing();
-    const LineInput input{source.line, &inst.sources};
     std::wstring warning = source.warning, space_error;
+    const LineInput input{source.line, &inst.sources, 0.0, mark_svg(inst, items, warning)};
     const auto placement = static_cast<Placement>(std::clamp(items.space.placement_item.value, 0, 2));
-    const bool in_space = placement == Placement::On || needs_space(source.line, items, look);
+    const bool in_space = placement == Placement::On || needs_space(source.line, items, look, past.now());
     bool placed = false;
     if (!in_space) {
         compose(drawing, inst.cache, input, items, look, past, tolerance);
@@ -130,7 +130,7 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
         compose_space(drawing, inst.cache, input, items, look, gradient, past, tolerance, placed ? gate.placer().view() : View{}, placed ? &screen : nullptr);
     }
     Shot shot;
-    shot.params = draw_params(drawing, items, color_ramp(inst.ramp, gradient), best);
+    shot.params = draw_params(drawing, items, past.now(), inst, gradient, best);
     if (placed) draw_placed(*video, gate, shot);
     else draw_flat(*video, gate, shot);
 

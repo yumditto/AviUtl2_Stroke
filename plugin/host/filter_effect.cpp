@@ -123,7 +123,8 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
     const double trace_ms = ms_since(t1);
 
     Drawing& drawing = gate.drawing();
-    compose(drawing, inst.cache, {outline.path, nullptr, look.half * std::clamp(position_item.value / 100.0, -1.0, 1.0)}, items, look, past, tolerance);
+    std::wstring warning;
+    compose(drawing, inst.cache, {outline.path, nullptr, look.half * std::clamp(position_item.value / 100.0, -1.0, 1.0), mark_svg(inst, items, warning)}, items, look, past, tolerance);
 
     // 線が入るように、画像のまわりを整数の px だけ広げる。元の画像の画素はずれない
     const auto room = [&](double over, int size) {
@@ -150,8 +151,8 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
     video->param->cx -= static_cast<float>(right - left) * 0.5f;
     video->param->cy -= static_cast<float>(bottom - top) * 0.5f;
 
-    const Gradient gradient = items.gradient();
-    render::DrawParams params = draw_params(drawing, items, color_ramp(inst.ramp, gradient), best);
+    const Gradient gradient = items.gradient(past.now());
+    render::DrawParams params = draw_params(drawing, items, past.now(), inst, gradient, best);
     params.origin_x = static_cast<float>(left + half_x);
     params.origin_y = static_cast<float>(top + half_y);
     params.blend = blend_of(compose_mode);
@@ -160,7 +161,6 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
     render::DrawReport report;
     const bool ok = gate.renderer().draw(target, params, report, error);
 
-    std::wstring warning;
     if (outline.limited) warning += L"輪郭が長すぎるので、途中までを描きます。画像のざらつきが多いときは、先に「ぼかし」を付けてください。";
     if (past.failed()) warning += L"リピーターの「時間」で、前の時間の値を読めないので、今の値で描きます。";
     if (cropped) warning += format(L"線が大きすぎるので、%dx%d px の範囲だけを描きます。", new_width, new_height);

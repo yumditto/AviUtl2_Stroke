@@ -56,6 +56,8 @@ inline FlatContour turned(const FlatContour& line) {
     }
     return out;
 }
+inline bool is_mark(const FlatContour& line) { return line.mark != MarkEnd::None; }
+inline bool is_mark(const SpaceLine& line) { return is_mark(line.line); }
 inline SpaceLine turned(const SpaceLine& line) {
     SpaceLine out = line;
     out.line = turned(line.line);
@@ -187,7 +189,7 @@ public:
     template <typename Line>
     void add_all(const std::vector<Line>& lines) {
         if (style_.front_first()) {
-            for (auto line = lines.rbegin(); line != lines.rend(); ++line) add(turned(*line));
+            for (auto line = lines.rbegin(); line != lines.rend(); ++line) add(is_mark(*line) ? *line : turned(*line));  // 飾りは、最後の点がいつも線の端
         } else {
             for (const Line& line : lines) add(line);
         }
@@ -207,7 +209,15 @@ public:
     }
 
     void add(const FlatContour& line, const SpaceLine* space) {
-        if (line.mark != MarkEnd::None) return add_mark(line, space);
+        if (is_mark(line)) return add_mark(line, space);
+        const std::size_t from = pieces_.size();
+        add_line(line, space);
+        if (start_mark_.count > 0) cover_start(from, true);
+        start_mark_ = {};
+        last_line_ = from;
+    }
+
+    void add_line(const FlatContour& line, const SpaceLine* space) {
         std::vector<P> pts = prepare(line, space);
         if (pts.empty()) return;
         if (pts.size() == 1 && !style_.soft && style_.start == Cap::Butt && style_.end == Cap::Butt) return;  // 長さの無い線
@@ -429,6 +439,7 @@ private:
             }
         };
         const bool leads = (line.mark == MarkEnd::Start) != style_.front_first();
+        const std::size_t before = pieces_.size();
         if constexpr (kSpace) {
             if (sections.empty() || sections.back().under || leads || line.line != section_line_) {
                 P p;
@@ -446,6 +457,37 @@ private:
             add_blot(mark, size, offset, here, place);
         }
         if constexpr (kSpace) close_section();
+        if (line.mark == MarkEnd::End) return;
+        start_mark_ = {before, pieces_.size() - before, tip.p, mark.reach * size};
+        if (!leads) cover_start(last_line_, false);
+        if (!leads) start_mark_ = {};
+    }
+    // 始まりの飾りを、すぐ隣の線だけの上に出す。線の先の方が飾りを横切るときは、線が上のまま。
+    // from = その線の初めの部品、after = 線が、飾りの後に並んでいる (偽なら前)
+    void cover_start(std::size_t from, bool after) {
+        const auto under = [&](const Piece& p) {
+            const auto away = [&](uint i) { return std::hypot(mesh.nodes[i].x - start_mark_.tip.x, mesh.nodes[i].y - start_mark_.tip.y); };
+            const double d = (p.kind & 255u) == expand::kBody ? std::min(away(p.node), away(p.next)) : away(p.node);
+            return d < start_mark_.reach;
+        };
+        std::size_t low = from, high = pieces_.size();
+        if constexpr (kSpace) {  // まとまりをまたがない
+            low = std::max(low, sections.back().first);
+            for (const Section& s : sections) {
+                if (after && s.first <= start_mark_.first && start_mark_.first < s.first + s.count) high = s.first + s.count;
+            }
+        }
+        const auto at = [&](std::size_t i) { return pieces_.begin() + static_cast<std::ptrdiff_t>(i); };
+        const std::size_t first = start_mark_.first, end = first + start_mark_.count;
+        if (after) {
+            std::size_t to = end;
+            while (to < high && under(pieces_[to])) ++to;
+            std::rotate(at(first), at(end), at(to));
+        } else {
+            std::size_t to = first;
+            while (to > low && under(pieces_[to - 1])) --to;
+            std::rotate(at(to), at(first), at(end));
+        }
     }
     static void turn(Node& n, const Dir& way) {
         const auto by = [&](float& x, float& y) {
@@ -1139,6 +1181,13 @@ private:
     bool sheets_ = false;        // 塗りか飾りがある
     bool leading_ = false;       // 今のまとまりは、まだ始まりの飾りだけ
     int section_line_ = -1;      // 今のまとまりの、元の線の番号
+    struct StartMark {
+        std::size_t first = 0, count = 0;  // 部品
+        Vec3 tip;                          // 線の端
+        double reach = 0;
+    };
+    StartMark start_mark_;       // 足したばかりの、始まりの飾り
+    std::size_t last_line_ = 0;  // 最後に足した線の、初めの部品
     uint trace_end_ = 0;         // 今の線の、色のためにたどってよい最後の点
     double section_steps_ = 1;   // 「やわらか」の線を、いくつのまとまりに分けるか
 };

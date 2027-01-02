@@ -51,7 +51,7 @@ int main() {
         return 2;
     }
     if (part == L"style" || part == L"path" || part == L"repeat" || part == L"limits" || part == L"source" || part == L"effect" || part == L"space" || part == L"space_limits" ||
-        part == L"soft" || part == L"deform" || part == L"overlap" || part == L"overlap_cost") {
+        part == L"soft" || part == L"deform" || part == L"overlap" || part == L"overlap_cost" || part == L"paint") {
         if (part == L"style") style_scenes(host);
         else if (part == L"path") path_scenes(host);
         else if (part == L"repeat") repeat_scenes(host);
@@ -62,6 +62,7 @@ int main() {
         else if (part == L"soft") soft_scenes(host);
         else if (part == L"deform") deform_scenes(host);
         else if (part == L"overlap") overlap_scenes(host);
+        else if (part == L"paint") paint_scenes(host);
         else if (part == L"overlap_cost") overlap_cost(host);
         else repeat_limits(host);
         host.unload();
@@ -557,6 +558,7 @@ int main() {
         space_limits(host);
         soft_scenes(host);
         deform_scenes(host);
+        paint_scenes(host);
     }
     host.unload();
     std::printf("%d 個の確認のうち %d 個が NG (1 回の描画と読み戻し %.2f ms、WARP)\n", g_checks, g_failures, ms);

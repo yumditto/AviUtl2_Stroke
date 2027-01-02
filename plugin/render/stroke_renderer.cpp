@@ -628,6 +628,7 @@ HRESULT Renderer::draw_depth(const SpaceMesh& space, const DrawParams& params, i
     ctx->VSSetShaderResources(0, 6, lists);
     ctx->VSSetConstantBuffers(0, 1, mesh_constants_.GetAddressOf());
     ctx->PSSetShader((soft ? soft_cover_ps_ : cover_ps_).Get(), nullptr, 0);
+    ctx->PSSetShaderResources(0, 1, nodes_.view.GetAddressOf());  // 「やわらか」の飾りの縁
     ctx->PSSetConstantBuffers(0, 1, mesh_constants_.GetAddressOf());
     MeshConstants m{};
     m.origin[0] = params.origin_x;
@@ -655,6 +656,8 @@ HRESULT Renderer::draw_depth(const SpaceMesh& space, const DrawParams& params, i
     if (params.opaque) ctx->CopySubresourceRegion(near_.share_staging.Get(), 0, 0, 0, 0, near_.share.Get(), 0, &all);
     ID3D11RenderTargetView* const none[2] = {};
     ctx->OMSetRenderTargets(2, none, nullptr);
+    ID3D11ShaderResourceView* const unused = nullptr;
+    ctx->PSSetShaderResources(0, 1, &unused);
     ctx->Flush();
     near_.ready = true;
     near_.shared = params.opaque;

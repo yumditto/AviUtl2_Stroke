@@ -66,6 +66,7 @@ struct MarkLook {
     double angle = 0;     // 回転 (ラジアン)
     const SvgLines* svg = nullptr;  // MarkKind::Svg の形
     bool any() const { return start != MarkKind::None || end != MarkKind::None; }
+    bool operator==(const MarkLook&) const = default;
 };
 
 // 飾り 1 つの形。x = 線の外へ向かう向き、y = その右。(0, 0) が線の端

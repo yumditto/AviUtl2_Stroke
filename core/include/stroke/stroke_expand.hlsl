@@ -319,7 +319,9 @@ STROKE_FN float edge_step(Place q, float base, float2 v) {
 // 面の部品の頂点
 STROKE_FN SpaceCorner sheet_in_space(Piece p, Node a, Place pa, float base, uint corner, Look look) {
     const float side = rim_side(p, corner);
-    const float2 one = rim_step(a), v = one * (look.soft != 0.0f ? edge_step(pa, base, one) * look.soft * side : 0.0f);
+    // 縁に垂直に 1px 動く量は、前後の縁の向きで決める。角では rim_step() が、その分だけ長い
+    const float step = look.soft != 0.0f ? (edge_step(pa, base, float2(a.in_y, -a.in_x)) + edge_step(pa, base, float2(a.out_y, -a.out_x))) * 0.5f : 0.0f;
+    const float2 v = rim_step(a) * (step * look.soft * side);
     SpaceCorner c;
     c.p = float2(a.x, a.y) + v;
     c.edge = side > 0.0f ? 0.0f : 1.0f;

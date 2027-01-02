@@ -11,6 +11,8 @@
 #include "stroke/deform.hpp"
 #include "stroke/gradient.hpp"
 #include "stroke/image_outline.hpp"
+#include "stroke/layout.hpp"
+#include "stroke/paint.hpp"
 #include "stroke/path.hpp"
 #include "stroke/stroke_mesh.hpp"
 
@@ -44,7 +46,18 @@ struct ShiftedLines {
     std::vector<FlatContour> lines;
 };
 
+// 塗りの形。線と見えている所が同じなら作り直さない
+struct FillCache {
+    bool valid = false;
+    std::uint64_t lines = 0;  // LineCache::version
+    FillSync sync = FillSync::WithLine;
+    Trim trim;
+    Order order;
+    std::vector<FillShape> shapes;
+};
+
 struct LineCache {
+    std::uint64_t version = 0;  // lines か moved を作り直すたびに増える
     bool valid = false;
     LineKey key;
     Path path;
@@ -53,6 +66,7 @@ struct LineCache {
     MoveKey move;
     std::vector<FlatContour> moved;
     std::vector<ShiftedLines> shifted;
+    FillCache fills;
 };
 
 inline bool same_path(const Path& a, const Path& b) {
@@ -88,6 +102,8 @@ struct Instance {
     std::wstring last_space;
     LineCache cache;
     RampCache ramp;
+    RampCache paint_ramp;
+    SvgFile mark;           // 端の飾りの SVG
     SourceCache sources;    // メディアオブジェクト
     OutlineCache outline;   // フィルタ効果
 };
