@@ -35,10 +35,15 @@ std::vector<Trim> order_trims(const std::vector<FlatContour>& lines, const Trim&
 // 位置 0〜1 の決め方。番号はプロジェクトに保存されるので、変えない
 enum class Along : int { Whole = 0, Visible = 1, Dash = 2 };  // パス全体・見えている範囲・破線ごと (破線でなければ、パス全体と同じ)
 
-// 端の飾り (paint.hpp) を置くために、線の端に空ける長さ (px)。extent = 飾りが線の上で占める長さ、cut = 線を短くする長さ (extent より短い)
+// 端の飾り (paint.hpp) の、線の端への置き方 (px)
 struct MarkFit {
     bool on = false;
-    double extent = 0, cut = 0;
+    double extent = 0;  // 見えている線がこれより短いとき、飾りを小さくする
+    double cut = 0;     // 線を短くする長さ (extent より短い)
+    double under = 0;   // 線を、飾りの下へ伸ばす長さ。線の先に付く矢印で、つなぎ目を隠す
+    double aim = 0;     // 飾りの向きを決める、線の端からの長さ。0 なら extent
+    bool along = true;  // 飾りが、線の向きに合わせて回る
+    double angle = 0;   // 飾りの回転 (ラジアン)
 };
 
 // 画像ブラシの貼り方 (docs/s8-paint-marks-brush.md)。番号はプロジェクトに保存されるので、変えない

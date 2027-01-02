@@ -343,21 +343,20 @@ Mark make_mark(MarkKind kind, const MarkLook& look, double half, double toleranc
     const double size = half * 2.0 * std::max(look.size, 0.0), h = size * 0.5, w = half * 2.0;
     if (kind == MarkKind::None || !(size > 1e-3) || !std::isfinite(size)) return m;
     std::vector<Ring> rings;
-    double extent = h, cut = h * 0.8;
+    double extent = h, cut = h * 0.8, under = 0.0;
     switch (kind) {
+        // 矢印は、線の終わりから先へ伸びる。つなぎ目は、線を少し伸ばして矢印の下に隠す
         case MarkKind::Arrow:
-            rings = {{{0, 0}, {-size, h}, {-size, -h}}};
-            extent = size;
-            cut = size * 0.75;
+            rings = {{{size, 0}, {0, h}, {0, -h}}};
+            under = std::clamp((size - w) * 0.5, std::min(1.0, h), w * 0.5);
             break;
         case MarkKind::OpenArrow: {
-            // 線と同じ太さの「く」の字。先の角から縁に沿って、太さ / sin(角の半分) だけ戻った所が内側の角
-            const double slant = std::hypot(size, h), sine = h / slant, cosine = size / slant, t = std::min(w, h * cosine * 0.9);
-            const double inner = t / sine;
-            rings = {{{0, 0}, {-size, h}, {-size + t * sine, h + t * cosine}, {t / sine, 0}, {-size + t * sine, -h - t * cosine}, {-size, -h}}};
-            for (Spot2& p : rings[0]) p.x -= inner;  // 外側の角を、線の端に合わせる
-            extent = size + inner;
-            cut = std::min(w * 0.5 * size / h * 1.1, extent * 0.9);
+            // 線と同じ太さの「→」。「く」の字の先の角から縁に沿って、太さ / sin(角の半分) だけ戻った所が内側の角
+            const double slant = std::hypot(size, h), sine = h / slant, cosine = size / slant, t = std::min(w, h * cosine * 0.9), inner = t / sine;
+            const double stem = std::max(size + inner - w, size * 0.9), thick = std::min(w * 0.5, h);  // 軸の先は、「く」の字の中で終わる
+            rings = {{{size, 0}, {0, h}, {t * sine, h + t * cosine}, {size + inner, 0}, {t * sine, -h - t * cosine}, {0, -h}},
+                     {{0, -thick}, {0, thick}, {stem, thick}, {stem, -thick}}};  // 輪の向きを「く」の字とそろえる (逆だと、重なりが抜ける)
+            under = std::clamp((size - w) * 0.5, std::min(1.0, h), w * 0.5);
             break;
         }
         case MarkKind::Circle: {
@@ -386,6 +385,7 @@ Mark make_mark(MarkKind kind, const MarkLook& look, double half, double toleranc
             break;
         case MarkKind::None: return m;
     }
+    if (under > 0.0) cut = 0.0;
     if (!look.along || look.angle != 0.0) cut = 0.0;  // 向きを変えた飾りでは、線がどこまで隠れるか分からない
     m.sheet = kind == MarkKind::Svg ? svg_sheet(*look.svg, size, tolerance) : make_sheet(rings, false);
     const double c = std::cos(look.angle), s = std::sin(look.angle);
@@ -395,7 +395,7 @@ Mark make_mark(MarkKind kind, const MarkLook& look, double half, double toleranc
     }
     if (m.sheet.empty()) return m;
     m.turns = look.along;
-    m.fit = {true, extent, cut};
+    m.fit = {true, extent, cut, under, under > 0.0 ? w * 0.5 : 0.0, look.along, look.angle};
     m.core = deepest(m.sheet);
     return m;
 }

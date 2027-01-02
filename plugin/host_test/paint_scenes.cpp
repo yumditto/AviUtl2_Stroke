@@ -155,11 +155,11 @@ void marks(FakeHost& host, Panel& p) {
         // 「く」の字は線の太さの分、ひし形は角の分だけ広い
         const double wide = kind == 2 ? 76 : kind == 5 ? 48 * std::numbers::sqrt2 : 48;
         check(std::abs(s.bottom - s.top - wide) <= 2, "飾り %d: 幅が %.0f (正解 %.0f)", kind, static_cast<double>(s.bottom - s.top), wide);
-        // 矢印は先が線の端。ほかは真ん中が線の端
-        if (kind <= 2) check(std::abs(s.right - 200) <= 2, "矢印 %d の先が %.0f にある", kind, static_cast<double>(s.right));
+        // 矢印は、線の端から先へ伸びる (「く」の字は、太さ ÷ sin(角の半分) だけ長い)。ほかは真ん中が線の端
+        if (kind <= 2) check(std::abs(s.right - (kind == 1 ? 248 : 284)) <= 2, "矢印 %d の先が %.0f にある", kind, static_cast<double>(s.right));
         // 線と飾りのつなぎ目に、すき間も濃さの違いも無い
         float least = 1;
-        for (int x = -170; x < 170; ++x) least = std::min(least, color_at(f, x + 0.5, 0.5).a);
+        for (int x = kind == 1 ? -240 : kind == 2 ? -275 : -170; x < (kind == 1 ? 240 : kind == 2 ? 275 : 170); ++x) least = std::min(least, color_at(f, x + 0.5, 0.5).a);
         check(least > 0.99f, "飾り %d: 線とのつなぎ目が %.3f に薄い", kind, static_cast<double>(least));
         p.track(L"不透明度") = 50;
         const Frame half = host.render();

@@ -191,16 +191,19 @@ TEST_CASE("端の飾り: 形と大きさ") {
         REQUIRE(m.end.fit.on);
         CHECK(area(m.end.sheet) > 100.0);
         CHECK(m.end.fit.cut < m.end.fit.extent);
+        CHECK((m.end.fit.under > 0.0) == (k <= 2));
         CHECK(m.end.core > 5.0);
         double tip = -1e9, back = 1e9;
         for (const Spot2& p : m.end.sheet.points) {
             tip = std::max(tip, p.x);
             back = std::min(back, p.x);
         }
-        if (k <= 2) CHECK(tip == doctest::Approx(0.0));  // 矢印の先が、線の端
+        if (k <= 2) CHECK(back == doctest::Approx(0.0));  // 矢印は、線の端から先へ伸びる
         else CHECK(tip == doctest::Approx(-back).epsilon(0.01));
     }
     CHECK(area(make_marks({MarkKind::Arrow, MarkKind::None}, 10.0, 0.05).start.sheet) == doctest::Approx(1800.0));
+    // 「→」は、軸と「く」の字を合わせた 1 つの形。重なる所が抜けない (輪は 1 つ)
+    CHECK(make_marks({MarkKind::OpenArrow, MarkKind::None}, 10.0, 0.05).start.sheet.rings.size() == 2);
     CHECK_FALSE(make_marks({MarkKind::Arrow, MarkKind::None}, 0.0, 0.05).start.fit.on);
     const SvgLines svg = read_svg(R"(<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0H10V10H0Z" fill="none" stroke="#000" stroke-width="2"/></svg>)");
     MarkLook look{MarkKind::Svg, MarkKind::None};
@@ -259,6 +262,46 @@ TEST_CASE("端の飾り: 線の端に付く") {
         CHECK(line.points.front().p.x >= 10.0 - 1e-6);
         CHECK(line.points.back().p.x <= 355.0 + 1e-6);
     }
+}
+
+TEST_CASE("端の飾り: 矢印の下へ、線を少し伸ばす") {
+    Contour c;
+    for (const float x : {0.0f, 400.0f}) {
+        PathPoint p;
+        p.x = x;
+        c.points.push_back(p);
+    }
+    const std::vector<FlatContour> lines = lines_of({c});
+    Layout l = trimmed(0.25, 0.75);
+    const Marks m = make_marks({MarkKind::Arrow, MarkKind::OpenArrow}, 10.0, 0.05);
+    l.start_mark = m.start.fit;
+    l.end_mark = m.end.fit;
+    l.brush.on = true;
+    l.brush.length = 40;
+    auto out = lay_out(lines, l, 10, 0.05);
+    REQUIRE(out.size() == 3);
+    CHECK(out[0].points.back().p.x == doctest::Approx(100.0));
+    CHECK(out[2].points.back().p.x == doctest::Approx(300.0));
+    // 線の長さの数え方・画像の場所は変わらず、両端に 10px ずつ足される
+    const std::vector<FlatPoint>& pts = out[1].points;
+    CHECK(pts.front().p.x == doctest::Approx(90.0));
+    CHECK(pts.back().p.x == doctest::Approx(310.0));
+    CHECK(pts.front().s == doctest::Approx(0.0));
+    CHECK(pts.back().s == doctest::Approx(220.0));
+    for (const FlatPoint& p : pts) CHECK(p.reel_in == doctest::Approx(p.p.x / 40.0));
+    CHECK(pts.back().at_in == doctest::Approx(0.75));
+    CHECK(out[1].plain_start);
+    CHECK(out[1].plain_end);
+    // 破線: 端に粒があるときだけ伸ばす
+    l.brush.on = false;
+    l.trim = {0, 1, 0, true};
+    l.dash.mode = DashMode::Dash;
+    l.dash.start_cap = l.dash.end_cap = false;
+    l.dash.length = 30;
+    l.dash.gap = 20;
+    out = lay_out(lines, l, 10, 0.05);
+    CHECK(out[1].points.front().p.x == doctest::Approx(-10.0));
+    CHECK(out[out.size() - 2].points.back().p.x == doctest::Approx(380.0));
 }
 
 TEST_CASE("塗りの重さ") {

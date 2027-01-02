@@ -70,7 +70,7 @@ EndMarks place_marks(const FlatContour& line, const Layout& layout, std::vector<
     const double open = a.on ? a.cut * size : 0.0, shut = b.on ? b.cut * size : 0.0, length = line.points.back().s;
     const auto make = [&](const MarkFit& fit, MarkEnd which) {
         const bool start = which == MarkEnd::Start;
-        const double tip_at = start ? 0.0 : seen, back_at = std::clamp(tip_at + (start ? 1.0 : -1.0) * std::max(fit.extent * size, 1e-3), 0.0, seen);
+        const double tip_at = start ? 0.0 : seen, back_at = std::clamp(tip_at + (start ? 1.0 : -1.0) * std::max((fit.aim > 0.0 ? fit.aim : fit.extent) * size, 1e-3), 0.0, seen);
         const double at = along_parts(parts, tip_at);
         FlatPoint tip = spot_at(line.points, start ? parts.front().from : parts.back().to), back = spot_at(line.points, along_parts(parts, back_at));
         const Vec3 way = tip.p - back.p;
@@ -106,6 +106,38 @@ EndMarks place_marks(const FlatContour& line, const Layout& layout, std::vector<
     }
     parts = std::move(kept);
     return out;
+}
+
+// 線を、飾り mark の下へ伸ばす。line = 飾りの付く線 (start = その初めの端)
+void tuck_under(FlatContour& line, const FlatContour& mark, const MarkFit& fit, bool start) {
+    std::vector<FlatPoint>& pts = line.points;
+    if (line.closed || line.image || pts.size() < 2) return;
+    const FlatPoint tip = mark.points.back();
+    const double by = fit.under * tip.width;
+    FlatPoint& end = start ? pts.front() : pts.back();
+    if (!(by > 1e-3) || norm(end.p - tip.p) > 1e-3) return;  // 破線のすき間が端に来ていれば、つなぐものが無い
+    const Vec3 way = fit.along ? tip.in : Vec3{1, 0, 0};
+    const double c = std::cos(fit.angle), s = std::sin(fit.angle);
+    const Vec3 out{way.x * c - way.y * s, way.x * s + way.y * c, way.z};
+    const FlatPoint& next = start ? pts[1] : pts[pts.size() - 2];
+    const double run = std::abs(end.s - next.s), rate = run > 1e-9 ? (end.reel_in - (start ? next.reel_in : next.reel_out)) / run : 0.0;
+    end.round = true;
+    FlatPoint far = end;
+    far.p = end.p + out * by;
+    far.round = false;
+    far.reel_in = far.reel_out = end.reel_in + rate * by;
+    if (start) {
+        end.in = far.in = far.out = out * -1.0;
+        for (FlatPoint& p : pts) p.s += by;
+        far.s = 0.0;
+        pts.insert(pts.begin(), far);
+        line.plain_start = true;
+    } else {
+        end.out = far.in = far.out = out;
+        far.s = end.s + by;
+        pts.push_back(far);
+        line.plain_end = true;
+    }
 }
 
 }  // namespace
@@ -179,6 +211,16 @@ std::vector<FlatContour> lay_out(const std::vector<FlatContour>& lines, const La
     const std::vector<double> knots = width_knots(layout.width, half_width, tolerance);
     const double first_width = width_at(layout.width, 0.0), last_width = width_at(layout.width, 1.0);
     const std::vector<Trim> trims = order_trims(lines, layout.trim, layout.order);
+    // 1 本の線の、始まりの飾り・線 (add が足す)・終わりの飾りを、この順に足す
+    const auto with_marks = [&](EndMarks& marks, const auto& add) {
+        const bool starts = layout.start_mark.on && marks.any, ends = layout.end_mark.on && marks.any;
+        if (starts) out.push_back(std::move(marks.start));
+        const std::size_t first = out.size();
+        add();
+        if (starts && out.size() > first) tuck_under(out[first], out[first - 1], layout.start_mark, true);
+        if (ends && out.size() > first) tuck_under(out.back(), marks.end, layout.end_mark, false);
+        if (ends) out.push_back(std::move(marks.end));
+    };
     for (const FlatContour& line : lines) {
         if (line.points.empty()) continue;
         const double length = line.points.back().s;
@@ -207,9 +249,9 @@ std::vector<FlatContour> lay_out(const std::vector<FlatContour>& lines, const La
                 const bool joined = line.closed && (layout.width_along != Along::Whole || level);
                 EndMarks marks = place_marks(line, layout, parts);
                 if (joined && parts.size() == 2) parts = {{parts[0].from, parts[0].to + parts[1].to, 0.0, 1.0, parts[0].open, parts[1].shut}};
-                if (layout.start_mark.on && marks.any) out.push_back(std::move(marks.start));
-                add_dashes(out, line, layout, slots, parts, !marked && joined && whole && (layout.width_along != Along::Visible || level), joined, knots, half_width);
-                if (layout.end_mark.on && marks.any) out.push_back(std::move(marks.end));
+                with_marks(marks, [&] {
+                    add_dashes(out, line, layout, slots, parts, !marked && joined && whole && (layout.width_along != Along::Visible || level), joined, knots, half_width);
+                });
                 continue;
             }
             fade = slots.cover;
@@ -255,14 +297,14 @@ std::vector<FlatContour> lay_out(const std::vector<FlatContour>& lines, const La
             a.width = z.width = std::max(a.width, z.width);
             a.round = z.round = a.round || z.round;
         }
-        if (layout.start_mark.on && marks.any) out.push_back(std::move(marks.start));
-        for (std::vector<FlatPoint>& p : pieces) {
-            FlatContour made = finish(std::move(p), closed);
-            made.plain_start = &p == &pieces.front() && !parts.empty() && parts.front().open > 0.0;
-            made.plain_end = &p == &pieces.back() && !parts.empty() && parts.back().shut > 0.0;
-            add_line(out, std::move(made), layout.brush);
-        }
-        if (layout.end_mark.on && marks.any) out.push_back(std::move(marks.end));
+        with_marks(marks, [&] {
+            for (std::vector<FlatPoint>& p : pieces) {
+                FlatContour made = finish(std::move(p), closed);
+                made.plain_start = &p == &pieces.front() && !parts.empty() && parts.front().open > 0.0;
+                made.plain_end = &p == &pieces.back() && !parts.empty() && parts.back().shut > 0.0;
+                add_line(out, std::move(made), layout.brush);
+            }
+        });
     }
     return out;
 }
