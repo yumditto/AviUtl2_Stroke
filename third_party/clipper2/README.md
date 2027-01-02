@@ -6,4 +6,4 @@
 - 同梱範囲: `CPP/Clipper2Lib/include/`, `CPP/Clipper2Lib/src/`, `LICENSE` のみ。改変なし
   (yumditto/AviUtl2_Element3D `9531310` の `third_party/clipper2` を写した)
 
-文字の重なった輪郭を 1 つにまとめるために使っています (`core/src/outline_union.cpp`)。
+文字の重なった輪郭を 1 つにまとめる所 (`core/src/outline_union.cpp`) と、塗りと飾りの面を三角形に分ける所 (`core/src/paint.cpp`) で使っています。

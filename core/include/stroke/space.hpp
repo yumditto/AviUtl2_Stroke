@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "stroke/canvas.hpp"
+#include "stroke/paint.hpp"
 #include "stroke/path.hpp"
 
 namespace stroke {
@@ -99,6 +100,14 @@ struct SpaceLine {
 
 // lay_out() の返した線を写す。カメラの手前や、フェードで見えない所は切り取る
 std::vector<SpaceLine> project(const std::vector<FlatContour>& lines, const View& view, const SpaceLook& look);
+
+// 塗りの面を写したもの。カメラの手前へ出る所は切り取る
+struct SpaceFill {
+    Sheet sheet;
+    std::vector<SpaceSpot> spots;  // sheet.points ごと
+    std::vector<double> fade;
+};
+SpaceFill project(const FillShape& fill, const View& view, const SpaceLook& look);
 
 // 平面の上で線を動かすとき (リピーターの「平行」) に使う。点の奥行きはそのまま残る。
 // press_flat() = 線の向きを平面に倒す。平らな線だけなら、何もしないで false

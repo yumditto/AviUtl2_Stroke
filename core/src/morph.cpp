@@ -132,6 +132,7 @@ Path morph_path(const Path& a, const Path& b, double t) {
     for (std::size_t i = 0; i < std::max(a.size(), b.size()); ++i) {
         out.push_back(morph_contour(a[std::min(i, a.size() - 1)], b[std::min(i, b.size() - 1)], t));
         out.back().letter = (i < a.size() ? a : b)[i].letter;
+        out.back().even_odd = (i < a.size() ? a : b)[i].even_odd;
     }
     return out;
 }

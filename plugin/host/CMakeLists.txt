@@ -6,10 +6,12 @@ add_library(stroke SHARED
   log.cpp
   look_items.cpp
   media_object.cpp
+  paint_items.cpp
   plugin_main.cpp
   repeat_items.cpp
   source_items.cpp
   space_placer.cpp
+  svg_file.cpp
   text_shaper.cpp
   group_reader.cpp
   trail_reader.cpp

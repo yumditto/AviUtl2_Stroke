@@ -137,9 +137,10 @@ private:
         }
         double d0 = c0, d1 = c1, scale = 1.0;
         if (!ring_) {  // 見えている範囲で切る
-            d0 = std::max(c0, window_.from);
-            d1 = std::min(c1, window_.to);
+            d0 = std::max(c0, window_.from + window_.open);
+            d1 = std::min(c1, window_.to - window_.shut);
             if (d0 > d1) {
+                if ((window_.open > 0.0 && c1 < d0) || (window_.shut > 0.0 && c0 > d1)) return;  // 端の飾りの下
                 // 芯はまだ見えていないが、端のふくらみは見え始めている。その場で少しずつ大きくする (急に現れないように)
                 const bool entering = c0 > window_.to;
                 const double edge = entering ? cap(false) * radius(window_.to) + ra : cap(true) * radius(window_.from) + rb;
@@ -217,6 +218,8 @@ private:
         }
         if (layout_.color_along == Along::Dash) pts.front().at_beyond = pts.back().at_beyond = 1.0 / std::max(b - a, 1e-9);
         out_.push_back(finish(std::move(pts), false));
+        out_.back().plain_start = !ring_ && window_.open > 0.0 && c0 < d0;
+        out_.back().plain_end = !ring_ && window_.shut > 0.0 && c1 > d1;
     }
 
     std::vector<FlatContour>& out_;

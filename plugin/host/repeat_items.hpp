@@ -58,7 +58,7 @@ struct RepeatItems {
 
     // 破線の決まり。粒の端の形を style に入れる
     Dash dash_params(const Values& v, StrokeStyle& style) const;
-    Repeater repeater() const;
+    Repeater repeater(const Values& v) const;
     std::wstring label() const;  // ログ用
 
     // space = 立体の項目 (Z、X軸回転、Y軸回転) も出す

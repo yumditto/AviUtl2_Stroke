@@ -223,6 +223,7 @@ std::vector<FlatContour> flatten(const Path& path, double tolerance, double radi
         f.closed = contour.closed && pts.size() > 1;
         f.line = static_cast<int>(&contour - path.data());
         f.letter = contour.letter;
+        f.even_odd = contour.even_odd;
         FlatPoint &a = pts.front(), &z = pts.back();
         if (!b.has_direction) a.in = a.out = {1.0, 0.0, 0.0};
         if (f.closed) {  // 閉じ目も、ふつうの点と同じ形でつなぐ

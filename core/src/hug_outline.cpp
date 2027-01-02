@@ -353,6 +353,7 @@ std::vector<FlatContour> ParallelLines::hug(double distance, double half) const 
         c.closed = true;
         c.line = line.line;
         c.letter = line.letter;
+        c.even_odd = line.even_odd;
         c.points.reserve(n + 1);
         double s = 0.0;
         for (std::size_t k = 0; k <= n; ++k) {

@@ -3,10 +3,12 @@
 // メディアオブジェクトとフィルタ効果で同じ並びを使う。本体が項目へ今の値を書き込むので、1 組ずつ別に持つ
 #include "aviutl2_sdk.hpp"
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
 #include "deform_items.hpp"
+#include "paint_items.hpp"
 #include "repeat_items.hpp"
 #include "space_items.hpp"
 #include "stroke/canvas.hpp"
@@ -24,7 +26,6 @@ enum class Quality : int { Auto = 0, Preview = 1, Best = 2 };
 enum class Basis : int { Whole = 0, Visible = 1, Dash = 2, ScreenX = 3, ScreenY = 4, Depth = 5 };
 // ペン。球は、メディアオブジェクトだけが選べる
 enum class PenChoice : int { Round = 0, Flat = 1, Ball = 2 };
-using ColorList = FILTER_ITEM_COLOR_LIST<kMaxColors>;
 
 inline FILTER_ITEM_SELECT::ITEM draw_style_list[] = {{L"くっきり", static_cast<int>(DrawStyle::Crisp)}, {L"やわらか", static_cast<int>(DrawStyle::Soft)}, {nullptr, 0}};
 inline FILTER_ITEM_SELECT::ITEM cap_list[] = {
@@ -81,6 +82,10 @@ struct Look {
     // 立体 (docs/s6-3d.md)
     Facing facing = Facing::Plane;
     double fade_near = 0, fade_far = 0;
+    // 塗りと端の飾り (docs/s8-paint-marks-brush.md)
+    MarkLook mark;
+    bool painted = false;
+    FillSync sync = FillSync::WithLine;
 };
 
 // 名前と選択肢の番号はプロジェクトに保存されるキーになる (docs/PROJECT.md 6.1)
@@ -148,16 +153,19 @@ struct LookItems {
     FILTER_ITEM_SELECT quality_item{L"品質", static_cast<int>(Quality::Auto), quality_list};
     FILTER_ITEM_CHECK log_item{L"ログ出力", false};
 
+    PaintItems paint;
     DeformItems deform;
     RepeatItems repeat;
     SpaceItems space;  // 立体の項目を出さないときは、初めの値のまま
 
     // 値を読む
     Look read(const Values& v) const;
-    Gradient gradient() const;
+    Gradient gradient(const Values& v) const;
+    Gradient paint_gradient() const { return paint.gradient(color_mix()); }
     float color_offset(const Values& v) const;
     // 色の置き方。area = 線の全体が入る範囲 (画面の X・Y が基準のとき、その端から端まで)
-    expand::ColorLook color_look(const Bounds& area) const;
+    expand::ColorLook color_look(const Values& v, const Bounds& area) const;
+    ColorMix color_mix() const { return static_cast<ColorMix>(std::clamp(color_mix_item.value, 0, kColorMixCount - 1)); }
     bool soft() const { return draw_style_item.value == static_cast<int>(DrawStyle::Soft); }
     bool best_quality() const;  // 「最高」で描くか。「自動」は、書き出しのときだけ
     std::wstring label(const Look& look) const;         // ログ用

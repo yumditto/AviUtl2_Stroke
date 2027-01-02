@@ -9,6 +9,7 @@ set(_shader_files
   stroke_color
   stroke_touch
   soft_shape
+  soft_tint
   stroke_alpha
   stroke_mesh
   stroke_soft
@@ -33,6 +34,7 @@ set(_shader_variants
   "stroke_soft|vssoft|vs_5_0"
   "stroke_soft|vssoftspace|vs_5_0"
   "stroke_soft|pssoft|ps_5_0"
+  "stroke_soft|pssoftsheet|ps_5_0"
   "stroke_soft|pssoftcover|ps_5_0"
   "stroke_resolve|vsmain|vs_5_0"
   "stroke_resolve|psmain|ps_5_0"

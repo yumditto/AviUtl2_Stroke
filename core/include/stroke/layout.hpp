@@ -33,6 +33,12 @@ std::vector<Trim> order_trims(const std::vector<FlatContour>& lines, const Trim&
 // 位置 0〜1 の決め方。番号はプロジェクトに保存されるので、変えない
 enum class Along : int { Whole = 0, Visible = 1, Dash = 2 };  // パス全体・見えている範囲・破線ごと (破線でなければ、パス全体と同じ)
 
+// 端の飾り (paint.hpp) を置くために、線の端に空ける長さ (px)。extent = 飾りが線の上で占める長さ、cut = 線を短くする長さ (extent より短い)
+struct MarkFit {
+    bool on = false;
+    double extent = 0, cut = 0;
+};
+
 struct Layout {
     Trim trim;
     Order order;
@@ -40,7 +46,14 @@ struct Layout {
     Along width_along = Along::Whole;
     Along color_along = Along::Whole;
     Dash dash;
+    MarkFit start_mark{}, end_mark{};  // 見えている所の始まりと終わりに付ける飾り
 };
+
+// 線の、見えている所 (線の初めからの長さ、px)。「ループ」では 2 つに分かれることがある
+struct Stretch {
+    double from = 0, to = 0;
+};
+std::vector<std::vector<Stretch>> visible_stretches(const std::vector<FlatContour>& lines, const Layout& layout);
 
 // 見えている線の並び。FlatPoint::width に太さの倍率が掛かり、at_in・at_out に色の位置が入る。
 // half_width = 太さの半分 (px)、tolerance = 太さの変わり方を折れ線にするときのずれの上限 (px)

@@ -14,15 +14,20 @@ namespace stroke::host {
 // 番号はプロジェクトに保存されるので、変えない
 enum class Source : int { Path = 0, Shape = 1, Text = 2, Svg = 3, Trail = 4 };
 
+// SVG のファイル 1 つ。場所・大きさ・更新した時刻が同じなら、読み直さない
+struct SvgFile {
+    std::wstring file, note;  // note = 読めなかった理由
+    std::int64_t time = 0;
+    std::uintmax_t size = 0;
+    std::shared_ptr<const SvgLines> lines;
+};
+void load_svg(SvgFile& svg, const wchar_t* file);
+
 struct SourceCache {
     // テキスト: 文字列とフォントの名前が同じなら、同じ輪郭。サイズや字間は、並べるときに決める
     std::wstring text, font, text_note;
     std::shared_ptr<const TextShape> letters;
-    // SVG: 場所・大きさ・更新した時刻が同じなら、同じファイル
-    std::wstring file, file_note;
-    std::int64_t file_time = 0;
-    std::uintmax_t file_size = 0;
-    std::shared_ptr<const SvgLines> svg;
+    SvgFile svg;
     // 軌跡: 描くたびに読み直す
     std::shared_ptr<const Path> trail;
 };

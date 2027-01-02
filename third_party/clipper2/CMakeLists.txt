@@ -1,5 +1,5 @@
-# Clipper2 2.0.1 (Boost Software License 1.0)。使うのは Union だけなので、engine だけを組み込む。サードパーティなので警告設定は付けない
-add_library(stroke_clipper2 STATIC src/clipper.engine.cpp)
+# Clipper2 2.0.1 (Boost Software License 1.0)。使うのは、面を合わせる所 (engine)・三角形に分ける所 (triangulation)・SVG の線を面にする所 (offset)。サードパーティなので警告設定は付けない
+add_library(stroke_clipper2 STATIC src/clipper.engine.cpp src/clipper.offset.cpp src/clipper.triangulation.cpp)
 target_include_directories(stroke_clipper2 SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(stroke_clipper2 PUBLIC cxx_std_17)
 set_target_properties(stroke_clipper2 PROPERTIES POSITION_INDEPENDENT_CODE ON)

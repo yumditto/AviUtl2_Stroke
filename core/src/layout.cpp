@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "line_slice.hpp"
+#include "stroke/bezier.hpp"
 
 namespace stroke {
 
@@ -35,6 +36,76 @@ std::vector<Part> visible_parts(const Trim& trim, double length, bool& whole) {
     if (a + size <= 1.0 + 1e-9) return {{a * length, std::min(a + size, 1.0) * length, 0.0, 1.0}};
     const double first = (1.0 - a) / size;
     return {{a * length, length, 0.0, first}, {0.0, (a + size - 1.0) * length, first, 1.0}};
+}
+
+// 線の上の場所 s の点
+FlatPoint spot_at(const std::vector<FlatPoint>& pts, double s) {
+    const auto next = std::partition_point(pts.begin() + 1, pts.end() - 1, [&](const FlatPoint& p) { return p.s <= s; });
+    const FlatPoint &a = *(next - 1), &b = *next;
+    return s <= a.s ? a : s >= b.s ? b : between(a, b, s);
+}
+
+// 見えている所の初めから at 進んだ所
+double along_parts(const std::vector<Part>& parts, double at) {
+    for (const Part& p : parts) {
+        if (at <= p.to - p.from || &p == &parts.back()) return std::clamp(p.from + at, p.from, p.to);
+        at -= p.to - p.from;
+    }
+    return 0.0;
+}
+
+// 端の飾りの分だけ線を短くして、飾りを置く短い線を作る。線が足りないときは飾りを小さくするので、トリムで線が伸び始めるときに、急に現れない
+struct EndMarks {
+    FlatContour start, end;
+    bool any = false;
+};
+EndMarks place_marks(const FlatContour& line, const Layout& layout, std::vector<Part>& parts) {
+    EndMarks out;
+    const MarkFit &a = layout.start_mark, &b = layout.end_mark;
+    if (!a.on && !b.on) return out;
+    double seen = 0.0;
+    for (const Part& p : parts) seen += p.to - p.from;
+    const double need = (a.on ? a.extent : 0.0) + (b.on ? b.extent : 0.0), size = need > seen ? seen / need : 1.0;
+    if (!(size > 0.0)) return out;
+    const double open = a.on ? a.cut * size : 0.0, shut = b.on ? b.cut * size : 0.0, length = line.points.back().s;
+    const auto make = [&](const MarkFit& fit, MarkEnd which) {
+        const bool start = which == MarkEnd::Start;
+        const double tip_at = start ? 0.0 : seen, back_at = std::clamp(tip_at + (start ? 1.0 : -1.0) * std::max(fit.extent * size, 1e-3), 0.0, seen);
+        const double at = along_parts(parts, tip_at);
+        FlatPoint tip = spot_at(line.points, start ? parts.front().from : parts.back().to), back = spot_at(line.points, along_parts(parts, back_at));
+        const Vec3 way = tip.p - back.p;
+        Vec3 d = norm(way) > 1e-6 ? unit(way) : start ? tip.out * -1.0 : tip.in;
+        for (FlatPoint* const p : {&tip, &back}) {
+            p->in = p->out = d;
+            p->width = size;
+            p->round = false;
+            p->at_beyond = 0.0;
+            p->at_in = p->at_out = layout.color_along == Along::Whole ? std::clamp(at / length, 0.0, 1.0) : start ? 0.0 : 1.0;
+        }
+        back.s = 0.0;
+        tip.s = std::max(norm(way), 1e-6);
+        FlatContour c;
+        c.points = {back, tip};
+        c.line = line.line;
+        c.letter = line.letter;
+        c.mark = which;
+        return c;
+    };
+    if (a.on) out.start = make(a, MarkEnd::Start);
+    if (b.on) out.end = make(b, MarkEnd::End);
+    out.any = true;
+    // 線を描く所を狭める。飾りの下にすっかり隠れる部分は、無くす
+    double at = 0.0;
+    std::vector<Part> kept;
+    for (Part p : parts) {
+        const double size_of = p.to - p.from;
+        p.open = std::max(open - at, 0.0);
+        p.shut = std::max(at + size_of - (seen - shut), 0.0);
+        at += size_of;
+        if (p.open + p.shut < size_of - kSnap) kept.push_back(p);
+    }
+    parts = std::move(kept);
+    return out;
 }
 
 }  // namespace
@@ -119,8 +190,9 @@ std::vector<FlatContour> lay_out(const std::vector<FlatContour>& lines, const La
             out.push_back(std::move(dot));
             continue;
         }
-        // 全部が見えていて、どちらも「見えている範囲」が基準でないなら、ずらしても絵は変わらない
-        if (whole && line.closed && layout.width_along != Along::Visible && layout.color_along != Along::Visible) parts = {{0.0, length, 0.0, 1.0}};
+        // 全部が見えていて、どちらも「見えている範囲」が基準でないなら、ずらしても絵は変わらない (端の飾りが無ければ)
+        const bool marked = layout.start_mark.on || layout.end_mark.on;
+        if (!marked && whole && line.closed && layout.width_along != Along::Visible && layout.color_along != Along::Visible) parts = {{0.0, length, 0.0, 1.0}};
 
         double fade = 1.0;
         if (layout.dash.mode != DashMode::None) {
@@ -131,18 +203,23 @@ std::vector<FlatContour> lay_out(const std::vector<FlatContour>& lines, const La
                 // 閉じた線は、太さが合えば、閉じ目をまたいで粒をつなぐ
                 const bool level = std::abs(first_width - last_width) * head <= kCloseEnough;
                 const bool joined = line.closed && (layout.width_along != Along::Whole || level);
-                if (joined && parts.size() == 2) parts = {{parts[0].from, parts[0].to + parts[1].to, 0.0, 1.0}};
-                add_dashes(out, line, layout, slots, parts, joined && whole && (layout.width_along != Along::Visible || level), joined, knots, half_width);
+                EndMarks marks = place_marks(line, layout, parts);
+                if (joined && parts.size() == 2) parts = {{parts[0].from, parts[0].to + parts[1].to, 0.0, 1.0, parts[0].open, parts[1].shut}};
+                if (layout.start_mark.on && marks.any) out.push_back(std::move(marks.start));
+                add_dashes(out, line, layout, slots, parts, !marked && joined && whole && (layout.width_along != Along::Visible || level), joined, knots, half_width);
+                if (layout.end_mark.on && marks.any) out.push_back(std::move(marks.end));
                 continue;
             }
             fade = slots.cover;
         }
 
+        EndMarks marks = place_marks(line, layout, parts);
+        if (marked) whole = false;  // 端があるので、つながった輪にはしない
         std::vector<std::vector<FlatPoint>> pieces;
         for (const Part& part : parts) {
-            std::vector<double> marks;
-            for (const double t : knots) marks.push_back(layout.width_along == Along::Visible ? part.place(t) : t * length);
-            std::vector<FlatPoint> pts = slice(line.points, part.from, part.to, marks);
+            std::vector<double> knot_marks;
+            for (const double t : knots) knot_marks.push_back(layout.width_along == Along::Visible ? part.place(t) : t * length);
+            std::vector<FlatPoint> pts = slice(line.points, part.from + part.open, part.to - part.shut, knot_marks);
             for (FlatPoint& p : pts) {
                 const double path_at = std::clamp(p.s / length, 0.0, 1.0), seen_at = std::clamp(part.seen(p.s), 0.0, 1.0);
                 p.width *= width_at(layout.width, layout.width_along == Along::Visible ? seen_at : path_at);
@@ -171,7 +248,24 @@ std::vector<FlatContour> lay_out(const std::vector<FlatContour>& lines, const La
             a.width = z.width = std::max(a.width, z.width);
             a.round = z.round = a.round || z.round;
         }
-        for (std::vector<FlatPoint>& p : pieces) out.push_back(finish(std::move(p), closed));
+        if (layout.start_mark.on && marks.any) out.push_back(std::move(marks.start));
+        for (std::vector<FlatPoint>& p : pieces) {
+            out.push_back(finish(std::move(p), closed));
+            out.back().plain_start = &p == &pieces.front() && !parts.empty() && parts.front().open > 0.0;
+            out.back().plain_end = &p == &pieces.back() && !parts.empty() && parts.back().shut > 0.0;
+        }
+        if (layout.end_mark.on && marks.any) out.push_back(std::move(marks.end));
+    }
+    return out;
+}
+
+std::vector<std::vector<Stretch>> visible_stretches(const std::vector<FlatContour>& lines, const Layout& layout) {
+    std::vector<std::vector<Stretch>> out(lines.size());
+    const std::vector<Trim> trims = order_trims(lines, layout.trim, layout.order);
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        if (lines[i].points.empty()) continue;
+        bool whole = false;
+        for (const Part& p : visible_parts(trims[i], lines[i].points.back().s, whole)) out[i].push_back({p.from, p.to});
     }
     return out;
 }

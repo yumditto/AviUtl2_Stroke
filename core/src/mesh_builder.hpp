@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "stroke/paint.hpp"
 #include "stroke/soft_shape.hpp"
 #include "stroke/stroke_touch.hpp"
 #include "stroke/space.hpp"
@@ -194,7 +195,19 @@ public:
     void add(const FlatContour& line) { add(line, nullptr); }
     void add(const SpaceLine& line) { add(line.line, &line); }
 
+    // 塗りの面 1 つ。fade(i) = 点 i の濃さに掛ける値、placed(i) = 点 i を足した後に呼ぶ
+    template <typename Fade, typename Placed>
+    void add_fill(const Sheet& sheet, double fade, const Fade& fade_at, const Placed& placed) {
+        if (!(fade > 0.0)) return;
+        add_sheet(sheet, expand::kPaint, [&](const Spot2& p, std::size_t i, Node& n) {
+            n.x = static_cast<float>(p.x);
+            n.y = static_cast<float>(p.y);
+            n.fade = static_cast<float>(fade * fade_at(i));
+        }, placed);
+    }
+
     void add(const FlatContour& line, const SpaceLine* space) {
+        if (line.mark != MarkEnd::None) return add_mark(line, space);
         std::vector<P> pts = prepare(line, space);
         if (pts.empty()) return;
         if (pts.size() == 1 && !style_.soft && style_.start == Cap::Butt && style_.end == Cap::Butt) return;  // 長さの無い線
@@ -231,7 +244,9 @@ public:
         if (extra > 0) go_around(pts, base, extra);
         const bool cut_start = space && space->cut_start, cut_end = space && space->cut_end;
         if constexpr (kSpace) {
-            open_section(pts.front());
+            if (!leading_ || line.line != section_line_) open_section(pts.front());  // 始まりの飾りと、同じまとまりにする
+            leading_ = false;
+            section_line_ = line.line;
             if (!style_.soft) sum_turns(pts);
         }
         if (style_.soft) {
@@ -246,7 +261,8 @@ public:
             if constexpr (kSpace) close_section();
             return;
         }
-        if (!line.closed && !cut_start) cap(base, pts.front(), true);
+        const Cap start_cap = line.plain_start ? Cap::Butt : style_.start, end_cap = line.plain_end ? Cap::Butt : style_.end;
+        if (!line.closed && !cut_start) cap(base, pts.front(), true, start_cap);
         for (uint i = 0; i < last; ++i) {
             Piece body{};
             body.kind = expand::kBody;
@@ -262,8 +278,8 @@ public:
             }
         }
         if (!line.closed) {
-            if (!cut_end) cap(base + last, pts.back(), false);
-            clip_ends(pts, base, first_piece, cut_start, cut_end);
+            if (!cut_end) cap(base + last, pts.back(), false, end_cap);
+            clip_ends(pts, base, first_piece, cut_start, cut_end, start_cap, end_cap);
         }
         for (std::size_t i = first_piece; style_.trace && i < pieces_.size(); ++i) {
             Piece& p = pieces_[i];
@@ -279,6 +295,16 @@ public:
             measure(style);
             return std::move(mesh);
         }
+        // 塗りは一番初めに、飾りの縁の帯は最後に描く
+        std::vector<Piece> under, rims;
+        if (sheets_) {
+            std::erase_if(pieces_, [&](const Piece& p) {
+                const bool paint = expand::is_sheet(p) && (p.kind & expand::kPaint) != 0u, rim = !paint && (p.kind & 255u) == expand::kRim;
+                if (paint) under.push_back(p);
+                if (rim) rims.push_back(p);
+                return paint || rim;
+            });
+        }
         // 線の終わりの方を先に描く (先に描いたものが手前に残る)。1px より細くて薄い所は、濃い所を隠さないように後へ回す
         std::reverse(pieces_.begin(), pieces_.end());
         const auto strength = [&](const Piece& p) {
@@ -286,19 +312,24 @@ public:
             return ((p.kind & 255u) == expand::kBody ? std::min(a, mesh.nodes[p.next].strength) : a) * fade;
         };
         std::stable_sort(pieces_.begin(), pieces_.end(), [&](const Piece& a, const Piece& b) { return strength(a) > strength(b); });
+        const std::size_t below = under.size();
+        pieces_.insert(pieces_.begin(), under.begin(), under.end());
         mesh.pieces = std::move(pieces_);
+        add_soft_edges(below);
+        mesh.pieces.insert(mesh.pieces.end(), rims.begin(), rims.end());
         measure(style);
-        add_soft_edges();
         return std::move(mesh);
     }
 
     StrokeMesh mesh;
+    const Marks* end_marks = nullptr;  // 端の飾りの形
 
     // --- 立体の線だけ ---
     // 前後を並べ替えるときのまとまり。なめらかな所でだけ切るので、角の重なりは 1 つのまとまりの中に収まる
     struct Section {
         double near_sum = 0, length = 0;  // 1 / 奥行き に長さを掛けて足したものと、長さ
         std::size_t first = 0, count = 0; // 部品
+        bool under = false;  // 塗り。同じコピーの線の下に描く
         double nearness() const { return length > 0.0 ? near_sum / length : near_sum; }
     };
     std::vector<expand::Place> places;  // 点ごと
@@ -307,12 +338,160 @@ public:
     double depth_zoom = 0;         // 奥行きを画面の px にそろえる倍率 (View::zoom)
     double base_w = 0;             // Place::w から引いておく奥行き
     std::vector<Piece> take_pieces() { return std::move(pieces_); }
+    // 塗りだけのまとまりを作る
+    template <typename F>
+    void fill_section(const F& add_fills) {
+        Section s;
+        s.first = pieces_.size();
+        s.under = true;
+        add_fills();
+        s.count = pieces_.size() - s.first;
+        if (s.count > 0) sections.push_back(s);
+    }
 
-private:
     expand::Place gpu_place(const SpaceSpot& s) const {
         const auto f = [](double v) { return static_cast<float>(v); };
         return {f(s.x), f(s.y), f(s.w - base_w), f(s.ux), f(s.uy), f(s.uw), f(s.vx), f(s.vy), f(s.vw), f(s.color_x), f(s.color_y), 0.0f};
     }
+
+private:
+    // 面の点と、三角形と、縁の帯を足す。place(点, 番号, Node) で、場所と濃さを入れる
+    template <typename Put, typename Placed>
+    void add_sheet(const Sheet& sheet, uint flag, const Put& put, const Placed& placed) {
+        sheets_ = true;
+        const uint base = static_cast<uint>(mesh.nodes.size());
+        std::vector<Dir> ways(sheet.points.size()), turns(sheet.points.size());
+        const auto each_edge = [&](const auto& visit) {
+            for (std::size_t r = 0; r + 1 < sheet.rings.size(); ++r) {
+                const uint first = sheet.rings[r], end = sheet.rings[r + 1];
+                for (uint i = first; i < end; ++i) visit(i, i + 1 < end ? i + 1 : first);
+            }
+        };
+        each_edge([&](uint a, uint b) {
+            const double x = sheet.points[b].x - sheet.points[a].x, y = sheet.points[b].y - sheet.points[a].y, n = std::hypot(x, y);
+            ways[a] = turns[b] = n > 0.0 ? Dir{x / n, y / n} : Dir{};
+        });
+        const uint ringed = sheet.rings.empty() ? 0u : sheet.rings.back();
+        for (std::size_t i = 0; i < sheet.points.size(); ++i) {
+            Node n{};
+            n.strength = n.fade = 1.0f;
+            if (i < ringed) {
+                n.in_x = static_cast<float>(turns[i].x);
+                n.in_y = static_cast<float>(turns[i].y);
+                n.out_x = static_cast<float>(ways[i].x);
+                n.out_y = static_cast<float>(ways[i].y);
+            }
+            put(sheet.points[i], i, n);
+            mesh.nodes.push_back(n);
+            placed(i);
+        }
+        for (const auto& t : sheet.triangles) {
+            Piece p{};
+            p.kind = expand::kFill | flag;
+            p.node = base + t[0];
+            p.next = base + t[1];
+            p.first = base + t[2];
+            push(p);
+        }
+        each_edge([&](uint a, uint b) {
+            Piece p{};
+            p.kind = expand::kRim | expand::kSoft | flag;
+            p.node = base + a;
+            p.next = base + b;
+            push(p);
+        });
+    }
+
+    // 端の飾り。line は、向きと場所を表す短い線
+    void add_mark(const FlatContour& line, const SpaceLine* space) {
+        if (!end_marks || line.points.size() < 2 || (space && space->cut_end)) return;  // カメラの手前などで、端が見えない
+        const Mark& mark = line.mark == MarkEnd::Start ? end_marks->start : end_marks->end;
+        const FlatPoint& tip = line.points.back();
+        const double size = tip.width;
+        if (!mark.fit.on || !(size > 1e-4)) return;
+        const Dir way = mark.turns ? flat_direction(tip.in, tip.out) : Dir{1, 0};
+        const auto offset = [size, way](const Spot2& p) { return Dir{(p.x * way.x - p.y * way.y) * size, (p.x * way.y + p.y * way.x) * size}; };
+        const auto here = [&](const Dir& d, Node& n) {
+            n.x = static_cast<float>(tip.p.x + d.x);
+            n.y = static_cast<float>(tip.p.y + d.y);
+            n.strength = 1.0f;
+            n.fade = static_cast<float>(tip.fade);
+            n.at_in = n.at_out = static_cast<float>(tip.at_in);
+        };
+        const auto place = [&](const Dir& d) {
+            if constexpr (kSpace) {
+                SpaceSpot s = space->spots.back();
+                s.x += s.ux * d.x + s.vx * d.y;
+                s.y += s.uy * d.x + s.vy * d.y;
+                s.w += s.uw * d.x + s.vw * d.y;
+                places.push_back(gpu_place(s));
+                mesh.nodes.back().at_in += static_cast<float>(s.color_x * d.x + s.color_y * d.y);  // 画面の X・Y・奥行きが基準のとき
+            }
+        };
+        const bool leads = (line.mark == MarkEnd::Start) != style_.front_first();
+        if constexpr (kSpace) {
+            if (sections.empty() || sections.back().under || leads || line.line != section_line_) {
+                P p;
+                p.spot = space->spots.back();
+                open_section(p);
+            }
+            leading_ = leads;
+            section_line_ = line.line;
+        }
+        const Sheet& sheet = mark.sheet;
+        if (!style_.soft) {
+            add_sheet(sheet, 0u, [&](const Spot2& p, std::size_t, Node& n) { here(offset(p), n); turn(n, way); },
+                      [&](std::size_t i) { place(offset(sheet.points[i])); });
+        } else {
+            add_blot(mark, size, offset, here, place);
+        }
+        if constexpr (kSpace) close_section();
+    }
+    static void turn(Node& n, const Dir& way) {
+        const auto by = [&](float& x, float& y) {
+            const double a = x, b = y;
+            x = static_cast<float>(a * way.x - b * way.y);
+            y = static_cast<float>(a * way.y + b * way.x);
+        };
+        by(n.in_x, n.in_y);
+        by(n.out_x, n.out_y);
+    }
+    // 「やわらか」の飾り。覆う四角形 1 枚と、縁の線の並び
+    template <typename Offset, typename Here, typename Spot_>
+    void add_blot(const Mark& mark, double size, const Offset& offset, const Here& here, const Spot_& place) {
+        sheets_ = true;
+        const Sheet& sheet = mark.sheet;
+        Dir low{1e30, 1e30}, high{-1e30, -1e30};
+        for (const Spot2& p : sheet.points) {
+            const Dir d = offset(p);
+            low = {std::min(low.x, d.x), std::min(low.y, d.y)};
+            high = {std::max(high.x, d.x), std::max(high.y, d.y)};
+        }
+        Piece piece{};
+        piece.kind = expand::kBlot;
+        piece.node = static_cast<uint>(mesh.nodes.size());
+        piece.next = piece.node + 1;
+        piece.first = piece.node + 2;
+        const auto add_node = [&](const Dir& d, const Dir& end) {
+            Node n{};
+            here(d, n);
+            n.radius = static_cast<float>(std::min(mark.core * size, std::max(static_cast<double>(style_.width) * 0.5 * size, kThinRadius)));
+            n.in_x = n.x + static_cast<float>(end.x - d.x);
+            n.in_y = n.y + static_cast<float>(end.y - d.y);
+            mesh.nodes.push_back(n);
+            place(d);
+        };
+        add_node(low, low);
+        add_node(high, high);
+        for (std::size_t r = 0; r + 1 < sheet.rings.size(); ++r) {
+            for (uint i = sheet.rings[r]; i < sheet.rings[r + 1]; ++i) {
+                add_node(offset(sheet.points[i]), offset(sheet.points[i + 1 < sheet.rings[r + 1] ? i + 1 : sheet.rings[r]]));
+                ++piece.count;
+            }
+        }
+        push(piece);
+    }
+
     void open_section(const P& p) {
         sections.emplace_back();
         sections.back().first = pieces_.size();
@@ -863,12 +1042,11 @@ private:
         if (rest > 0.0) arc(node, p.radius() * p.zoom, gap > 0.0 ? outer | expand::kOut : outer, inner, side < 0.0 ? rest : -rest);
     }
 
-    void cap(uint node, const P& p, bool is_start) {
+    void cap(uint node, const P& p, bool is_start, Cap type) {
         // 線の外へ向かって見たときの、右の縁と左の縁
         const uint base = is_start ? expand::kOut : 0u;
         const uint right = base | (is_start ? expand::kMinus : 0u), left = base | (is_start ? 0u : expand::kMinus);
         const double tilt = style_.pen == Pen::Round ? tilt_angle(is_start ? -p.slope_out : p.slope_in) : 0.0;
-        const Cap type = is_start ? style_.start : style_.end;
         if (type == Cap::Round) {
             arc(node, p.radius() * p.zoom, right, left, -(kPi + 2.0 * tilt));
             return;
@@ -887,12 +1065,12 @@ private:
     // 端の面で切る部品に印を付ける。
     // 切り落とし: 端に近い部品の全部 (面をまたぐ帯で、縁をなめらかにする)。
     // ペン「丸」で端へ向かって細くなるときは、縁が端の面より先へ (長くて太さの半分まで) 出るので、その部品も切る
-    void clip_ends(const std::vector<P>& pts, uint base, std::size_t first_piece, bool cut_start, bool cut_end) {
+    void clip_ends(const std::vector<P>& pts, uint base, std::size_t first_piece, bool cut_start, bool cut_end, Cap start, Cap end) {
         const bool round_pen = style_.pen == Pen::Round;
         const uint last = static_cast<uint>(pts.size()) - 1;
-        const bool past_start = round_pen && style_.start != Cap::Round && pts.front().slope_out > 0.0 && !cut_start;
-        const bool past_end = round_pen && style_.end != Cap::Round && pts.back().slope_in < 0.0 && !cut_end;
-        const bool butt_start = style_.start == Cap::Butt && !cut_start, butt_end = style_.end == Cap::Butt && !cut_end;
+        const bool past_start = round_pen && start != Cap::Round && pts.front().slope_out > 0.0 && !cut_start;
+        const bool past_end = round_pen && end != Cap::Round && pts.back().slope_in < 0.0 && !cut_end;
+        const bool butt_start = start == Cap::Butt && !cut_start, butt_end = end == Cap::Butt && !cut_end;
         for (std::size_t i = first_piece; i < pieces_.size(); ++i) {
             Piece& p = pieces_[i];
             const bool body = (p.kind & 255u) == expand::kBody, square = (p.kind & 255u) == expand::kSquare && p.sweep > 0.0f;
@@ -901,22 +1079,23 @@ private:
             const double reach = std::max(a.radius(), b.radius()) * spread_, from_start = a.s - pts.front().s, from_end = pts.back().s - b.s;
             if ((past_start && from_start <= reach) || (butt_start && from_start * a.zoom <= 0.5)) {
                 p.clip_start = base + 1;
-                if (style_.start == Cap::Square) p.kind |= expand::kHardClip;
+                if (start == Cap::Square) p.kind |= expand::kHardClip;
             }
             if ((past_end && from_end <= reach) || (butt_end && from_end * b.zoom <= 0.5)) {
                 p.clip_end = base + last + 1;
-                if (style_.end == Cap::Square) p.kind |= expand::kHardClip;
+                if (end == Cap::Square) p.kind |= expand::kHardClip;
             }
         }
     }
 
     // 縁の帯。中身を全部描いた後に描くので、線の内側に入った帯は隠れる
-    void add_soft_edges() {
+    void add_soft_edges(std::size_t from) {
         const std::size_t count = mesh.pieces.size();
         mesh.pieces.reserve(count * 2);
-        for (std::size_t i = 0; i < count; ++i) {
+        for (std::size_t i = from; i < count; ++i) {
             Piece p = mesh.pieces[i];
             const uint kind = p.kind & 255u;
+            if (expand::is_sheet(p)) continue;  // 面の帯は、初めから別の部品になっている
             p.kind |= expand::kSoft;
             mesh.pieces.push_back(p);
             const bool two = kind == expand::kMiter || kind == expand::kSquare || (kind == expand::kArc && p.first + 2 < p.count);
@@ -938,6 +1117,11 @@ private:
             const Piece& p = mesh.pieces[i];
             const Node& a = mesh.nodes[p.node];
             const uint kind = p.kind & 255u;
+            if (expand::is_sheet(p)) {
+                expand::each_node(p, [&](uint n) { grow(mesh.nodes[n].x, mesh.nodes[n].y, 0.0f); });
+                continue;
+            }
+            if ((p.kind & expand::kSoft) != 0u) continue;  // 中身と同じ範囲
             grow(a.x, a.y, a.radius);
             if (kind == expand::kBody) grow(mesh.nodes[p.next].x, mesh.nodes[p.next].y, mesh.nodes[p.next].radius);
             if (kind != expand::kMiter && kind != expand::kSquare) continue;
@@ -952,6 +1136,9 @@ private:
     double tolerance_, spread_;
     std::vector<Piece> pieces_;
     std::vector<double> turns_;  // sum_turns() の結果
+    bool sheets_ = false;        // 塗りか飾りがある
+    bool leading_ = false;       // 今のまとまりは、まだ始まりの飾りだけ
+    int section_line_ = -1;      // 今のまとまりの、元の線の番号
     uint trace_end_ = 0;         // 今の線の、色のためにたどってよい最後の点
     double section_steps_ = 1;   // 「やわらか」の線を、いくつのまとまりに分けるか
 };

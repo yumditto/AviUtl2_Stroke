@@ -13,6 +13,7 @@ add_library(stroke_core STATIC
   src/order.cpp
   src/outline.cpp
   src/outline_union.cpp
+  src/paint.cpp
   src/parallel.cpp
   src/parallel_merge.cpp
   src/path.cpp

@@ -39,6 +39,11 @@ struct Piece {
 #define PIECE_MITER 2u   // とがった角。限界を超えたら、斜めに落とすか、先だけを切る
 #define PIECE_BEVEL 3u   // 斜めに落とした角
 #define PIECE_SQUARE 4u  // 四角い端。切り落としの端 (縁の帯の分だけ伸ばし、端の面で消す) にも使う
+// 面 (docs/s8-paint-marks-brush.md)。点の向き in・out は、面の縁に沿う向き (面は、その左)
+#define PIECE_FILL 5u    // 面の三角形 1 枚。角は、点 node・next・first
+#define PIECE_RIM 6u     // 面の縁の帯。点 node から next まで。いつも PIECE_SOFT が付いている
+#define PIECE_BLOT 7u    // 「やわらか」の飾り。点 node と next が、覆う四角形の、向かい合う角。縁は、点 first から count 個の線分 (x・y から in_x・in_y まで)
+#define PIECE_PAINT 0x0100u  // PIECE_FILL・PIECE_RIM に付ける。塗りの色を使い、同じコピーの線の下に描く
 
 // 縁の帯。部品の縁に沿って、濃さが 1 → 0 に変わる細い帯を足す (docs/s1-renderer.md)。中身と帯は別の部品にする
 #define PIECE_SOFT 0x01000000u    // 帯 (無ければ中身)
@@ -46,7 +51,22 @@ struct Piece {
 #define PIECE_HARD_CLIP 0x04000000u  // 端の面で、帯なしで切る (四角い端で、はみ出した所を除く)
 
 // 「くっきり」の部品の点 node から、線の先へたどってよい点の数 (stroke_touch.hlsl)。閉じた線では、閉じ目の先へ少し続いている
-STROKE_FN uint trail_count(Piece p) { return (p.kind & 255u) == PIECE_BODY ? p.count : p.next - p.node; }
+STROKE_FN uint trail_count(Piece p) { return (p.kind & 255u) == PIECE_BODY ? p.count : (p.kind & 255u) >= PIECE_FILL ? 0u : p.next - p.node; }
+
+// 部品の corner 番目 (0〜11) の頂点を作る点。x = 点 a、y = 点 b
+struct CornerNodes {
+    uint a, b;
+};
+STROKE_FN CornerNodes corner_nodes(Piece p, uint corner) {
+    const uint kind = p.kind & 255u;
+    CornerNodes n;
+    n.a = p.node;
+    if (kind == PIECE_FILL && corner == 1u) n.a = p.next;
+    if (kind == PIECE_FILL && corner == 2u) n.a = p.first;
+    if (kind == PIECE_RIM && (corner == 2u || corner == 4u || corner == 5u)) n.a = p.next;
+    n.b = kind == PIECE_BODY ? p.next : n.a;
+    return n;
+}
 
 // 点から縁へ向かう向きの選び方
 #define REF_OUT 1u      // 出る向きを使う (無ければ入る向き)
@@ -220,14 +240,29 @@ STROKE_FN CornerPlace corner_place(Piece p, uint corner) {
     return c;
 }
 
-// 部品 p の corner 番目 (0〜11) の頂点。使わない三角形は 1 点につぶれる。a = 点 p.node、b = 点 p.next
+// 面の縁の点を、外へ 1px ずらすときの動き。とがった先では、遠くへ行きすぎないようにする
+STROKE_FN float2 rim_step(Node n) {
+    const float x = n.in_y + n.out_y, y = -n.in_x - n.out_x, k = 1.0f / max(1.0f + n.in_x * n.out_x + n.in_y * n.out_y, 0.25f);
+    return float2(x * k, y * k);
+}
+// 面の部品の頂点が、縁の外側 (1) か内側 (-1) か
+STROKE_FN float rim_side(Piece p, uint corner) { return (p.kind & 255u) == PIECE_RIM && (corner == 1u || corner == 2u || corner == 4u) ? 1.0f : -1.0f; }
+
+// 部品 p の corner 番目 (0〜11) の頂点。使わない三角形は 1 点につぶれる。a・b = corner_nodes() の点
 STROKE_FN Corner expand_piece(Piece p, Node a, Node b, uint corner, Look look) {
-    const CornerPlace q = corner_place(p, corner);
     Corner c;
-    c.p = float2(a.x, a.y);
-    if (!q.center) c.p = outline_point(p, a, b, q.at, look, q.side * look.soft);
-    c.edge = (p.kind & PIECE_SOFT) != 0u && q.side > 0.0f ? 0.0f : 1.0f;
-    c.forward = (p.kind & 255u) == PIECE_BODY && q.at >= 1u && q.at <= 3u ? 1.0f : 0.0f;
+    if ((p.kind & 255u) >= PIECE_FILL) {
+        const float side = rim_side(p, corner);
+        c.p = along_edge(a, rim_step(a), side * look.soft);
+        c.edge = side > 0.0f ? 0.0f : 1.0f;
+        c.forward = 0.0f;
+    } else {
+        const CornerPlace q = corner_place(p, corner);
+        c.p = float2(a.x, a.y);
+        if (!q.center) c.p = outline_point(p, a, b, q.at, look, q.side * look.soft);
+        c.edge = (p.kind & PIECE_SOFT) != 0u && q.side > 0.0f ? 0.0f : 1.0f;
+        c.forward = (p.kind & 255u) == PIECE_BODY && q.at >= 1u && q.at <= 3u ? 1.0f : 0.0f;
+    }
     return c;
 }
 
@@ -281,7 +316,23 @@ STROKE_FN float edge_step(Place q, float base, float2 v) {
     return sqrt(along.x * along.x + along.y * along.y) / max(area, 1e-9f);
 }
 
-STROKE_FN SpaceCorner expand_in_space(Piece p, Node a, Node b, Place pa, Place pb, float base, uint corner, Look look) {
+// 面の部品の頂点
+STROKE_FN SpaceCorner sheet_in_space(Piece p, Node a, Place pa, float base, uint corner, Look look) {
+    const float side = rim_side(p, corner);
+    const float2 one = rim_step(a), v = one * (look.soft != 0.0f ? edge_step(pa, base, one) * look.soft * side : 0.0f);
+    SpaceCorner c;
+    c.p = float2(a.x, a.y) + v;
+    c.edge = side > 0.0f ? 0.0f : 1.0f;
+    c.forward = 0.0f;
+    c.end_soft = 0.0f;
+    c.x = pa.x + pa.ux * v.x + pa.vx * v.y;
+    c.y = pa.y + pa.uy * v.x + pa.vy * v.y;
+    c.w = pa.w + pa.uw * v.x + pa.vw * v.y;
+    return c;
+}
+
+// 線の部品の頂点
+STROKE_FN SpaceCorner line_in_space(Piece p, Node a, Node b, Place pa, Place pb, float base, uint corner, Look look) {
     const CornerPlace q = corner_place(p, corner);
     SpaceCorner c;
     c.edge = (p.kind & PIECE_SOFT) != 0u && q.side > 0.0f ? 0.0f : 1.0f;
@@ -320,6 +371,14 @@ STROKE_FN SpaceCorner expand_in_space(Piece p, Node a, Node b, Place pa, Place p
     c.x = x;
     c.y = y;
     c.w = w;
+    return c;
+}
+
+// a・b = corner_nodes() の点、pa・pb = その写し方
+STROKE_FN SpaceCorner expand_in_space(Piece p, Node a, Node b, Place pa, Place pb, float base, uint corner, Look look) {
+    SpaceCorner c;  // 関数の途中で返すと、fxc が「値の入らない道がある」と止まる
+    if ((p.kind & 255u) >= PIECE_FILL) c = sheet_in_space(p, a, pa, base, corner, look);
+    else c = line_in_space(p, a, b, pa, pb, base, corner, look);
     return c;
 }
 

@@ -102,25 +102,23 @@ Look LookItems::read(const Values& v) const {
         l.fade_far = std::max(v(space.fade_far_item), 0.0);
         l.ribbon.solid = l.facing == Facing::Ribbon;
     }
-    l.style.trace = color_basis_item.value <= static_cast<int>(Basis::Visible) && !single_color(gradient());  // 「破線 1 つずつ」は、粒の端から端まで色を変える
+    l.style.trace = color_basis_item.value <= static_cast<int>(Basis::Visible) && !single_color(gradient(v));  // 「破線 1 つずつ」は、粒の端から端まで色を変える
     l.deform = deform.read(v, with_space_);
     l.half = std::max(static_cast<double>(l.style.width), 0.0) * 0.5;
     l.wide = widest(l.layout.width);
+    l.mark = paint.marks(v);
+    l.painted = paint.painted(v);
+    l.sync = paint.sync();
     return l;
 }
 
-Gradient LookItems::gradient() const {
+Gradient LookItems::gradient(const Values& v) const {
     Gradient g;
-    g.count = std::clamp(color_item.num, 0, kMaxColors);
-    for (int i = 0; i < g.count; ++i) {
-        const ColorList::VALUE& v = color_item.value[i];
-        g.stops[static_cast<std::size_t>(i)] = {v.get_position() / 100.0f, v.color.r, v.color.g, v.color.b, v.color.a};
-    }
-    g.count = std::max(g.count, 1);  // 色が無ければ白
+    read_colors(color_item, g);
     g.even = color_even_item.value;
-    g.mix = static_cast<ColorMix>(std::clamp(color_mix_item.value, 0, kColorMixCount - 1));
-    g.blend = static_cast<float>(color_blend_item.value) / 100.0f;
-    g.hue = static_cast<float>(std::remainder(color_hue_item.value, 360.0));
+    g.mix = color_mix();
+    g.blend = static_cast<float>(v(color_blend_item)) / 100.0f;
+    g.hue = static_cast<float>(std::remainder(v(color_hue_item), 360.0));
     g.loop = color_loop_item.value;
     return g;
 }
@@ -129,7 +127,7 @@ float LookItems::color_offset(const Values& v) const {
     return static_cast<float>(std::remainder(v(color_offset_item) / 100.0, 1.0) * (color_mirror_item.value ? 2.0 : 1.0));
 }
 
-expand::ColorLook LookItems::color_look(const Bounds& area) const {
+expand::ColorLook LookItems::color_look(const Values& v, const Bounds& area) const {
     expand::ColorLook c{expand::kColorAlong, 0, 0, 1, 0, 0, static_cast<expand::uint>(kRampCells), 1};
     const bool x = color_basis_item.value == static_cast<int>(Basis::ScreenX), y = color_basis_item.value == static_cast<int>(Basis::ScreenY);
     if (x || y) {
@@ -145,9 +143,9 @@ expand::ColorLook LookItems::color_look(const Bounds& area) const {
     // ミラーは、1 回の中で行って戻る。オフセットは、1 回分 (ミラーなら行って戻るまで) が 100%
     const double turns = color_mirror_item.value ? 2.0 : 1.0;
     c.mirror = color_mirror_item.value ? 1 : 0;
-    c.repeat = static_cast<float>(color_repeat_item.value * turns);
-    c.offset = color_offset({});
-    c.glow = static_cast<float>(1.0 + std::max(color_glow_item.value, 0.0));
+    c.repeat = static_cast<float>(v(color_repeat_item) * turns);
+    c.offset = color_offset(v);
+    c.glow = static_cast<float>(1.0 + std::max(v(color_glow_item), 0.0));
     return c;
 }
 
@@ -167,7 +165,7 @@ std::wstring LookItems::label(const Look& look) const {
         s += format(L" 描き方=やわらか(ぼかし=%.1f 内部=%.1f 薄い所=%.1f/%.1f 濃い所=%.1f)", soft_blur_item.value, soft_inner_item.value, soft_hue_item.value,
                     soft_saturation_item.value, soft_light_item.value);
     }
-    s += deform.label(look.deform);
+    s += paint.label() + deform.label(look.deform);
     const Order& order = look.layout.order;
     if (order.mode != OrderMode::Together) {
         s += format(L"(%ls %ls %.0f%% %u)", order_list[static_cast<int>(order.mode)].name, order_unit_list[static_cast<int>(order.unit)].name, order.shift * 100, order.seed);
@@ -202,6 +200,7 @@ void LookItems::add_to(std::vector<void*>& items) {
         &color_loop_item, &color_blend_item, &color_mix_item, &color_hue_item, &color_glow_item,                                                              //
         &group_trim, &trim_start_item, &trim_end_item, &trim_offset_item, &trim_loop_item, &order_item, &order_unit_item, &order_shift_item, &order_seed_item,  //
     });
+    paint.add_to(items);
     repeat.add_to(items, with_space_);
     deform.add_to(items, with_space_);
     if (with_space_) space.add_to(items);
@@ -209,6 +208,7 @@ void LookItems::add_to(std::vector<void*>& items) {
 }
 
 void LookItems::add_hides(std::vector<void*>& items) {
+    paint.add_hides(items);
     repeat.add_hides(items);
     for (Hide& h : hides) items.push_back(&h);
     for (Hide& h : soft_hides) items.push_back(&h);

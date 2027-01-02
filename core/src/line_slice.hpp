@@ -12,6 +12,7 @@ inline constexpr double kSnap = 1e-4;  // 切る所が折れ線の点にこれ�
 struct Part {
     double from = 0, to = 0;
     double seen_from = 0, seen_to = 1;
+    double open = 0, shut = 0;  // 端の飾りのために、初めと終わりで線を描かない長さ (px)。位置の数え方は変えない
     double seen(double s) const { return seen_from + (seen_to - seen_from) * (s - from) / (to - from); }
     double place(double t) const { return from + (t - seen_from) / (seen_to - seen_from) * (to - from); }  // seen() の逆
 };

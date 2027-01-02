@@ -12,6 +12,7 @@ struct Contour {
     std::vector<PathPoint> points;
     bool closed = false;
     int letter = 0;  // まとまりの番号 (文字 1 つ・SVG の形 1 つ・画像の島 1 つ)。同じまとまりの閉じた線は、塗りの外側と穴とみなす。「順番」と「平行」で使う
+    bool even_odd = false;  // 塗るとき、重なった所を 1 つおきに抜く (SVG の evenodd)
 };
 using Path = std::vector<Contour>;
 
@@ -37,11 +38,17 @@ struct FlatPoint {
     Vec3 side;           // 帯の横の向き (ねじる前)。add_sides() が入れる
 };
 
+// 端の飾り (paint.hpp) を置く、短い線。2 つの点を結ぶ向きが飾りの向きで、最後の点が線の端
+enum class MarkEnd : int { None = 0, Start = 1, End = 2 };
+
 struct FlatContour {
     std::vector<FlatPoint> points;  // 閉じた線は、最初の点を最後にもう一度入れる (s は全体の長さ)
     bool closed = false;
     int line = 0;        // 元の線の番号 (パスの中で何本目か)
     int letter = 0;      // Contour と同じ
+    bool even_odd = false;  // Contour と同じ
+    MarkEnd mark = MarkEnd::None;  // None でなければ、線ではなく飾り。points の width が、飾りの大きさに掛かる
+    bool plain_start = false, plain_end = false;  // 飾りの下へ入る端。「端」の設定に関係なく、切り落とす
 };
 
 // 曲線を折れ線にする。tolerance = ずれの上限 (px)、radius = 太さの半分 (線の外側の縁でも、ずれを上限に収める)。

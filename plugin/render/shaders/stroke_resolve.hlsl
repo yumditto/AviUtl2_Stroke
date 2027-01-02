@@ -9,6 +9,7 @@
 
 #define STROKE_FN
 #include "stroke_color.hlsl"
+#include "soft_tint.hlsl"
 
 Texture2DMS<float4> source : register(t0);
 Texture2D<float4> image : register(t1);  // フィルタ効果の元の画像 (乗算済みα)
@@ -76,19 +77,8 @@ float4 soft_at(int2 p) {
         }
     }
     if (sum.a <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
-    const float dense = sum.a / float(scale * scale), alpha = min(dense * kSoftFull, 1.0), thin = 1.0 - alpha;
-    float3 color = sum.rgb / (count * dense);
-    if (thin_hue != 0.0) {
-        Tint t;
-        t.r = color.r;
-        t.g = color.g;
-        t.b = color.b;
-        t = turned_hue(t, thin_hue * thin);
-        color = float3(t.r, t.g, t.b);
-    }
-    const float most = max(color.r, max(color.g, color.b)), least = min(color.r, min(color.g, color.b));
-    if (most > least) color = lerp(color, (color - least) * (most / (most - least)), thin_saturation * thin);  // 白が混ざった分を抜く
-    color = lerp(color, max(most, 1.0), dense_light * alpha * alpha * alpha);
+    const float dense = sum.a / float(scale * scale), alpha = min(dense * kSoftFull, 1.0);
+    const float3 color = soft_tint(sum.rgb / (count * dense), alpha, thin_hue, thin_saturation, dense_light);
     return float4(encode(color) * alpha, alpha) * soft_opacity;
 }
 

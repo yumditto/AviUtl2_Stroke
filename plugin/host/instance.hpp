@@ -57,7 +57,7 @@ struct LineCache {
 
 inline bool same_path(const Path& a, const Path& b) {
     return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const Contour& x, const Contour& y) {
-        return x.closed == y.closed && x.letter == y.letter && x.points.size() == y.points.size() &&
+        return x.closed == y.closed && x.letter == y.letter && x.even_odd == y.even_odd && x.points.size() == y.points.size() &&
                std::memcmp(x.points.data(), y.points.data(), x.points.size() * sizeof(PathPoint)) == 0;
     });
 }

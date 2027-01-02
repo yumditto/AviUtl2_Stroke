@@ -42,6 +42,8 @@ struct StrokeMesh {
 
 // tolerance = 円弧を折れ線にするときのずれの上限 (px)
 StrokeMesh build_mesh(const std::vector<FlatContour>& lines, const StrokeStyle& style, double tolerance);
+struct Extras;  // 塗りと端の飾り (paint.hpp)
+StrokeMesh build_mesh(const std::vector<FlatContour>& lines, const StrokeStyle& style, double tolerance, const Extras& extras);
 
 // 頂点シェーダに渡す設定。soft = 縁の帯の幅の半分 (px)
 expand::Look look_of(const StrokeStyle& style, float soft);

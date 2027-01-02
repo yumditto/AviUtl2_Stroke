@@ -12,10 +12,9 @@ namespace stroke {
 
 namespace {
 
-bool painted(const NSVGshape& s) {
-    const auto on = [](const NSVGpaint& p) { return p.type != NSVG_PAINT_NONE && p.type != NSVG_PAINT_UNDEF; };
-    return (s.flags & NSVG_FLAGS_VISIBLE) != 0 && (on(s.fill) || (on(s.stroke) && s.strokeWidth > 0.0f));
-}
+bool is_on(const NSVGpaint& p) { return p.type != NSVG_PAINT_NONE && p.type != NSVG_PAINT_UNDEF; }
+bool has_line(const NSVGshape& s) { return is_on(s.stroke) && std::isfinite(s.strokeWidth) && s.strokeWidth > 0.0f; }
+bool painted(const NSVGshape& s) { return (s.flags & NSVG_FLAGS_VISIBLE) != 0 && (is_on(s.fill) || has_line(s)); }
 
 void add_shape(Path& out, const NSVGshape& s, int letter) {
     const std::size_t first = out.size();
@@ -30,6 +29,7 @@ void add_shape(Path& out, const NSVGshape& s, int letter) {
         for (int i = 1; i + 2 < p->npts; i += 3) line.cubic_to(at(i), at(i + 1), at(i + 2));
         Contour c = line.finish(p->closed != 0);
         c.letter = letter;
+        c.even_odd = s.fillRule == NSVG_FILLRULE_EVENODD;
         out.push_back(std::move(c));
     }
     std::reverse(out.begin() + static_cast<std::ptrdiff_t>(first), out.end());  // NanoSVG は、後に書いた線を先に並べる
@@ -53,13 +53,16 @@ SvgLines read_svg(const std::string& text) {
             continue;
         }
         add_shape(out.path, *s, count++);
+        out.paints.push_back({is_on(s->fill), has_line(*s) ? s->strokeWidth : 0.0});
     }
     const Extent e = extent_of(out.path);
     const double size = std::max(e.width(), e.height());
     if (!(size > 0.0)) {
         out.path.clear();
+        out.paints.clear();
         return out;
     }
+    for (SvgPaint& p : out.paints) p.line /= size;
     const Vec3 middle{(e.left + e.right) * 0.5, (e.top + e.bottom) * 0.5, 0.0};
     for (Contour& c : out.path) {
         for (PathPoint& p : c.points) {

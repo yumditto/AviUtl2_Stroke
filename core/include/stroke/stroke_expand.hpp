@@ -40,6 +40,7 @@ static_assert(sizeof(DepthLook) == 16);
 
 // HLSL の #define を、C++ の中で使いやすい名前にする
 inline constexpr uint kBody = PIECE_BODY, kArc = PIECE_ARC, kMiter = PIECE_MITER, kBevel = PIECE_BEVEL, kSquare = PIECE_SQUARE;
+inline constexpr uint kFill = PIECE_FILL, kRim = PIECE_RIM, kBlot = PIECE_BLOT, kPaint = PIECE_PAINT;
 inline constexpr uint kOut = REF_OUT, kMinus = REF_MINUS, kNormal = REF_NORMAL;
 inline constexpr uint kSoft = PIECE_SOFT, kSecond = PIECE_SECOND, kHardClip = PIECE_HARD_CLIP;
 inline constexpr uint kNearest = DEPTH_NEAREST, kDensest = DEPTH_DENSEST, kRanked = DEPTH_RANKED;
@@ -54,6 +55,10 @@ inline constexpr float kCoverBand = 1.25f;  // 奥行きの絵で、線の縁の
 #undef PIECE_MITER
 #undef PIECE_BEVEL
 #undef PIECE_SQUARE
+#undef PIECE_FILL
+#undef PIECE_RIM
+#undef PIECE_BLOT
+#undef PIECE_PAINT
 #undef PIECE_SOFT
 #undef PIECE_SECOND
 #undef PIECE_HARD_CLIP
@@ -64,5 +69,23 @@ inline constexpr float kCoverBand = 1.25f;  // 奥行きの絵で、線の縁の
 #undef PEN_FLAT
 
 inline constexpr uint kVerticesPerPiece = 12;
+
+// 面の部品 (塗りと飾り) か。線の部品とは、点の番号の使い方が違う
+inline bool is_sheet(const Piece& p) { return (p.kind & 255u) >= kFill; }
+// 点の番号を、全部 by だけ進める
+inline void shift_nodes(Piece& p, uint by) {
+    p.node += by;
+    p.next += by;
+    if ((p.kind & 255u) == kFill || (p.kind & 255u) == kBlot) p.first += by;
+    if (p.clip_start) p.clip_start += by;
+    if (p.clip_end) p.clip_end += by;
+}
+// 場所を決めている点の番号を、順に渡す
+template <typename F>
+void each_node(const Piece& p, const F& visit) {
+    visit(p.node);
+    if ((p.kind & 255u) == kBody || is_sheet(p)) visit(p.next);
+    if ((p.kind & 255u) == kFill) visit(p.first);
+}
 
 }  // namespace stroke::expand

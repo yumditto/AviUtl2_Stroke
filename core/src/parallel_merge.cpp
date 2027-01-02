@@ -192,6 +192,7 @@ private:
         m.line.closed = true;
         m.line.line = owner.line;
         m.line.letter = owner.letter;
+        m.line.even_odd = owner.even_odd;
         m.line.points.reserve(n + 1);
         double s = 0.0;
         for (std::size_t k = 0; k <= n; ++k) {

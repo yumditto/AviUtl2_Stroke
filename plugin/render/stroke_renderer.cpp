@@ -42,6 +42,17 @@ struct MeshConstants {
 static_assert(sizeof(MeshConstants) == 272);
 static_assert(kRampOne == 524288);  // stroke_mesh.hlsl の ramp_color() と同じ
 
+// stroke_mesh.hlsl の cbuffer Paint と同じ並び
+struct PaintConstants {
+    expand::ColorLook color;
+    std::uint32_t total[4];
+    float axis[4];
+    float opacity;
+    std::uint32_t over_soft;
+    float line_opacity, line_hue, line_saturation, line_light, unused[2];
+};
+static_assert(sizeof(PaintConstants) == 96);
+
 // 画素の中の点の場所 (1/16px)。D3D11_STANDARD_MULTISAMPLE_PATTERN で決まっている並び
 constexpr int kPattern8[8][2] = {{1, -3}, {-1, 3}, {5, 1}, {-3, -5}, {-5, 5}, {-7, -1}, {3, 7}, {7, -7}};
 constexpr int kPattern4[4][2] = {{-2, -6}, {6, -2}, {-6, 2}, {2, 6}};
@@ -90,6 +101,16 @@ std::vector<Rect> piece_rects(const DrawParams& p) {
     for (const expand::Piece& piece : p.mesh->pieces) {
         const std::uint32_t kind = piece.kind & 255u;
         const expand::Node& a = p.mesh->nodes[piece.node];
+        if (expand::is_sheet(piece)) {
+            Rect r{1e30f, 1e30f, -1e30f, -1e30f};
+            expand::each_node(piece, [&](std::uint32_t i) {
+                const expand::Node& n = p.mesh->nodes[i];
+                r = {std::min(r.left, n.x), std::min(r.top, n.y), std::max(r.right, n.x), std::max(r.bottom, n.y)};
+            });
+            const float x = p.origin_x, y = p.origin_y, s = static_cast<float>(p.scale);
+            out.push_back({(r.left - 2.0f + x) * s, (r.top - 2.0f + y) * s, (r.right + 2.0f + x) * s, (r.bottom + 2.0f + y) * s});
+            continue;
+        }
         const expand::Node& b = p.mesh->nodes[kind == expand::kBody ? piece.next : piece.node];
         float reach = std::max(a.radius, b.radius);
         if (kind == expand::kMiter) reach *= std::max(p.style.miter_limit, 1.0f);
@@ -120,6 +141,16 @@ std::vector<CopyArea> copy_areas(const DrawParams& p, std::span<const Copy> copi
         const expand::Node& a = p.mesh->nodes[piece.node];
         Local& l = locals[p.separate ? static_cast<std::size_t>(a.copy) : 0];
         if (l.count++ == 0) l.first = static_cast<std::uint32_t>(i);
+        if (expand::is_sheet(piece)) {
+            expand::each_node(piece, [&](std::uint32_t at) {
+                const expand::Node& n = p.mesh->nodes[at];
+                l.left = std::min(l.left, n.x);
+                l.right = std::max(l.right, n.x);
+                l.top = std::min(l.top, n.y);
+                l.bottom = std::max(l.bottom, n.y);
+            });
+            continue;
+        }
         const float reach = a.radius * (kind == expand::kMiter ? std::max(p.style.miter_limit, 1.0f) : kind == expand::kSquare ? 1.5f : 1.0f);
         l.radius = std::max(l.radius, reach);
         l.left = std::min(l.left, a.x);
@@ -180,6 +211,20 @@ std::vector<double> soft_loads(const DrawParams& p, double scale, double most) {
             const expand::Place& q = space->places[piece.node];
             zoom *= std::hypot(q.ux, q.uy, std::hypot(q.vx, q.vy)) / std::max(static_cast<double>(q.w) + space->base_w, 1.0);
         }
+        if (expand::is_sheet(piece)) {
+            // 三角形は半分の広さ。飾りは、縁の線の数だけ調べる
+            const std::uint32_t kind = piece.kind & 255u;
+            double left = 1e30, right = -1e30, top = 1e30, bottom = -1e30;
+            expand::each_node(piece, [&](std::uint32_t i) {
+                left = std::min(left, static_cast<double>(nodes[i].x));
+                right = std::max(right, static_cast<double>(nodes[i].x));
+                top = std::min(top, static_cast<double>(nodes[i].y));
+                bottom = std::max(bottom, static_cast<double>(nodes[i].y));
+            });
+            const double area = kind == expand::kRim ? std::hypot(right - left, bottom - top) * 2.0 + 4.0 : (right - left + 2.0) * (bottom - top + 2.0) * (kind == expand::kFill ? 0.5 : 1.0);
+            sums.push_back(sums.back() + std::min(area * zoom * zoom, most) * (kind == expand::kBlot ? 1.0 + piece.count / 8.0 : 0.2));
+            continue;
+        }
         const double corners = 1.0 + (piece.first + piece.count);  // とがった角の向こうの線を調べる分
         sums.push_back(sums.back() + std::min((length * 5.0 + wide) * wide * 2.0 * zoom * zoom, most) * corners);
     }
@@ -225,6 +270,7 @@ bool Renderer::ensure(ID3D11Device* device, std::wstring& error) {
         {"stroke_soft", "vssoft", &r.soft_vs_, nullptr, {}},
         {"stroke_soft", "vssoftspace", &r.soft_space_vs_, nullptr, {}},
         {"stroke_soft", "pssoft", nullptr, &r.soft_ps_, {}},
+        {"stroke_soft", "pssoftsheet", nullptr, &r.soft_sheet_ps_, {}},
         {"stroke_soft", "pssoftcover", nullptr, &r.soft_cover_ps_, {}},
         {"stroke_resolve", "vsmain", &r.resolve_vs_, nullptr, {}},
         {"stroke_resolve", "psmain", nullptr, &r.resolve_ps_, {}},
@@ -263,6 +309,8 @@ bool Renderer::ensure(ID3D11Device* device, std::wstring& error) {
     if (SUCCEEDED(hr)) hr = device->CreateBuffer(&bd, nullptr, &r.mesh_constants_);
     bd.ByteWidth = sizeof(ResolveConstants);
     if (SUCCEEDED(hr)) hr = device->CreateBuffer(&bd, nullptr, &r.resolve_constants_);
+    bd.ByteWidth = sizeof(PaintConstants);
+    if (SUCCEEDED(hr)) hr = device->CreateBuffer(&bd, nullptr, &r.paint_constants_);
 
     D3D11_RASTERIZER_DESC rd{};
     rd.FillMode = D3D11_FILL_SOLID;
@@ -393,7 +441,9 @@ HRESULT Renderer::ensure_soft_surface(int width, int height, bool front_first) {
 void Renderer::mark_covered(int width, int height) {
     ID3D11DeviceContext1* ctx = context_.Get();
     ComPtr<ID3D11VertexShader> vertex;
+    ComPtr<ID3D11PixelShader> pixel;
     ctx->VSGetShader(&vertex, nullptr, nullptr);
+    ctx->PSGetShader(&pixel, nullptr, nullptr);
     ctx->OMSetRenderTargets(0, nullptr, soft_covered_.Get());
     ctx->OMSetDepthStencilState(newer_copy_.Get(), 0);
     D3D11_VIEWPORT area{0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 1.0f, 1.0f};  // 印は、一番手前の深度
@@ -404,7 +454,7 @@ void Renderer::mark_covered(int width, int height) {
     ctx->Draw(3, 0);
     ID3D11ShaderResourceView* const none = nullptr;
     ctx->PSSetShaderResources(2, 1, &none);
-    ctx->PSSetShader(soft_ps_.Get(), nullptr, 0);
+    ctx->PSSetShader(pixel.Get(), nullptr, 0);
     ctx->VSSetShader(vertex.Get(), nullptr, 0);
     area.MinDepth = 0.0f;
     ctx->RSSetViewports(1, &area);
@@ -683,7 +733,9 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
     const UINT vertices = soft ? expand::kSoftVertices : expand::kVerticesPerPiece;
     const int scale = std::clamp(params.scale, 1, 2);
     const int width = static_cast<int>(desc.Width) * scale, height = static_cast<int>(desc.Height) * scale;
-    if (!pieces.empty() && params.opacity > 0.0f && params.ramp) {
+    const bool painted = params.paint.ramp != nullptr;
+    const bool sheets = soft && std::any_of(pieces.begin(), pieces.end(), [](const expand::Piece& p) { return expand::is_sheet(p); });
+    if (!pieces.empty() && (params.opacity > 0.0f || painted) && params.ramp) {
         const int room = std::max(max_tile / 128 * 128, 128);
         const int margin = mix ? scale : 0;  // 重ねるときは隣の画素も見るので、まわりを 1px 広く描く
         const int tile = room - margin * 2;
@@ -705,6 +757,25 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
             ramp_id_ = 0;
             hr = fill(ramp_, params.ramp->sums.data(), params.ramp->sums.size(), sizeof(params.ramp->sums[0]));
             if (SUCCEEDED(hr)) ramp_id_ = params.ramp->id;
+        }
+        if (SUCCEEDED(hr) && painted) {
+            const Ramp& ramp = *params.paint.ramp;
+            if (paint_ramp_id_ != ramp.id) {
+                paint_ramp_id_ = 0;
+                hr = fill(paint_ramp_, ramp.sums.data(), ramp.sums.size(), sizeof(ramp.sums[0]));
+                if (SUCCEEDED(hr)) paint_ramp_id_ = ramp.id;
+            }
+            PaintConstants c{};
+            c.color = {expand::kColorAlong, 0, 0, 1, 0, 0, static_cast<expand::uint>(kRampCells), 1};
+            std::copy(ramp.sums.back().begin(), ramp.sums.back().end(), c.total);
+            std::copy(std::begin(params.paint.axis), std::end(params.paint.axis), c.axis);
+            c.opacity = std::clamp(params.paint.opacity, 0.0f, 1.0f);
+            c.over_soft = soft ? 1 : 0;
+            c.line_opacity = std::min(params.opacity, 1.0f);
+            c.line_hue = params.soft.thin_hue;
+            c.line_saturation = params.soft.thin_saturation;
+            c.line_light = params.soft.dense_light;
+            if (SUCCEEDED(hr)) hr = set_constants(paint_constants_.Get(), &c, sizeof(c));
         }
         report.samples = soft ? 1 : samples_;
         report.memory = soft ? static_cast<std::uint64_t>(soft_width_) * static_cast<std::uint64_t>(soft_height_) * (kBytesPerColor + (soft_covered_ ? 4 : 0))
@@ -786,16 +857,20 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                 ctx->OMSetDepthStencilState((front_first ? behind_ : soft ? no_depth_ : newer_copy_).Get(), 0);
                 // 1 本だけなら、縁の帯どうしが重なる所 (交差・角・曲線のつなぎ目) は濃い方を残す。
                 // コピーがあるときは、コピーどうしを重ねるので、そこだけわずかに濃くなる (docs/s4-dash-repeater.md)
-                ctx->OMSetBlendState((front_first ? under_ : soft || copies.size() > 1 ? over_ : densest_).Get(), nullptr, 0xFFFFFFFFu);
+                ctx->OMSetBlendState((front_first ? under_ : soft || painted || copies.size() > 1 ? over_ : densest_).Get(), nullptr, 0xFFFFFFFFu);
                 const D3D11_VIEWPORT area{0.0f, 0.0f, static_cast<float>(x1 - x0), static_cast<float>(y1 - y0), 0.0f, 1.0f};
                 ctx->RSSetViewports(1, &area);
                 ID3D11ShaderResourceView* const lists[6] = {nodes_.view.Get(), pieces_.view.Get(), copies_.view.Get(), nullptr, places_.view.Get(), ranks_.view.Get()};
                 ctx->VSSetShader((soft ? (space ? soft_space_vs_ : soft_vs_) : space ? space_vs_ : mesh_vs_).Get(), nullptr, 0);
                 ctx->VSSetShaderResources(0, space ? 6 : 3, lists);
                 ctx->VSSetConstantBuffers(0, 1, mesh_constants_.GetAddressOf());
-                ctx->PSSetShader((soft ? soft_ps_ : mesh_ps_).Get(), nullptr, 0);
+                ctx->PSSetShader((!soft ? mesh_ps_ : sheets ? soft_sheet_ps_ : soft_ps_).Get(), nullptr, 0);
                 ctx->PSSetConstantBuffers(0, 1, mesh_constants_.GetAddressOf());
                 ctx->PSSetShaderResources(3, 1, ramp_.view.GetAddressOf());
+                if (painted) {
+                    ctx->PSSetConstantBuffers(1, 1, paint_constants_.GetAddressOf());
+                    ctx->PSSetShaderResources(6, 1, paint_ramp_.view.GetAddressOf());
+                }
                 if (soft || params.style.trace) ctx->PSSetShaderResources(0, 1, nodes_.view.GetAddressOf());  // とがった角の向こうの線や、色のために線の先を見る
                 // 手前から順に描くとき、1 回の命令の後に呼ぶ。pixels = その命令で塗った画素の数の見積もり
                 double unsent = 0, unmarked = 0;
@@ -869,10 +944,10 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
                                          {params.image_x, params.image_y},
                                          {captured_.width, captured_.height},
                                          static_cast<std::uint32_t>(params.blend),
-                                         std::min(params.opacity, 1.0f),
-                                         params.soft.thin_hue,
-                                         params.soft.thin_saturation,
-                                         params.soft.dense_light,
+                                         painted ? 1.0f : std::min(params.opacity, 1.0f),  // 塗りがあるときは、重ねる前に付けてある
+                                         painted ? 0.0f : params.soft.thin_hue,
+                                         painted ? 0.0f : params.soft.thin_saturation,
+                                         painted ? 0.0f : params.soft.dense_light,
                                          {}};
                 hr = set_constants(resolve_constants_.Get(), &r, sizeof(r));
                 if (FAILED(hr)) break;

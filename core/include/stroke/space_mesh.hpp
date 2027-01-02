@@ -22,6 +22,7 @@ enum class Overlap : int {
 struct SpaceSection {
     double nearness = 0;               // 1 / 奥行き の平均。大きいほど手前
     std::uint32_t first = 0, count = 0;  // 部品
+    bool under = false;                // 塗り。同じコピーの線の、一番奥のまとまりより先に描く
 };
 
 // コピー 1 つ分
@@ -39,7 +40,7 @@ struct SpaceFrame {
     double zoom = kHostDistance;    // View::zoom (コピーの拡大率を入れない)
     double section = 1e30;          // 1 つのまとまりの長さ (画面の px。奥行きの分も入れる)
 };
-SpacePart build_space_part(const std::vector<SpaceLine>& lines, const StrokeStyle& style, double tolerance, const SpaceFrame& frame);
+SpacePart build_space_part(const std::vector<SpaceLine>& lines, const StrokeStyle& style, double tolerance, const SpaceFrame& frame, std::span<const SpaceFill> fills = {}, const Marks* marks = nullptr);
 
 struct SpaceMesh {
     std::vector<expand::Node> nodes;    // Node::copy = コピーの番号
