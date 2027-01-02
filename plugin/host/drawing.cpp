@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cwchar>
 #include <optional>
+#include <span>
 
 #include "log.hpp"
 #include "shader_code.hpp"
@@ -44,6 +46,7 @@ const std::vector<FlatContour>& flat_lines(LineCache& cache, const Path& path, d
         cache.key = key;
         cache.path = path;
         cache.valid = true;
+        ++cache.version;
     }
     return cache.lines;
 }
@@ -59,8 +62,47 @@ const std::vector<FlatContour>& moved_lines(LineCache& cache, const std::vector<
         cache.moved = key.half > 0.0 ? parallel.hug(shift, key.half) : parallel.at(shift);
         cache.move = key;
         cache.moved_valid = true;
+        ++cache.version;
     }
     return cache.moved;
+}
+
+// 線の端に付けるもの。layout = 飾りの分だけ線を短くしたもの
+struct Ends {
+    Marks marks;
+    Layout layout;
+    const Marks* get() const { return marks.start.fit.on || marks.end.fit.on ? &marks : nullptr; }
+    double reach() const { return std::max(marks.start.reach, marks.end.reach); }
+};
+Ends ends_of(const Look& look, const SvgLines* svg, double half, double tolerance) {
+    Ends e{{}, look.layout};
+    if (!look.mark.any()) return e;
+    MarkLook mark = look.mark;
+    mark.svg = svg;
+    e.marks = make_marks(mark, half, tolerance);
+    e.layout.start_mark = e.marks.start.fit;
+    e.layout.end_mark = e.marks.end.fit;
+    return e;
+}
+
+// 塗りの形。lines は moved_lines() の返したもの
+std::span<const FillShape> fills_of(LineCache& cache, const std::vector<FlatContour>& lines, const Look& look) {
+    if (!look.painted) return {};
+    FillCache& f = cache.fills;
+    const FillSync shape = look.sync == FillSync::WithLine ? FillSync::WithLine : FillSync::Always;  // 「だんだん濃くなる」は、濃さだけを変える
+    const bool moves = shape == FillSync::WithLine;
+    if (!f.valid || f.lines != cache.version || f.sync != shape || (moves && !(f.trim == look.layout.trim && f.order == look.layout.order))) {
+        f.valid = false;
+        f.shapes = fill_shapes(lines, look.layout, shape);
+        f.lines = cache.version;
+        f.sync = shape;
+        f.trim = look.layout.trim;
+        f.order = look.layout.order;
+        f.valid = true;
+    }
+    if (look.sync == FillSync::Fade) fade_fills(f.shapes, lines, look.layout);
+    else if (!moves) for (FillShape& s : f.shapes) s.fade = 1.0;
+    return f.shapes;
 }
 
 // 部品が、線のまわり reach より外へどれだけはみ出すか (とがった角と四角い端)
@@ -89,8 +131,8 @@ public:
     // 項目の値は、本体に聞くことがあるので、ここで順番に読む
     CopyLines(LineCache& cache, const LineInput& line, const LookItems& items, const Look& look, PastValues& past, const std::vector<CopyPlace>& places,
               const std::vector<FlatContour>& flat, const std::vector<FlatContour>& lines, double fine)
-        : cache_(cache), line_(line), places_(places), lines_(lines), fine_(fine), now_(line.sources ? source_values({}, *line.sources) : SourceValues{}), work_(places.size()) {
-        const float offset = items.color_offset({});
+        : cache_(cache), line_(line), places_(places), lines_(lines), fine_(fine), now_(line.sources ? source_values(past.now(), *line.sources) : SourceValues{}), work_(places.size()) {
+        const float offset = items.color_offset(past.now());
         reach_ = 0.0;
         for (const CopyPlace& p : places) reach_ = std::max(reach_, look.half * look.wide * p.width + std::abs(p.parallel));
         reach_ = rounded_reach(line.path, reach_ + std::abs(line.shift));
@@ -103,6 +145,9 @@ public:
             if (p.deform != 1.0 || p.wave != 0.0) w.look.deform = w.look.deform.scaled(p.deform, p.wave);
             w.look.half *= p.width;
             w.look.style.width *= static_cast<float>(p.width);
+            w.look.layout.brush.width *= p.width;
+            w.look.layout.brush.length *= p.width;
+            w.look.layout.brush.pitch *= p.width;
             w.source = p.time != 0.0 && line.sources ? source_values(v, *line.sources) : now_;
             w.same = w.source == now_ && w.look.ribbon == look.ribbon;
             w.bent = !(w.look.deform == look.deform);
@@ -186,18 +231,21 @@ Bounds joined(const Bounds& a, const Bounds& b) {
 }  // namespace
 
 void compose(Drawing& d, LineCache& cache, const LineInput& line, const LookItems& items, const Look& look, PastValues& past, double tolerance) {
-    const Repeater repeater = items.repeat.repeater();
+    const Repeater repeater = items.repeat.repeater(past.now());
     d.copies.clear();
     d.separate = d.in_space = false;
+    d.painted = look.painted;
     d.bounds = {};
     d.style = look.style;
     const std::vector<CopyPlace> places = place_copies(repeater);
     if (places.size() == 1) {
         const std::vector<FlatContour>& lines =
             moved_lines(cache, flat_lines(cache, line.path, tolerance, look.half * look.wide + std::abs(line.shift), look), look, line.shift, tolerance);
-        d.mesh = build_mesh(lay_out(lines, look.layout, look.half, tolerance), look.style, tolerance);
+        const Ends ends = ends_of(look, line.mark, look.half, tolerance);
+        d.mesh = build_mesh(lay_out(lines, ends.layout, look.half, tolerance), look.style, tolerance, {fills_of(cache, lines, look), ends.get()});
         // 画像の範囲は、トリムする前の線の全体。トリムを動かしても、後ろに付けた効果の基準 (画像の中心と大きさ) が揺れない
         d.area = d.bounds = line_bounds(lines, std::max(look.half * look.wide * widest_point(lines), 0.5));
+        if (ends.get()) d.bounds = joined(d.area, line_bounds(lines, ends.reach()));
         if (!d.mesh.pieces.empty()) {  // とがった角と四角い端は、はみ出すことがある
             d.bounds = joined(d.bounds, d.mesh.bounds);
         }
@@ -214,7 +262,7 @@ void compose(Drawing& d, LineCache& cache, const LineInput& line, const LookItem
         d.separate = d.separate || differs_by_copy(p, look);
     }
     // 粒の長さは端の丸みを入れて数えるので、太さが変わると芯の長さも変わる
-    d.separate = d.separate || (look.layout.dash.mode != DashMode::None && repeater.width != 1.0);
+    d.separate = d.separate || ((look.layout.dash.mode != DashMode::None || look.mark.any()) && repeater.width != 1.0);
     const double fine = tolerance / std::min(scale, 16.0);  // 大きくするコピーでも、曲線がカクカクしないように
     const std::vector<FlatContour>& flat = flat_lines(cache, line.path, fine, look.half * look.wide * width + shift + std::abs(line.shift), look);
     const std::vector<FlatContour>& lines = moved_lines(cache, flat, look, line.shift, fine);
@@ -222,9 +270,11 @@ void compose(Drawing& d, LineCache& cache, const LineInput& line, const LookItem
     bool any = false;
     if (!d.separate) {
         d.style.spread = static_cast<float>(width);
-        d.mesh = build_mesh(lay_out(lines, look.layout, look.half, fine), d.style, fine);
+        const Ends ends = ends_of(look, line.mark, look.half, fine);
+        d.mesh = build_mesh(lay_out(lines, ends.layout, look.half, fine), d.style, fine, {fills_of(cache, lines, look), ends.get()});
         const Hull hull(lines);
-        const double reach = std::max(look.half * look.wide * widest_point(lines), 0.5) + (d.mesh.pieces.empty() ? 0.0 : overhang(d.area, d.mesh.bounds));
+        double reach = std::max({look.half * look.wide * widest_point(lines), 0.5, ends.reach()});
+        if (!d.mesh.pieces.empty()) reach += overhang(line_bounds(lines, reach), d.mesh.bounds);
         for (const CopyPlace& p : places) hull.add_to(d.bounds, any, reach * std::max(p.width, 0.0), p);
         return;
     }
@@ -250,8 +300,11 @@ void compose(Drawing& d, LineCache& cache, const LineInput& line, const LookItem
         const std::vector<FlatContour>& own_line = own.at(i, room);
         StrokeStyle style = by.style;
         style.loose = d.style.loose;
-        meshes[i] = build_mesh(lay_out(own_line, by.layout, by.half, fine), style, fine);
-        const double reach = std::max(by.half * by.wide * widest_point(own_line), 0.5);
+        const Ends ends = ends_of(by, line.mark, by.half, fine);
+        std::vector<FillShape> fills;
+        if (by.painted) fills = fill_shapes(own_line, by.layout, by.sync);
+        meshes[i] = build_mesh(lay_out(own_line, ends.layout, by.half, fine), style, fine, {fills, ends.get()});
+        const double reach = std::max({by.half * by.wide * widest_point(own_line), 0.5, ends.reach()});
         const double over = meshes[i].pieces.empty() ? 0.0 : overhang(line_bounds(own_line, reach), meshes[i].bounds);
         if (&own_line == &lines) whole.add_to(areas[i].bounds, areas[i].any, reach + over, p);
         else Hull(own_line).add_to(areas[i].bounds, areas[i].any, reach + over, p);
@@ -342,14 +395,15 @@ double total_length(const std::vector<FlatContour>& lines) {
 }
 
 constexpr double kMostSections = 12000;  // 半透明のコピーを並べ替える、まとまりの数の目安
+constexpr double kMostPlaced = 200000;   // 画像ブラシで「並べる」画像の、全部のコピーを合わせた数の上限
 constexpr double kLeastSection = 24;     // まとまりの、一番短い長さ (画面の px)
 
 }  // namespace
 
-bool needs_space(const Path& line, const LookItems& items, const Look& look) {
+bool needs_space(const Path& line, const LookItems& items, const Look& look, const Values& v) {
     if (look.deform.leaves_plane()) return true;
     if (look.facing != Facing::Plane || look.fade_near > 0.0 || look.fade_far > 0.0) return true;
-    const Repeater r = items.repeat.repeater();
+    const Repeater r = items.repeat.repeater(v);
     if (r.count > 1 && (r.z != 0.0 || r.rotation_x != 0.0 || r.rotation_y != 0.0)) return true;
     return std::any_of(line.begin(), line.end(), [](const Contour& c) {
         return std::any_of(c.points.begin(), c.points.end(), [](const PathPoint& p) { return p.z != 0.0f || p.iz != 0.0f || p.oz != 0.0f; });
@@ -359,17 +413,19 @@ bool needs_space(const Path& line, const LookItems& items, const Look& look) {
 void compose_space(Drawing& d, LineCache& cache, const LineInput& line, const LookItems& items, const Look& look, const Gradient& gradient, PastValues& past, double tolerance,
                    const View& view, const Bounds* screen) {
     const auto start = std::chrono::steady_clock::now();
-    const std::vector<CopyPlace> places = place_copies(items.repeat.repeater());
+    const Values now = past.now();
+    const std::vector<CopyPlace> places = place_copies(items.repeat.repeater(now));
     d.mesh.nodes.clear();
     d.mesh.pieces.clear();
     d.copies.clear();
     d.separate = true;
     d.in_space = true;
+    d.painted = look.painted;
     d.bounds = {};
     d.style = look.style;
     std::vector<Move3> moves;
     double width = 1, shift = 0;
-    bool varied = false, clear = items.opacity_item.value >= 100.0;
+    bool varied = false, clear = now(items.opacity_item) >= 100.0;
     for (const CopyPlace& p : places) {
         moves.push_back(copy_move(p));
         d.copies.push_back(gpu_copy(p));
@@ -378,7 +434,9 @@ void compose_space(Drawing& d, LineCache& cache, const LineInput& line, const Lo
         varied = varied || differs_by_copy(p, look);
         clear = clear && p.opacity >= 1.0;
     }
-    for (int i = 0; i < gradient.count; ++i) clear = clear && gradient.stops[static_cast<std::size_t>(i)].a == 255;
+    const auto solid = [](const Gradient& g) { return std::all_of(g.stops.begin(), g.stops.begin() + g.count, [](const ColorStop& s) { return s.a == 255; }); };
+    clear = clear && solid(gradient) && !look.style.brush;  // 画像のどこが透けているかは分からない
+    if (look.painted) clear = clear && solid(items.paint_gradient()) && now(items.paint.opacity_item) >= 100.0 && look.sync != FillSync::Fade;
     const bool fades = look.fade_near > 0.0 || look.fade_far > 0.0;
     // 近づいて大きく写る所でも、曲線がカクカクしないように。少し動いただけで作り直さないように、約 1.2 倍ごとにする
     const double fine = tolerance / std::exp2(std::clamp(std::ceil(std::log2(std::max(magnification(line.path, look.deform, moves, view), 1e-6)) * 4.0) / 4.0, 0.0, 4.0));
@@ -419,7 +477,14 @@ void compose_space(Drawing& d, LineCache& cache, const LineInput& line, const Lo
     };
 
     d.opaque = clear && !fades && !look.style.soft;
-    const Overlap overlap = fades || (places.size() > 1 && !clear) ? Overlap::Layers : places.size() > 1 ? Overlap::Solid : Overlap::Line;
+    varied = varied || ((look.layout.dash.mode != DashMode::None || look.mark.any() || look.style.brush) && now(items.repeat.width_item) != 100.0);
+    const std::span<const FillShape> fills = varied ? std::span<const FillShape>{} : fills_of(cache, lines, look);
+    // 塗りと線が 1 つの平面に乗っていれば、同じ奥行きでは順位の大きい線が上に残る。乗っていなければ、線が塗りに半分埋まるので、重ねる順で決める
+    const bool level = look.facing == Facing::Plane && std::all_of(lines.begin(), lines.end(), [](const FlatContour& c) {
+        return std::all_of(c.points.begin(), c.points.end(), [&](const FlatPoint& p) { return std::abs(p.p.z - c.points.front().p.z) < 1e-4; });
+    });
+    const bool many = places.size() > 1 || look.painted;
+    const Overlap overlap = look.style.brush || fades || (many && !clear) || (look.painted && !level) ? Overlap::Layers : many ? Overlap::Solid : Overlap::Line;
     SpaceFrame frame{std::max(view.w.k, view.near_w), view.zoom};
     if (overlap == Overlap::Layers || look.style.soft) {
         const double seen = view.zoom / frame.base_w, all = total_length(lines) * static_cast<double>(places.size()) * seen;
@@ -427,9 +492,11 @@ void compose_space(Drawing& d, LineCache& cache, const LineInput& line, const Lo
     }
     std::optional<CopyLines> own;
     std::vector<FlatContour> laid;  // どのコピーも同じ形のとき
-    varied = varied || (look.layout.dash.mode != DashMode::None && items.repeat.width_item.value != 100.0);
+    const double most = std::clamp(kMostPlaced / static_cast<double>(std::max<std::size_t>(places.size() * lines.size(), 1)), 20.0, look.layout.brush.most);
+    Ends ends = ends_of(look, line.mark, look.half, fine);
+    ends.layout.brush.most = most;
     if (varied) own.emplace(cache, line, items, look, past, places, flat, lines, fine);
-    else laid = lay_out(lines, look.layout, look.half, fine);
+    else laid = lay_out(lines, ends.layout, look.half, fine);
     std::vector<SpacePart> parts(places.size());
     const std::size_t workers = worker_count(places.size(), kSpaceWorkers);
     share_work(places.size(), workers, [&](std::size_t i) {
@@ -442,10 +509,20 @@ void compose_space(Drawing& d, LineCache& cache, const LineInput& line, const Lo
             seen.screen = *screen;
             seen.reach = by.wide * std::max(static_cast<double>(style.miter_limit), 1.5) * 1.5;
         }
-        std::vector<FlatContour> room;
         const View from = view.moved(moves[i]);
-        if (own) parts[i] = build_space_part(project(lay_out(own->at(i, room), by.layout, by.half, fine), from, seen), style, tolerance, frame);
-        else parts[i] = build_space_part(project(laid, from, seen), style, tolerance, frame);
+        const auto make = [&](const std::vector<FlatContour>& shown, std::span<const FillShape> shapes, const Ends& tips) {
+            if (screen && tips.get()) seen.reach = std::max(seen.reach, tips.reach() / std::max(half, 1e-3) * 1.5);
+            std::vector<SpaceFill> sheets;
+            for (const FillShape& f : shapes) sheets.push_back(project(f, from, seen));
+            parts[i] = build_space_part(project(shown, from, seen), style, tolerance, frame, sheets, tips.get());
+        };
+        if (own) {
+            std::vector<FlatContour> room;
+            const std::vector<FlatContour>& own_line = own->at(i, room);
+            Ends tips = ends_of(by, line.mark, by.half, fine);
+            tips.layout.brush.most = most;
+            make(lay_out(own_line, tips.layout, by.half, fine), by.painted ? fill_shapes(own_line, by.layout, by.sync) : std::vector<FillShape>{}, tips);
+        } else make(laid, fills, ends);
     });
     for (std::size_t i = 0; i < places.size(); ++i) {
         d.copies[i].width = 1;
@@ -460,8 +537,10 @@ void compose_space(Drawing& d, LineCache& cache, const LineInput& line, const Lo
     if (any) d.bounds = d.space.bounds;
     if (screen) return;
     // トリムを動かしても、後ろに付けた効果の基準 (画像の中心と大きさ) が揺れないように、線の全体の範囲にする
-    for (std::size_t i = 0; i < places.size(); ++i) add_space_bounds(d.bounds, any, lines, view.moved(moves[i]), look.half * look.wide * places[i].width);
+    for (std::size_t i = 0; i < places.size(); ++i) add_space_bounds(d.bounds, any, lines, view.moved(moves[i]), std::max(look.half * look.wide, ends.reach()) * places[i].width);
 }
+
+namespace {
 
 const Ramp& color_ramp(RampCache& cache, const Gradient& key) {
     if (!cache.valid || !(cache.key == key)) {
@@ -472,23 +551,78 @@ const Ramp& color_ramp(RampCache& cache, const Gradient& key) {
     }
     return cache.ramp;
 }
+// 重ねる時間ごとの色の表。同じ色なら、初めのものを使う
+const Ramp& color_ramp(std::deque<RampCache>& caches, const Gradient& key, std::size_t turn) {
+    while (caches.size() <= turn) caches.emplace_back();
+    const bool same = turn > 0 && caches[0].valid && caches[0].key == key;
+    return color_ramp(caches[same ? 0 : turn], key);
+}
 
-render::DrawParams draw_params(const Drawing& d, const LookItems& items, const Ramp& ramp, bool best) {
+}  // namespace
+
+bool anything_moves(void* const* items, const LookItems& look, PastValues& past, const std::vector<double>& times) {
+    if (times.size() < 2) return false;
+    const auto changes = [&](const auto& read) {
+        past.move_to(times.front());
+        const auto first = read(past.now());
+        return std::any_of(times.begin() + 1, times.end(), [&](double t) {
+            past.move_to(t);
+            return !(read(past.now()) == first);
+        });
+    };
+    bool found = changes([&](const Values& v) { return look.deform.read(v, true); });  // 「変化速度」は、値が同じでも動く
+    for (; *items && !found; ++items) {
+        const LPCWSTR type = *static_cast<const LPCWSTR*>(*items);
+        if (std::wcscmp(type, L"track2") != 0) continue;
+        const auto& track = *static_cast<const FILTER_ITEM_TRACK*>(*items);
+        found = past.moves(track) && changes([&](const Values& v) { return v(track); });
+    }
+    past.move_to(0.0);
+    return found;
+}
+
+Bounds bounds_of(const std::vector<Drawing>& drawings, Bounds Drawing::*area) {
+    Bounds all;
+    bool any = false;
+    for (const Drawing& d : drawings) {
+        const Bounds& b = d.*area;
+        if (drawings.size() > 1 && !(b.right > b.left) && !(b.bottom > b.top)) continue;
+        all = any ? joined(all, b) : b;
+        any = true;
+    }
+    return all;
+}
+
+const SvgLines* mark_svg(Instance& inst, const LookItems& items, std::wstring& warning) {
+    if (!items.paint.uses_svg()) return nullptr;
+    load_svg(inst.mark, items.paint.svg_item.value);
+    if (inst.mark.file.empty()) warning += L"「端の飾り」の SVG のファイルを選んでください。";
+    else if (!inst.mark.note.empty()) warning += L"「端の飾り」の " + inst.mark.note;
+    return inst.mark.lines.get();
+}
+
+render::DrawParams draw_params(const Drawing& d, const LookItems& items, const Values& v, Instance& inst, const Gradient& gradient, bool best, std::size_t turn) {
     render::DrawParams p;
     p.mesh = &d.mesh;
     p.space = d.in_space ? &d.space : nullptr;
     p.opaque = d.in_space && d.opaque;
     p.style = d.style;
     if (d.style.soft) {
-        const auto share = [](const FILTER_ITEM_TRACK& item) { return static_cast<float>(std::clamp(item.value / 100.0, 0.0, 1.0)); };
-        p.soft = {share(items.soft_blur_item), share(items.soft_inner_item), static_cast<float>(items.soft_hue_item.value / 360.0), share(items.soft_saturation_item),
+        const auto share = [&](const FILTER_ITEM_TRACK& item) { return static_cast<float>(std::clamp(v(item) / 100.0, 0.0, 1.0)); };
+        p.soft = {share(items.soft_blur_item), share(items.soft_inner_item), static_cast<float>(v(items.soft_hue_item) / 360.0), share(items.soft_saturation_item),
                   share(items.soft_light_item)};
     }
     p.copies = d.copies;
     p.separate = d.separate;
-    p.ramp = &ramp;
-    p.color = items.color_look(d.area);
-    p.opacity = static_cast<float>(items.opacity_item.value) / 100.0f;
+    p.ramp = &color_ramp(inst.ramps, gradient, turn);
+    p.color = items.color_look(v, d.area);
+    if (d.painted) p.paint = items.paint.look(v, d.area, color_ramp(inst.paint_ramp, items.paint_gradient()));
+    if (d.style.brush) {
+        p.brush = items.brush.picture;
+        const auto fit = static_cast<BrushFit>(items.brush.fit_item.value);
+        p.brush.wrap = fit == BrushFit::Repeat || (fit == BrushFit::Stretch && v(items.brush.shift_item) != 0.0);
+    }
+    p.opacity = static_cast<float>(v(items.opacity_item)) / 100.0f;
     p.scale = best ? 2 : 1;
     p.measure = items.log_item.value;
     return p;
@@ -503,7 +637,8 @@ void log_colors(Instance& inst, const LookItems& items, const Gradient& gradient
 
 std::wstring draw_label(const Drawing& d, const render::DrawParams& params, const render::DrawReport& report, const D3D11_TEXTURE2D_DESC& target) {
     const render::ShaderCodeStatus shaders = render::shader_code_status();
-    return format(L" 実際=%ux%u %ls(%d) 折れ線の点=%zu 部品=%zu MSAA=%d倍×%d タイル=%d/%d メモリ=%.0fMB シェーダ=ビルド時%d個・実行時%d個", target.Width,
+    const std::wstring blur = report.times > 1 ? format(L" モーションブラー=%d回", report.times) : L"";
+    return blur + format(L" 実際=%ux%u %ls(%d) 折れ線の点=%zu 部品=%zu MSAA=%d倍×%d タイル=%d/%d メモリ=%.0fMB シェーダ=ビルド時%d個・実行時%d個", target.Width,
                   target.Height, target.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ? L"HF64" : L"HF64 以外", static_cast<int>(target.Format), d.in_space ? d.space.nodes.size() : d.mesh.nodes.size(),
                   d.in_space ? d.space.pieces.size() : d.mesh.pieces.size(), report.samples, params.scale * params.scale, report.drawn_tiles, report.tiles,
                   static_cast<double>(report.memory) / 1048576.0, shaders.loaded, shaders.compiled);
@@ -537,7 +672,7 @@ void RenderGate::shutdown() {
 
 std::mutex RenderGate::mutex_;
 render::Renderer RenderGate::renderer_;
-Drawing RenderGate::drawing_;
+std::vector<Drawing> RenderGate::drawings_;
 SpacePlacer RenderGate::placer_;
 std::vector<std::uint8_t> RenderGate::alpha_;
 

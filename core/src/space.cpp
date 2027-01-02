@@ -215,6 +215,7 @@ std::vector<Run> visible_runs(const FlatContour& line, const View& view, const S
             for (const double t : at) {
                 Deep m{between(a.p, d.p, a.p.s + (d.p.s - a.p.s) * t), a.w + (d.w - a.w) * t, a.place + (d.place - a.place) * t};
                 m.p.at_in = m.p.at_out = a.p.at_out + (d.p.at_in - a.p.at_out) * t;
+                m.p.reel_in = m.p.reel_out = a.p.reel_out + (d.p.reel_in - a.p.reel_out) * t;
                 m.p.at_beyond = a.p.at_beyond;
                 m.p.fade = a.p.fade;
                 for (const double level : marks) {  // 切る所を、誤差で内と外に取り違えないようにそろえる
@@ -231,6 +232,7 @@ std::vector<Run> visible_runs(const FlatContour& line, const View& view, const S
     if (std::all_of(all.begin(), all.end(), seen)) return {{std::move(all), line.closed}};
     if (line.closed) {  // 隠れている点から始まるように回す (初めと終わりの同じ点は 1 つにする)
         const auto first = std::find_if_not(all.begin(), all.end(), seen);
+        all.front().p.reel_in = all.back().p.reel_in;
         all.front().p.at_in = all.back().p.at_in;  // 閉じ目では、入る側の色の位置だけが違う
         all.pop_back();
         if (first != all.end()) std::rotate(all.begin(), first, all.end());
@@ -464,9 +466,70 @@ std::vector<SpaceLine> project(const std::vector<FlatContour>& lines, const View
         if (line.points.empty()) continue;
         for (Run& run : visible_runs(line, view, look)) {
             out.push_back(projector.line(std::move(run)));
-            out.back().length = line.points.back().s;
+            SpaceLine& made = out.back();
+            made.length = line.points.back().s;
+            made.line.line = line.line;
+            made.line.mark = line.mark;
+            made.line.image = line.image;
+            made.line.plain_start = line.plain_start;
+            made.line.plain_end = line.plain_end;
         }
     }
+    return out;
+}
+
+SpaceFill project(const FillShape& fill, const View& view, const SpaceLook& look) {
+    SpaceFill out;
+    if (!(view.zoom > 0.0) || !(fill.fade > 0.0)) return out;
+    const double front = view.near_w * kClipRoom;
+    const auto spot = [&](const Vec3& p) {
+        SpaceSpot s;
+        s.x = view.x.at(p);
+        s.y = view.y.at(p);
+        s.w = view.w.at(p);
+        s.ux = view.x.along(fill.u);
+        s.uy = view.y.along(fill.u);
+        s.uw = view.w.along(fill.u);
+        s.vx = view.x.along(fill.v);
+        s.vy = view.y.along(fill.v);
+        s.vw = view.w.along(fill.v);
+        return s;
+    };
+    std::vector<Vec3> places;
+    bool behind = false, seen = false;
+    for (std::size_t i = 0; i < fill.sheet.points.size(); ++i) {
+        places.push_back(fill.place(i));
+        out.spots.push_back(spot(places.back()));
+        behind = behind || out.spots.back().w < front;
+        seen = seen || out.spots.back().w > front;
+    }
+    if (!seen) return {};
+    out.sheet = fill.sheet;
+    if (behind) {
+        // カメラの手前へ出る三角形を切る。切り口には帯を付けない
+        const auto hidden = [&](std::uint32_t i) { return out.spots[i].w < front; };
+        const auto cut = [&](std::uint32_t a, std::uint32_t b) {
+            const double t = (front - out.spots[a].w) / (out.spots[b].w - out.spots[a].w);
+            const Spot2 p = out.sheet.points[a], q = out.sheet.points[b];
+            out.sheet.points.push_back({p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t});
+            places.push_back(places[a] + (places[b] - places[a]) * t);
+            out.spots.push_back(spot(places.back()));
+            return static_cast<std::uint32_t>(out.spots.size() - 1);
+        };
+        std::vector<std::array<std::uint32_t, 3>> triangles;
+        for (const auto& t : fill.sheet.triangles) {
+            std::vector<std::uint32_t> kept;
+            for (std::size_t i = 0; i < 3; ++i) {
+                const std::uint32_t a = t[i], b = t[(i + 1) % 3];
+                if (!hidden(a)) kept.push_back(a);
+                if (hidden(a) != hidden(b)) kept.push_back(cut(a, b));
+            }
+            for (std::size_t i = 2; i < kept.size(); ++i) triangles.push_back({kept[0], kept[i - 1], kept[i]});
+        }
+        out.sheet.triangles = std::move(triangles);
+        out.sheet.rings.clear();
+    }
+    for (const SpaceSpot& s : out.spots) out.fade.push_back(fade_at(s.w, view, look));
     return out;
 }
 

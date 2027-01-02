@@ -60,28 +60,28 @@ Dash RepeatItems::dash_params(const Values& v, StrokeStyle& style) const {
     return d;
 }
 
-Repeater RepeatItems::repeater() const {
+Repeater RepeatItems::repeater(const Values& v) const {
     Repeater r;
-    r.count = static_cast<int>(std::lround(std::clamp(count_item.value, 1.0, static_cast<double>(kMaxRepeat))));
+    r.count = static_cast<int>(std::lround(std::clamp(v(count_item), 1.0, static_cast<double>(kMaxRepeat))));
     r.mirror = mirror_item.value;
-    r.x = x_item.value;
-    r.y = y_item.value;
-    r.rotation = rotation_item.value;
-    r.z = z_item.value;
-    r.rotation_x = rotation_x_item.value;
-    r.rotation_y = rotation_y_item.value;
-    r.scale = scale_item.value / 100.0;
-    r.growth = growth_item.value / 100.0;
-    r.parallel = parallel_item.value;
-    r.time = time_item.value;
-    r.trim = trim_item.value / 100.0;
-    r.deform = deform_item.value / 100.0;
-    r.wave = wave_item.value / 100.0;
-    r.width = width_item.value / 100.0;
-    r.hue = hue_item.value;
-    r.opacity = opacity_item.value / 100.0;
-    r.random = random_item.value / 100.0;
-    r.seed = static_cast<std::uint32_t>(std::lround(std::clamp(seed_item.value, 0.0, 1e9)));
+    r.x = v(x_item);
+    r.y = v(y_item);
+    r.rotation = v(rotation_item);
+    r.z = v(z_item);
+    r.rotation_x = v(rotation_x_item);
+    r.rotation_y = v(rotation_y_item);
+    r.scale = v(scale_item) / 100.0;
+    r.growth = v(growth_item) / 100.0;
+    r.parallel = v(parallel_item);
+    r.time = v(time_item);
+    r.trim = v(trim_item) / 100.0;
+    r.deform = v(deform_item) / 100.0;
+    r.wave = v(wave_item) / 100.0;
+    r.width = v(width_item) / 100.0;
+    r.hue = v(hue_item);
+    r.opacity = v(opacity_item) / 100.0;
+    r.random = v(random_item) / 100.0;
+    r.seed = static_cast<std::uint32_t>(std::lround(std::clamp(v(seed_item), 0.0, 1e9)));
     return r;
 }
 
@@ -92,7 +92,7 @@ std::wstring RepeatItems::label() const {
                                                                   : format(L"(%.1f/%.1fpx", dash_length_item.value, dash_gap_item.value);
         s += format(L" %+.1f%% 端%d)", dash_offset_item.value, dash_cap_item.value);
     }
-    const Repeater r = repeater();
+    const Repeater r = repeater({});
     if (r.count > 1) {
         s += format(L" 数=%d%ls X=%.1f Y=%.1f 回転=%.1f 拡大=%.1f 倍率=%.1f 平行=%.1f 時間=%.3f トリム=%.2f 太さ=%.1f 色相=%.1f 不透明度=%.1f 乱=%.0f/%u", r.count,
                     r.mirror ? L"(対称)" : L"", r.x, r.y, r.rotation, r.scale * 100, r.growth * 100, r.parallel, r.time, r.trim * 100, r.width * 100, r.hue,

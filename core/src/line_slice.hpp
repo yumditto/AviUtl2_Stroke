@@ -12,6 +12,7 @@ inline constexpr double kSnap = 1e-4;  // 切る所が折れ線の点にこれ�
 struct Part {
     double from = 0, to = 0;
     double seen_from = 0, seen_to = 1;
+    double open = 0, shut = 0;  // 端の飾りのために、初めと終わりで線を描かない長さ (px)。位置の数え方は変えない
     double seen(double s) const { return seen_from + (seen_to - seen_from) * (s - from) / (to - from); }
     double place(double t) const { return from + (t - seen_from) / (seen_to - seen_from) * (to - from); }  // seen() の逆
 };
@@ -21,6 +22,11 @@ std::vector<FlatPoint> slice(const std::vector<FlatPoint>& pts, double from, dou
 
 // a の終わりと b の始まりが同じ場所のとき、1 本につなぐ
 void join_onto(std::vector<FlatPoint>& a, const std::vector<FlatPoint>& b);
+
+// 画像ブラシで、画像が何枚目か。at = 数え始めからの長さ、total = 数える長さの全部 (px)、ring = 全部がつながった輪
+double reel_at(const BrushLook& brush, double at, double total, bool ring);
+// できた線を out に足す。画像を「並べる」ときは、画像 1 枚ずつに分ける
+void add_line(std::vector<FlatContour>& out, FlatContour line, const BrushLook& brush);
 
 // 長さを、初めの点から数え直す
 FlatContour finish(std::vector<FlatPoint> pts, bool closed);

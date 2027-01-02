@@ -319,6 +319,7 @@ std::vector<FlatContour> deform_lines(const std::vector<FlatContour>& lines, con
         f.closed = c.closed && f.points.size() > 1;
         f.line = c.line;
         f.letter = c.letter;
+        f.even_odd = c.even_odd;
         out.push_back(std::move(f));
     }
     return out;

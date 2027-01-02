@@ -403,7 +403,7 @@ void time_scenes(FakeHost& host, Panel& p) {
     host.warnings.clear();
     check(host.render().ok, "前の時間の値を読めないと描けない");
     host.render();
-    check(std::count_if(host.warnings.begin(), host.warnings.end(), [](const std::wstring& l) { return l.find(L"前の時間の値を読めない") != std::wstring::npos; }) == 1, "読めないことの知らせが 1 度でない");
+    check(std::count_if(host.warnings.begin(), host.warnings.end(), [](const std::wstring& l) { return l.find(L"ほかの時間の値を読めない") != std::wstring::npos; }) == 1, "読めないことの知らせが 1 度でない");
     host.no_past = false;
 }
 

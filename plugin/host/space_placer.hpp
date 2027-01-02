@@ -36,8 +36,8 @@ public:
     // 描く範囲。線の入る範囲のうち、画面に出る所。大きさは偶数
     ScreenArea picture(const Bounds& bounds) const;
     // オブジェクトの画像に描いた絵 (area) を、線の奥行きで本体に描かせる。後ろのフィルタ効果は、先に絵へ掛ける
-    // renderer は、絵と一緒に奥行きを描き終わったもの
-    bool place(FILTER_PROC_VIDEO& video, render::Renderer& renderer, const SpaceMesh& mesh, const ScreenArea& picture, std::wstring& error);
+    // renderer は、絵と一緒に奥行きを描き終わったもの。front_w = 描いた SpaceMesh の front_w
+    bool place(FILTER_PROC_VIDEO& video, render::Renderer& renderer, float front_w, const ScreenArea& picture, std::wstring& error);
 
     // ログ用。label は、同じ絵なら変わらないもの
     const std::wstring& label() const { return label_; }

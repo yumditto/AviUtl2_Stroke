@@ -137,9 +137,10 @@ private:
         }
         double d0 = c0, d1 = c1, scale = 1.0;
         if (!ring_) {  // 見えている範囲で切る
-            d0 = std::max(c0, window_.from);
-            d1 = std::min(c1, window_.to);
+            d0 = std::max(c0, window_.from + window_.open);
+            d1 = std::min(c1, window_.to - window_.shut);
             if (d0 > d1) {
+                if ((window_.open > 0.0 && c1 < d0) || (window_.shut > 0.0 && c0 > d1)) return;  // 端の飾りの下
                 // 芯はまだ見えていないが、端のふくらみは見え始めている。その場で少しずつ大きくする (急に現れないように)
                 const bool entering = c0 > window_.to;
                 const double edge = entering ? cap(false) * radius(window_.to) + ra : cap(true) * radius(window_.from) + rb;
@@ -179,6 +180,12 @@ private:
             p.at_in = p.at_out = layout_.color_along == Along::Dash      ? std::clamp((u - a) / std::max(b - a, 1e-9), 0.0, 1.0)
                                  : layout_.color_along == Along::Visible ? seen(u)
                                                                          : path_at;
+            if (const BrushLook& brush = layout_.brush; brush.on) {
+                const double window = (window_.to - window_.from) / std::max(window_.seen_to - window_.seen_from, 1e-9);
+                p.reel_in = p.reel_out = brush.along == Along::Dash      ? reel_at(brush, std::clamp(u - a, 0.0, b - a), b - a, false)
+                                         : brush.along == Along::Visible ? reel_at(brush, seen(u) * window, window, false)
+                                                                         : reel_at(brush, path_at * length_, length_, joined_);
+            }
         };
         std::vector<FlatPoint> pts;
         if (d1 - d0 <= kSnap * 2.0) {
@@ -216,7 +223,10 @@ private:
             pts.back().out = pts.back().in;
         }
         if (layout_.color_along == Along::Dash) pts.front().at_beyond = pts.back().at_beyond = 1.0 / std::max(b - a, 1e-9);
-        out_.push_back(finish(std::move(pts), false));
+        FlatContour made = finish(std::move(pts), false);
+        made.plain_start = !ring_ && window_.open > 0.0 && c0 < d0;
+        made.plain_end = !ring_ && window_.shut > 0.0 && c1 > d1;
+        add_line(out_, std::move(made), layout_.brush);
     }
 
     std::vector<FlatContour>& out_;

@@ -9,8 +9,10 @@ set(_shader_files
   stroke_color
   stroke_touch
   soft_shape
+  soft_tint
   stroke_alpha
   stroke_mesh
+  stroke_brush
   stroke_soft
   stroke_resolve)
 set(_shared_dir ${PROJECT_SOURCE_DIR}/core/include/stroke)
@@ -30,9 +32,13 @@ set(_shader_variants
   "stroke_mesh|vscover|vs_5_0"
   "stroke_mesh|psmain|ps_5_0"
   "stroke_mesh|pscover|ps_5_0"
+  "stroke_brush|vsbrush|vs_5_0"
+  "stroke_brush|psbrush|ps_5_0"
+  "stroke_brush|psimage|ps_5_0"
   "stroke_soft|vssoft|vs_5_0"
   "stroke_soft|vssoftspace|vs_5_0"
   "stroke_soft|pssoft|ps_5_0"
+  "stroke_soft|pssoftsheet|ps_5_0"
   "stroke_soft|pssoftcover|ps_5_0"
   "stroke_resolve|vsmain|vs_5_0"
   "stroke_resolve|psmain|ps_5_0"
@@ -40,6 +46,10 @@ set(_shader_variants
   "stroke_resolve|pssoft|ps_5_0"
   "stroke_resolve|pssoftmix|ps_5_0"
   "stroke_resolve|pscovered|ps_5_0"
+  "stroke_resolve|pssum|ps_5_0"
+  "stroke_resolve|pssoftsum|ps_5_0"
+  "stroke_resolve|psblur|ps_5_0"
+  "stroke_resolve|psblurmix|ps_5_0"
 )
 
 # --- .hlsl を C++ の文字列として埋め込む (実行時にコンパイルするとき用) ---

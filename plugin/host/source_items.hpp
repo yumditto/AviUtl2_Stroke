@@ -2,6 +2,7 @@
 // 「線の元」の項目とボタン: 種類・図形・形 1〜8 (docs/s3-path-edit.md)、テキスト・SVG・軌跡 (docs/s5-sources.md)
 #include "aviutl2_sdk.hpp"
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,9 @@ struct LineSource {
 };
 // 文字・SVG・軌跡は、読んだものを cache に置く
 LineSource read_line_source(const FILTER_PROC_VIDEO& video, SourceCache& cache);
+
+// 線の元が「軌跡」で、線の先が動くとき、times (今から何フレーム後か) ごとの線。ほかのときは空
+std::vector<std::shared_ptr<const Path>> trails_around(const FILTER_PROC_VIDEO& video, const std::vector<double>& times);
 
 SourceValues source_values(const Values& v, const SourceCache& cache);
 // いくつかのスレッドから同時に呼べる

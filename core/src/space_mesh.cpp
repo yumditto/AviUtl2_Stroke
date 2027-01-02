@@ -1,6 +1,7 @@
 #include "stroke/space_mesh.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <limits>
@@ -26,6 +27,7 @@ bool is_body(const Piece& p) { return (p.kind & 255u) == expand::kBody; }
 // 部品の、線の芯からの一番遠い所 (太さの半分に対する倍率)
 double reach_of(const Piece& p, const StrokeStyle& style) {
     const uint kind = p.kind & 255u;
+    if (expand::is_sheet(p)) return 1.0;
     return kind == expand::kMiter ? std::max(style.miter_limit, 1.0f) : kind == expand::kSquare ? 1.5 : 1.0;
 }
 
@@ -33,6 +35,7 @@ double reach_of(const Piece& p, const StrokeStyle& style) {
 bool is_solid(const Piece& p, const std::vector<Node>& nodes) {
     const auto full = [&](uint i) { return nodes[i].strength * nodes[i].fade >= 0.9999f; };
     const bool soft_end = (p.clip_start | p.clip_end) != 0u && (p.kind & expand::kHardClip) == 0u;
+    if (expand::is_sheet(p)) return (p.kind & 255u) == expand::kFill && full(p.node) && full(p.next) && full(p.first);
     return !soft_end && full(p.node) && (!is_body(p) || full(p.next));
 }
 
@@ -41,10 +44,11 @@ float density(const Piece& p, const std::vector<Node>& nodes) {
     return is_body(p) ? std::min(a, nodes[p.next].strength * nodes[p.next].fade) : a;
 }
 
-// 縁の帯の部品が 2 つ要るか (要らなければ 1 つ)
-bool two_bands(const Piece& p) {
+// 縁の帯の部品がいくつ要るか。面 (塗りと飾り) は、三角形には要らず、縁 (kRim) はそれ自体が帯
+std::uint8_t count_bands(const Piece& p) {
     const uint kind = p.kind & 255u;
-    return kind == expand::kMiter || kind == expand::kSquare || (kind == expand::kArc && p.first + 2 < p.count);
+    if (kind == expand::kFill || kind == expand::kBrush) return 0;
+    return kind == expand::kMiter || kind == expand::kSquare || (kind == expand::kArc && p.first + 2 < p.count) ? 2 : 1;
 }
 
 struct Range {
@@ -104,7 +108,8 @@ bool all_flat(std::span<const SpacePart> parts, double zoom, std::size_t skip) {
 
 }  // namespace
 
-SpacePart build_space_part(const std::vector<SpaceLine>& lines, const StrokeStyle& style, double tolerance, const SpaceFrame& frame) {
+SpacePart build_space_part(const std::vector<SpaceLine>& lines, const StrokeStyle& style, double tolerance, const SpaceFrame& frame, std::span<const SpaceFill> fills,
+                           const Marks* marks) {
     SpacePart part;
     building::MeshBuilder<building::SpacePoint> builder(style, tolerance);
     std::size_t points = 0;
@@ -114,13 +119,27 @@ SpacePart build_space_part(const std::vector<SpaceLine>& lines, const StrokeStyl
     builder.base_w = frame.base_w;
     builder.depth_zoom = frame.zoom;
     builder.section_length = frame.section;
+    builder.end_marks = marks;
+    const auto fill = [&] {
+        for (const SpaceFill& f : fills) {
+            builder.add_fill(f.sheet, 1.0, [&](std::size_t i) { return f.fade[i]; }, [&](std::size_t i) { builder.places.push_back(builder.gpu_place(f.spots[i])); });
+        }
+    };
+    if (!fills.empty()) builder.fill_section(fill);
     builder.add_all(lines);
     part.nodes = std::move(builder.mesh.nodes);
     part.places = std::move(builder.places);
     part.pieces = builder.take_pieces();
     part.sections.reserve(builder.sections.size());
     for (const auto& s : builder.sections) {
-        if (s.count > 0) part.sections.push_back({s.nearness(), static_cast<std::uint32_t>(s.first), static_cast<std::uint32_t>(s.count)});
+        if (s.count > 0) part.sections.push_back({s.nearness(), static_cast<std::uint32_t>(s.first), static_cast<std::uint32_t>(s.count), s.under});
+    }
+    // 塗りは、自分の線の一番奥より、さらに奥にあるものとして並べる
+    double farthest = std::numeric_limits<double>::infinity();
+    for (const SpaceSection& s : part.sections) farthest = s.under ? farthest : std::min(farthest, s.nearness);
+    for (SpaceSection& s : part.sections) {
+        if (s.under && std::isfinite(farthest)) s.nearness = farthest;
+        else if (s.under && !part.places.empty()) s.nearness = 1.0 / std::max(part.places.front().w + frame.base_w, 1e-6);
     }
     part.on_screen = !lines.empty() && lines.front().on_screen;
     return part;
@@ -142,6 +161,9 @@ struct Block {
     uint first = 0, count = 0;     // part の中の部品
     std::size_t piece = 0;         // 書き込む場所
 };
+
+// 部品の、一番後ろの点 (奥行きを比べるため)
+uint last_node(const Piece& p) { return expand::is_sheet(p) ? p.node : p.next; }
 
 // 「やわらか」の線で、続きのまとまりとの間にほかのまとまりが挟まる所に、SOFT_CUT_A・B を付ける
 void cut_apart(std::vector<Piece>& pieces, std::span<const SpacePart> parts, const std::vector<Block>& blocks) {
@@ -198,7 +220,8 @@ void arrange(SpaceMesh& all, std::span<SpacePart> parts, const StrokeStyle& styl
     // 部品ごとに、描く順を決めるための値
     struct Trait {
         float density;
-        bool solid, two;
+        bool solid, inside;  // inside = 中身がある (面の縁の帯には無い)
+        std::uint8_t bands;
     };
     std::vector<std::vector<Trait>> traits(parts.size());
     share_work(parts.size(), workers, [&](std::size_t i) {
@@ -207,12 +230,13 @@ void arrange(SpaceMesh& all, std::span<SpacePart> parts, const StrokeStyle& styl
         std::vector<float> reach(part.nodes.size(), 1.0f);
         traits[i].reserve(part.pieces.size());
         for (Piece& p : part.pieces) {
-            traits[i].push_back({density(p, part.nodes), is_solid(p, part.nodes), two_bands(p)});
+            traits[i].push_back({density(p, part.nodes), is_solid(p, part.nodes), (p.kind & expand::kSoft) == 0u, count_bands(p)});
             reach[p.node] = std::max(reach[p.node], static_cast<float>(reach_of(p, style)));
-            p.node += base;
-            p.next = is_body(p) || style.trace ? p.next + base : p.node;
-            if (p.clip_start) p.clip_start += base;
-            if (p.clip_end) p.clip_end += base;
+            if (expand::is_brush(p)) {
+                for (const uint n : {p.node, p.next}) reach[n] = std::max(reach[n], part.nodes[n].z);
+            }
+            if (!is_body(p) && !style.trace && !expand::is_sheet(p)) p.next = p.node;
+            expand::shift_nodes(p, base);
         }
         const auto length = [](double a, double b) { return std::sqrt(a * a + b * b); };
         for (std::size_t k = 0; k < part.nodes.size(); ++k) {
@@ -272,8 +296,20 @@ void arrange(SpaceMesh& all, std::span<SpacePart> parts, const StrokeStyle& styl
         const uint count = static_cast<uint>(parts[i].pieces.size());
         if (count == 0) continue;
         // 同じ面の上のコピーは、コピーの順に重ねる
-        if (flat || (overlap == Overlap::Line && !style.soft)) blocks.push_back({0.0, i, 0, count});
-        else for (const SpaceSection& s : parts[i].sections) blocks.push_back({s.nearness, i, s.first, s.count});
+        if (!style.brush && (flat || (overlap == Overlap::Line && !style.soft))) {
+            uint below = 0;  // 塗りは初めに並んでいる
+            for (const SpaceSection& s : parts[i].sections) below = s.under ? s.first + s.count : below;
+            const Block fill{0.0, i, 0, below}, line{0.0, i, below, count - below};
+            for (const Block& b : front_first ? std::array{line, fill} : std::array{fill, line}) {
+                if (b.count > 0) blocks.push_back(b);
+            }
+        } else {  // 塗りは、手前から並べるときは線の後、奥から並べるときは線の前
+            for (const bool under : {!front_first, front_first}) {
+                for (const SpaceSection& s : parts[i].sections) {
+                    if (s.under == under) blocks.push_back({s.nearness, i, s.first, s.count});
+                }
+            }
+        }
     }
     if ((overlap != Overlap::Line || style.soft) && !flat) {
         // 「やわらか」は深度を使わないので、ぴったり重なるコピー (180 度回した円など) が、計算の誤差で入れ替わらないように、わずかな差は同じとみなす
@@ -299,7 +335,7 @@ void arrange(SpaceMesh& all, std::span<SpacePart> parts, const StrokeStyle& styl
             const SpacePart& part = parts[b.part];
             const Piece* const from = part.pieces.data() + b.first;
             const uint base = static_cast<uint>(first_node[b.part]);
-            const float start = part.places[from[0].node - base].w, end = part.places[from[b.count - 1].next - base].w;
+            const float start = part.places[from[0].node - base].w, end = part.places[last_node(from[b.count - 1]) - base].w;
             const bool away = !flat && (front_first ? end < start : end > start);
             for (uint i = 0; i < b.count; ++i) all.pieces[b.piece + i] = from[away ? b.count - 1 - i : i];
         });
@@ -319,9 +355,8 @@ void arrange(SpaceMesh& all, std::span<SpacePart> parts, const StrokeStyle& styl
         b.piece = pieces;
         for (uint i = b.first; i < b.first + b.count; ++i) {
             const Trait& t = traits[b.part][i];
-            pieces += t.two ? 2 : 1;
-            if (!layers && t.solid) continue;
-            ++pieces;
+            pieces += t.bands;
+            if (t.inside && (layers || !t.solid)) ++pieces;
         }
     }
     all.pieces.resize(pieces);
@@ -335,8 +370,8 @@ void arrange(SpaceMesh& all, std::span<SpacePart> parts, const StrokeStyle& styl
         ++to.piece;
     };
     const auto put_bands = [&](Block& to, uint i, uint rank) {
-        put(to, i, expand::kSoft, rank);
-        if (traits[to.part][i].two) put(to, i, expand::kSoft | expand::kSecond, rank);
+        if (traits[to.part][i].bands > 0) put(to, i, expand::kSoft, rank);
+        if (traits[to.part][i].bands > 1) put(to, i, expand::kSoft | expand::kSecond, rank);
     };
     if (!layers) {
         share_work(parts.size(), workers, [&](std::size_t i) {
@@ -352,7 +387,7 @@ void arrange(SpaceMesh& all, std::span<SpacePart> parts, const StrokeStyle& styl
             Block b = blocks[k];
             const uint base = static_cast<uint>(first_piece[b.part]);
             for (uint i = b.first; i < b.first + b.count; ++i) {
-                if (!traits[b.part][i].solid) put(b, i, 0, base + i);
+                if (traits[b.part][i].inside && !traits[b.part][i].solid) put(b, i, 0, base + i);
             }
             for (uint i = b.first; i < b.first + b.count; ++i) put_bands(b, i, base + i);
         });
@@ -375,7 +410,7 @@ void arrange(SpaceMesh& all, std::span<SpacePart> parts, const StrokeStyle& styl
         const auto denser = [&](uint i, uint j) { return t[i].density > t[j].density; };
         if (!std::is_sorted(order.begin(), order.end(), denser)) std::stable_sort(order.begin(), order.end(), denser);
         for (const uint i : order) {
-            if (layers || !t[i].solid) put(b, i, 0, layers ? static_cast<uint>(k) : base + i);
+            if (t[i].inside && (layers || !t[i].solid)) put(b, i, 0, layers ? static_cast<uint>(k) : base + i);
         }
         for (const uint i : order) put_bands(b, i, layers ? static_cast<uint>(k) : base + i);
     });
@@ -383,8 +418,8 @@ void arrange(SpaceMesh& all, std::span<SpacePart> parts, const StrokeStyle& styl
 
 expand::SpaceCorner space_corner(const SpaceMesh& mesh, const StrokeStyle& style, std::size_t piece, unsigned corner, float soft) {
     const Piece& p = mesh.pieces[piece];
-    const uint next = is_body(p) ? p.next : p.node;
-    return expand::expand_in_space(p, mesh.nodes[p.node], mesh.nodes[next], mesh.places[p.node], mesh.places[next], mesh.base_w, corner, look_of(style, soft));
+    const expand::CornerNodes at = expand::corner_nodes(p, corner);
+    return expand::expand_in_space(p, mesh.nodes[at.a], mesh.nodes[at.b], mesh.places[at.a], mesh.places[at.b], mesh.base_w, corner, look_of(style, soft));
 }
 
 }  // namespace stroke

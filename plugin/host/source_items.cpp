@@ -276,34 +276,8 @@ void load_text(SourceCache& c, EDIT_SECTION* edit) {
     c.font = font;
 }
 
-constexpr std::uintmax_t kMostSvg = 32u << 20;  // これより大きいファイルは読まない
-
-void load_svg(SourceCache& c) {
-    const std::filesystem::path file = svg_item.value ? svg_item.value : L"";
-    std::error_code no_time, no_size;
-    const std::int64_t time = file.empty() ? 0 : static_cast<std::int64_t>(std::filesystem::last_write_time(file, no_time).time_since_epoch().count());
-    const std::uintmax_t size = file.empty() ? 0 : std::filesystem::file_size(file, no_size);
-    if (c.svg && c.file == file.native() && c.file_time == time && c.file_size == size) return;
-    c.svg = nullptr;
-    SvgLines lines;
-    c.file_note.clear();
-    if (!file.empty()) {
-        if (no_time || no_size) {
-            c.file_note = L"SVG のファイルが見つかりません。";
-        } else if (size > kMostSvg) {
-            c.file_note = L"SVG のファイルが大きすぎます。";
-        } else {
-            std::ifstream in(file, std::ios::binary);
-            lines = read_svg({std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()});
-            if (!lines.ok) c.file_note = L"SVG として読めないファイルです。";
-            else if (lines.has_text) c.file_note = L"SVG の中の文字は描けません。作ったソフトで「パスに変換」してください。";
-            else if (lines.path.empty()) c.file_note = L"SVG の中に、描ける線がありません。";
-        }
-    }
-    c.svg = std::make_shared<const SvgLines>(std::move(lines));
-    c.file = file.native();
-    c.file_time = time;
-    c.file_size = size;
+TrailRequest trail_request() {
+    return {static_cast<int>(std::lround(trail_layer_item.value)), static_cast<TrailRange>(std::clamp(trail_range_item.value, 0, 1)), trail_length_item.value};
 }
 
 // 最後に描いた軌跡。ボタンの処理からは、ほかのオブジェクトの座標を読めないので、描いたときのものを使う
@@ -324,7 +298,7 @@ void convert_clicked(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, L
         if (kind == Source::Path) return L"もうパスです";
         SourceCache cache;
         if (kind == Source::Text) load_text(cache, edit);
-        if (kind == Source::Svg) load_svg(cache);
+        if (kind == Source::Svg) load_svg(cache.svg, svg_item.value);
         if (kind == Source::Trail) {
             const std::lock_guard lock(g_last_trail.mutex);
             if (g_last_trail.effect == c.effect) cache.trail = g_last_trail.path;
@@ -407,12 +381,21 @@ SourceValues source_values(const Values& v, const SourceCache& cache) {
             s.place = {v(text_size_item), v(text_spacing_item), v(text_leading_item), static_cast<TextAlign>(std::clamp(text_align_item.value, 0, 2))};
             break;
         case Source::Svg:
-            s.svg = cache.svg;
+            s.svg = cache.svg.lines;
             s.size = v(svg_size_item);
             break;
         case Source::Trail: s.trail = cache.trail; break;
     }
     return s;
+}
+
+std::vector<std::shared_ptr<const Path>> trails_around(const FILTER_PROC_VIDEO& video, const std::vector<double>& times) {
+    std::vector<std::shared_ptr<const Path>> out;
+    const TrailRequest request = trail_request();
+    if (source_kind() != Source::Trail || request.range == TrailRange::Whole) return out;
+    TrailReader reader(video, request);
+    for (const double t : times) out.push_back(std::make_shared<const Path>(trail_path(reader.read(t).spots)));
+    return out;
 }
 
 LineSource read_line_source(const FILTER_PROC_VIDEO& video, SourceCache& cache) {
@@ -428,13 +411,12 @@ LineSource read_line_source(const FILTER_PROC_VIDEO& video, SourceCache& cache) 
                            text_size_item.value, text_spacing_item.value, text_leading_item.value, text_align_item.value, cache.font.substr(0, 80).c_str());
             break;
         case Source::Svg:
-            load_svg(cache);
-            warning = cache.file_note;
-            label = format(L"SVG 線%zu本 大きさ=%.1f 入れなかった形=%d", cache.svg->path.size(), svg_size_item.value, cache.svg->skipped);
+            load_svg(cache.svg, svg_item.value);
+            warning = cache.svg.note;
+            label = format(L"SVG 線%zu本 大きさ=%.1f 入れなかった形=%d", cache.svg.lines->path.size(), svg_size_item.value, cache.svg.lines->skipped);
             break;
         case Source::Trail: {
-            TrailResult r = read_trail(video, {static_cast<int>(std::lround(trail_layer_item.value)), static_cast<TrailRange>(std::clamp(trail_range_item.value, 0, 1)),
-                                               trail_length_item.value});
+            TrailResult r = TrailReader(video, trail_request()).read();
             warning = std::move(r.warning);
             label = std::move(r.label);
             read_ms = r.ms;

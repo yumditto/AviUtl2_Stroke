@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -11,6 +12,8 @@
 #include "stroke/deform.hpp"
 #include "stroke/gradient.hpp"
 #include "stroke/image_outline.hpp"
+#include "stroke/layout.hpp"
+#include "stroke/paint.hpp"
 #include "stroke/path.hpp"
 #include "stroke/stroke_mesh.hpp"
 
@@ -44,7 +47,18 @@ struct ShiftedLines {
     std::vector<FlatContour> lines;
 };
 
+// 塗りの形。線と見えている所が同じなら作り直さない
+struct FillCache {
+    bool valid = false;
+    std::uint64_t lines = 0;  // LineCache::version
+    FillSync sync = FillSync::WithLine;
+    Trim trim;
+    Order order;
+    std::vector<FillShape> shapes;
+};
+
 struct LineCache {
+    std::uint64_t version = 0;  // lines か moved を作り直すたびに増える
     bool valid = false;
     LineKey key;
     Path path;
@@ -53,11 +67,12 @@ struct LineCache {
     MoveKey move;
     std::vector<FlatContour> moved;
     std::vector<ShiftedLines> shifted;
+    FillCache fills;
 };
 
 inline bool same_path(const Path& a, const Path& b) {
     return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const Contour& x, const Contour& y) {
-        return x.closed == y.closed && x.letter == y.letter && x.points.size() == y.points.size() &&
+        return x.closed == y.closed && x.letter == y.letter && x.even_odd == y.even_odd && x.points.size() == y.points.size() &&
                std::memcmp(x.points.data(), y.points.data(), x.points.size() * sizeof(PathPoint)) == 0;
     });
 }
@@ -87,7 +102,9 @@ struct Instance {
     std::wstring last_color;
     std::wstring last_space;
     LineCache cache;
-    RampCache ramp;
+    std::deque<RampCache> ramps;  // 線の色。モーションブラーで色も変わるときは、重ねる時間ごと
+    RampCache paint_ramp;
+    SvgFile mark;           // 端の飾りの SVG
     SourceCache sources;    // メディアオブジェクト
     OutlineCache outline;   // フィルタ効果
 };

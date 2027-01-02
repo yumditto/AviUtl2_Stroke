@@ -54,6 +54,20 @@ struct SoftLook {
     bool operator==(const SoftLook&) const = default;
 };
 
+// 塗り (docs/s8-paint-marks-brush.md)。部品に塗りの面があるときだけ使う
+struct PaintLook {
+    const Ramp* ramp = nullptr;  // 塗りの色の表。無ければ、塗りは無い
+    float axis[4] = {0, 0, 0, 0};  // 色の位置。[3] = 0 なら [0] x + [1] y + [2]、1 なら ([0], [1]) からの長さ × [2]
+    float opacity = 1;
+};
+
+// 画像ブラシの画像 (docs/s8-paint-marks-brush.md)。本体の画像の値 (ガンマ済み・乗算済み α) のまま渡す
+struct BrushImage {
+    ID3D11Texture2D* image = nullptr;
+    int width = 0, height = 0;  // 左上から使う大きさ。0 なら全部
+    bool wrap = true;           // 右の端の先に、左の端が続く (くり返す)
+};
+
 struct DrawParams {
     const StrokeMesh* mesh = nullptr;
     const SpaceMesh* space = nullptr;  // 立体の線 (docs/s6-3d.md)。あれば mesh の代わりに描く。原点は、画面の (0, 0) の場所になる
@@ -61,6 +75,8 @@ struct DrawParams {
     SoftLook soft;                 // style.soft のときだけ使う
     const Ramp* ramp = nullptr;    // 色の表
     expand::ColorLook color{expand::kColorAlong, 0, 0, 1, 0, 0, static_cast<expand::uint>(kRampCells), 1};
+    PaintLook paint;
+    BrushImage brush;              // style.brush のときだけ使う。重ねる時間のどれも、初めの画像を使う
     float opacity = 1;
     float origin_x = 0, origin_y = 0;  // 画像の左上から見た、オブジェクトの原点 (px)
     std::span<const Copy> copies;  // 空なら、そのまま 1 つ。立体の線では、不透明度・色相・色の位置だけを使う
@@ -77,6 +93,7 @@ struct DrawReport {
     int samples = 0;                // MSAA の点の数
     int draws = 0;  // 線を描く命令の数
     int marks = 0;  // もう透けていない画素を省いた回数 (Renderer::mark_every)
+    int times = 1;                  // 時間をずらして重ねた数 (内蔵モーションブラー)
     int tiles = 0, drawn_tiles = 0; // 分けた数と、線があって描いた数
     std::uint64_t memory = 0;       // 描くための画像の大きさ (バイト)
     double gpu_ms = -1;             // 測れなければ負
@@ -86,8 +103,9 @@ struct DrawReport {
 
 class Renderer {
 public:
-    // target を透明に消してから線を描く。失敗したら false (error に理由)
-    bool draw(ID3D11Texture2D* target, const DrawParams& params, DrawReport& report, std::wstring& error);
+    // target を透明に消してから線を描く。失敗したら false (error に理由)。
+    // times が 2 つ以上なら、全部を描いて平均する (内蔵モーションブラー)。画像の場所・重ね方・品質は、どれも同じにする
+    bool draw(ID3D11Texture2D* target, std::span<const DrawParams> times, DrawReport& report, std::wstring& error);
     // フィルタ効果の元の画像を、自分の画像に写す (draw() で重ねるため)。不透明度を alpha に読み戻す (0〜255、width × height)
     bool capture(ID3D11Texture2D* image, int width, int height, std::vector<std::uint8_t>& alpha, std::wstring& error);
     // draw() で一緒に描いた、target と同じ大きさの奥行き。GPU が描き終わるまで待つ。data が無ければ、何も描いていないか、失敗 (error)。
@@ -119,22 +137,31 @@ private:
     HRESULT ensure_surface(int width, int height, std::wstring& note);
     HRESULT ensure_soft_surface(int width, int height, bool front_first);
     void mark_covered(int width, int height);
-    HRESULT draw_depth(const SpaceMesh& space, const DrawParams& params, int width, int height);
+    HRESULT draw_depth(const SpaceMesh& space, const DrawParams& params, int width, int height, bool first, bool last);
+    struct Job;
+    struct Tile;
+    HRESULT upload(const Job& job);
+    static bool touches(const Job& job, Tile& tile);
+    HRESULT draw_lines(const Job& job, const Tile& tile, DrawReport& report);
+    enum class Resolve { Once, Add, Finish };  // そのまま本体の画像へ / 足していく絵へ / 足し終わった絵を本体の画像へ
+    HRESULT resolve(const Job& job, const Tile& tile, ID3D11RenderTargetView* to, Resolve how, float share);
+    HRESULT ensure_sum(int width, int height);
     HRESULT fill(List& list, const void* data, std::size_t count, std::size_t stride);
+    HRESULT prepare_image(const BrushImage& brush);
     HRESULT set_constants(ID3D11Buffer* buffer, const void* data, std::size_t size);
 
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext1> context_;
     ComPtr<ID3DDeviceContextState> state_;  // 自前の状態
-    ComPtr<ID3D11VertexShader> mesh_vs_, space_vs_, cover_vs_, soft_vs_, soft_space_vs_, resolve_vs_, alpha_vs_;
-    ComPtr<ID3D11PixelShader> mesh_ps_, cover_ps_, soft_ps_, soft_cover_ps_, resolve_ps_, mix_ps_, soft_resolve_ps_, soft_mix_ps_, covered_ps_, alpha_ps_;
-    ComPtr<ID3D11Buffer> mesh_constants_, resolve_constants_;
+    ComPtr<ID3D11VertexShader> mesh_vs_, space_vs_, cover_vs_, soft_vs_, soft_space_vs_, resolve_vs_, alpha_vs_, brush_vs_;
+    ComPtr<ID3D11PixelShader> mesh_ps_, cover_ps_, soft_ps_, soft_sheet_ps_, soft_cover_ps_, resolve_ps_, mix_ps_, soft_resolve_ps_, soft_mix_ps_, covered_ps_, alpha_ps_, sum_ps_, soft_sum_ps_, blur_ps_, blur_mix_ps_, brush_ps_, image_ps_;
+    ComPtr<ID3D11Buffer> mesh_constants_, resolve_constants_, paint_constants_, image_constants_;
     ComPtr<ID3D11RasterizerState> raster_;
     ComPtr<ID3D11DepthStencilState> newer_copy_, behind_, no_depth_;
-    ComPtr<ID3D11BlendState> over_, under_, densest_;
+    ComPtr<ID3D11BlendState> over_, under_, densest_, add_;
     ComPtr<ID3D11Query> disjoint_, begin_, end_;
-    List nodes_, pieces_, copies_, ramp_, places_, ranks_;
-    std::uint64_t ramp_id_ = 0;  // ramp_ に入っている表の番号
+    List nodes_, pieces_, copies_, ramp_, places_, ranks_, paint_ramp_;
+    std::uint64_t ramp_id_ = 0, paint_ramp_id_ = 0;  // ramp_・paint_ramp_ に入っている表の番号
 
     // MSAA の描き込み先。使い回す
     ComPtr<ID3D11RenderTargetView> color_;
@@ -148,6 +175,11 @@ private:
     ComPtr<ID3D11DepthStencilView> soft_covered_;  // 手前から順に描くときの、もう塗らなくてよい画素の印
     int soft_width_ = 0, soft_height_ = 0;
 
+    // 時間をずらした絵を足していく所 (リニア・乗算済みα)。使い回す
+    ComPtr<ID3D11RenderTargetView> sum_;
+    ComPtr<ID3D11ShaderResourceView> sum_view_;
+    int sum_width_ = 0, sum_height_ = 0;
+
     // 元の画像の写しと、その不透明度。足りなくなったら大きくする
     struct Captured {
         ComPtr<ID3D11Texture2D> image, alpha, staging;
@@ -158,6 +190,18 @@ private:
         int width = 0, height = 0;   // 入っている画像の大きさ
     };
     Captured captured_;
+
+    // 画像ブラシの画像 (リニア・乗算済みα、小さい絵も全部)。大きさごとに使い回し、使っていないものから捨てる
+    struct BrushRoom {
+        ComPtr<ID3D11RenderTargetView> target;
+        ComPtr<ID3D11ShaderResourceView> view;
+        int width = 0, height = 0;
+        std::uint64_t used = 0;
+    };
+    std::vector<BrushRoom> brushes_;
+    ComPtr<ID3D11ShaderResourceView> brush_view_;  // 今の絵で使うもの
+    ComPtr<ID3D11SamplerState> brush_wrap_, brush_clamp_;
+    std::uint64_t brush_turn_ = 0;
 
     // 立体の線の奥行き。足りなくなったら大きくする
     struct DepthRoom {

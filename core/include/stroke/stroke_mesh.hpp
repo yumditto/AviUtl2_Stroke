@@ -30,6 +30,7 @@ struct StrokeStyle {
     bool front_first() const { return soft && trace; }
     float loose = 1;  // front_first() の線で、点を減らしてよい度合い (1〜kMostLoose)。コピーが多くて重いときに上げる (docs/s7-overlap.md)
     static constexpr float kMostLoose = 5;
+    bool brush = false;  // 画像ブラシ (docs/s8-paint-marks-brush.md)。いつも立体の線として作る (build_space_part())
 };
 
 struct StrokeMesh {
@@ -42,6 +43,8 @@ struct StrokeMesh {
 
 // tolerance = 円弧を折れ線にするときのずれの上限 (px)
 StrokeMesh build_mesh(const std::vector<FlatContour>& lines, const StrokeStyle& style, double tolerance);
+struct Extras;  // 塗りと端の飾り (paint.hpp)
+StrokeMesh build_mesh(const std::vector<FlatContour>& lines, const StrokeStyle& style, double tolerance, const Extras& extras);
 
 // 頂点シェーダに渡す設定。soft = 縁の帯の幅の半分 (px)
 expand::Look look_of(const StrokeStyle& style, float soft);

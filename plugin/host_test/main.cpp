@@ -1,6 +1,6 @@
 // 仮の本体で stroke.aux2 を動かすテスト
 //
-//   stroke_host_test.exe [--part shape|style|path|repeat|limits|source|effect|space|space_limits|soft|deform|overlap|overlap_cost] [--out DIR] [--plugin FILE] [--built-in]
+//   stroke_host_test.exe [--part shape|style|path|repeat|limits|source|effect|space|space_limits|soft|deform|overlap|overlap_cost|paint|blur|brush] [--out DIR] [--plugin FILE] [--built-in]
 //     --part     shape = 線の形 (S1) まで、style = 太さ・色・トリム (S2)、path = パスの編集 (S3)、
 //                repeat = 破線・リピーター (S4)、limits = その無茶な値と重さ、source = テキスト・SVG・軌跡・線の順番 (S5)、
 //                effect = フィルタ効果 (S5)、space = 3D (S6)、space_limits = その無茶な値と重さ、
@@ -51,7 +51,7 @@ int main() {
         return 2;
     }
     if (part == L"style" || part == L"path" || part == L"repeat" || part == L"limits" || part == L"source" || part == L"effect" || part == L"space" || part == L"space_limits" ||
-        part == L"soft" || part == L"deform" || part == L"overlap" || part == L"overlap_cost") {
+        part == L"soft" || part == L"deform" || part == L"overlap" || part == L"overlap_cost" || part == L"paint" || part == L"blur" || part == L"brush") {
         if (part == L"style") style_scenes(host);
         else if (part == L"path") path_scenes(host);
         else if (part == L"repeat") repeat_scenes(host);
@@ -62,6 +62,9 @@ int main() {
         else if (part == L"soft") soft_scenes(host);
         else if (part == L"deform") deform_scenes(host);
         else if (part == L"overlap") overlap_scenes(host);
+        else if (part == L"paint") paint_scenes(host);
+        else if (part == L"blur") blur_scenes(host);
+        else if (part == L"brush") brush_scenes(host);
         else if (part == L"overlap_cost") overlap_cost(host);
         else repeat_limits(host);
         host.unload();
@@ -557,6 +560,7 @@ int main() {
         space_limits(host);
         soft_scenes(host);
         deform_scenes(host);
+        paint_scenes(host);
     }
     host.unload();
     std::printf("%d 個の確認のうち %d 個が NG (1 回の描画と読み戻し %.2f ms、WARP)\n", g_checks, g_failures, ms);

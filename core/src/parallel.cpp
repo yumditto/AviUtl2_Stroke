@@ -429,6 +429,7 @@ void ParallelLines::move(const Source& source, double distance, std::vector<Flat
         c.closed = closed && pts.size() > 2;
         c.line = line.line;
         c.letter = line.letter;
+        c.even_odd = line.even_odd;
         double s = 0.0;
         for (FlatPoint& p : pts) {
             if (!c.points.empty()) {

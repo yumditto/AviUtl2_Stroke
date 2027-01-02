@@ -135,10 +135,7 @@ void merge_meshes(StrokeMesh& all, std::span<const StrokeMesh> meshes, std::size
         }
         expand::Piece* piece = all.pieces.data() + (last_first ? all.pieces.size() - starts[i + 1].piece : starts[i].piece);
         for (expand::Piece p : meshes[i].pieces) {
-            p.node += base;
-            p.next += base;
-            if (p.clip_start) p.clip_start += base;
-            if (p.clip_end) p.clip_end += base;
+            expand::shift_nodes(p, base);
             *piece++ = p;
         }
     });
