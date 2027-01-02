@@ -71,6 +71,8 @@ inline FILTER_ITEM_SELECT::ITEM order_list[] = {{L"同時", static_cast<int>(Ord
                                                 {nullptr, 0}};
 inline FILTER_ITEM_SELECT::ITEM order_unit_list[] = {{L"文字・形ごと", static_cast<int>(OrderUnit::Letter)}, {L"線ごと", static_cast<int>(OrderUnit::Line)}, {nullptr, 0}};
 
+inline constexpr int kPreviewBlur = 8;  // プレビューで重ねる数
+
 // 今の値で描く線。リピーターの「時間」では、これがコピーごとに変わる
 struct Look {
     StrokeStyle style;
@@ -151,6 +153,10 @@ struct LookItems {
 
     FILTER_ITEM_GROUP group_draw{L"描画", false};
     FILTER_ITEM_SELECT quality_item{L"品質", static_cast<int>(Quality::Auto), quality_list};
+    // 内蔵モーションブラー (docs/s8-paint-marks-brush.md)。このオブジェクトの項目と「軌跡」の動きだけがぶれる
+    FILTER_ITEM_CHECK blur_item{L"モーションブラー", false};
+    FILTER_ITEM_TRACK shutter_item{L"シャッター", 180.0, 0.0, 720.0, 0.1};  // 360 = 1 フレームの間ずっと
+    FILTER_ITEM_TRACK blur_count_item{L"回数", 32.0, 2.0, 128.0, 1.0};      // 「最高」で重ねる数。プレビューは kPreviewBlur まで
     FILTER_ITEM_CHECK log_item{L"ログ出力", false};
 
     PaintItems paint;
@@ -168,6 +174,8 @@ struct LookItems {
     ColorMix color_mix() const { return static_cast<ColorMix>(std::clamp(color_mix_item.value, 0, kColorMixCount - 1)); }
     bool soft() const { return draw_style_item.value == static_cast<int>(DrawStyle::Soft); }
     bool best_quality() const;  // 「最高」で描くか。「自動」は、書き出しのときだけ
+    // モーションブラーで重ねる時間 (今から何フレーム後か)。使わないときは、0 の 1 つだけ
+    std::vector<double> blur_times(bool best) const;
     std::wstring label(const Look& look) const;         // ログ用
     std::wstring color_label(const Gradient& g) const;  // ログ用。色の並びの値を全部 (本体が色を足したときの位置も分かる)
 

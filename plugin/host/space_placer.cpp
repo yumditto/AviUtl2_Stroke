@@ -178,8 +178,7 @@ ScreenArea SpacePlacer::picture(const Bounds& bounds) const {
     return {left, top, std::max((right - left + 1) / 2 * 2, 2), std::max((bottom - top + 1) / 2 * 2, 2)};
 }
 
-bool SpacePlacer::place(FILTER_PROC_VIDEO& video, render::Renderer& renderer, const SpaceMesh& mesh, const ScreenArea& picture, std::wstring& error) {
-    if (mesh.pieces.empty()) return true;
+bool SpacePlacer::place(FILTER_PROC_VIDEO& video, render::Renderer& renderer, float front_w, const ScreenArea& picture, std::wstring& error) {
     ScreenArea area = picture;
     bool moved = false;
     if (more_ && video.exec_effect) {
@@ -207,7 +206,7 @@ bool SpacePlacer::place(FILTER_PROC_VIDEO& video, render::Renderer& renderer, co
     std::wstring reason;
     DepthPicture depth = renderer.map_depth(reason);
     depth.area = picture;
-    depth.front = static_cast<double>(mesh.front_w);
+    depth.front = static_cast<double>(front_w);
     if (!depth.data) {
         if (reason.empty()) return true;  // 不透明度が 0 などで、何も描いていない
         error = reason;

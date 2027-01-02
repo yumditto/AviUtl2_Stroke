@@ -51,10 +51,12 @@ bool needs_space(const Path& line, const LookItems& items, const Look& look, con
 void compose_space(Drawing& d, LineCache& cache, const LineInput& line, const LookItems& items, const Look& look, const Gradient& gradient, PastValues& past, double tolerance,
                    const View& view, const Bounds* screen);
 
-const Ramp& color_ramp(RampCache& cache, const Gradient& key);
-
-// 描く場所 (origin) 以外を入れる。v = compose() に渡した時間の値
-render::DrawParams draw_params(const Drawing& d, const LookItems& items, const Values& v, Instance& inst, const Gradient& gradient, bool best);
+// 描く場所 (origin) 以外を入れる。v = compose() に渡した時間の値。turn = 重ねる時間の番号 (0 から)
+render::DrawParams draw_params(const Drawing& d, const LookItems& items, const Values& v, Instance& inst, const Gradient& gradient, bool best, std::size_t turn);
+// どれかの項目の値が、times の間に変わるか。items = 項目の並び (本体に渡すもの)
+bool anything_moves(void* const* items, const LookItems& look, PastValues& past, const std::vector<double>& times);
+// 全部の絵が入る範囲。何も無い絵は数えない
+Bounds bounds_of(const std::vector<Drawing>& drawings, Bounds Drawing::*area);
 // 端の飾りの SVG を読む。使っていなければ何もしない。読めないときは、理由を warning に足す
 const SvgLines* mark_svg(Instance& inst, const LookItems& items, std::wstring& warning);
 
@@ -74,7 +76,11 @@ class RenderGate {
 public:
     RenderGate();
     render::Renderer& renderer() { return renderer_; }
-    Drawing& drawing() { return drawing_; }
+    // 描くもの。ふつうは 1 つ、モーションブラーでは重ねる数だけ
+    std::vector<Drawing>& drawings(std::size_t count) {
+        drawings_.resize(count);
+        return drawings_;
+    }
     std::vector<std::uint8_t>& alpha() { return alpha_; }  // 元の画像の不透明度を読む場所
     SpacePlacer& placer() { return placer_; }
     static void shutdown();
@@ -82,7 +88,7 @@ public:
 private:
     static std::mutex mutex_;
     static render::Renderer renderer_;
-    static Drawing drawing_;
+    static std::vector<Drawing> drawings_;
     static std::vector<std::uint8_t> alpha_;
     static SpacePlacer placer_;
     std::lock_guard<std::mutex> lock_;

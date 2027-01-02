@@ -20,6 +20,7 @@ using Microsoft::WRL::ComPtr;
 constexpr DXGI_FORMAT kColorFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 constexpr DXGI_FORMAT kDepthFormat = DXGI_FORMAT_D32_FLOAT;
 constexpr int kBytesPerColor = 8;
+constexpr DXGI_FORMAT kSumFormat = DXGI_FORMAT_R32G32B32A32_FLOAT;  // 何十枚も足すので、丸めが積もらないように
 // 縁の帯の幅の半分 (描く画素で)。面積の正解に一番近くなる幅で、点が少ないほど広い (docs/s1-renderer.md)
 float best_soft(int samples) { return samples >= 8 ? 3.0f / 16.0f : samples >= 4 ? 0.25f : 0.5f; }
 
@@ -63,7 +64,7 @@ struct ResolveConstants {
     std::uint32_t samples, scale;
     std::int32_t image_place[2], image_size[2];
     std::uint32_t mode;
-    float soft_opacity, thin_hue, thin_saturation, dense_light, unused[3];
+    float soft_opacity, thin_hue, thin_saturation, dense_light, share, unused[2];
 };
 static_assert(sizeof(ResolveConstants) == 64);
 
@@ -278,6 +279,10 @@ bool Renderer::ensure(ID3D11Device* device, std::wstring& error) {
         {"stroke_resolve", "pssoft", nullptr, &r.soft_resolve_ps_, {}},
         {"stroke_resolve", "pssoftmix", nullptr, &r.soft_mix_ps_, {}},
         {"stroke_resolve", "pscovered", nullptr, &r.covered_ps_, {}},
+        {"stroke_resolve", "pssum", nullptr, &r.sum_ps_, {}},
+        {"stroke_resolve", "pssoftsum", nullptr, &r.soft_sum_ps_, {}},
+        {"stroke_resolve", "psblur", nullptr, &r.blur_ps_, {}},
+        {"stroke_resolve", "psblurmix", nullptr, &r.blur_mix_ps_, {}},
         {"stroke_alpha", "vsmain", &r.alpha_vs_, nullptr, {}},
         {"stroke_alpha", "psmain", nullptr, &r.alpha_ps_, {}},
     };
@@ -341,6 +346,9 @@ bool Renderer::ensure(ID3D11Device* device, std::wstring& error) {
     blend.RenderTarget[0] = {TRUE, D3D11_BLEND_ONE, D3D11_BLEND_ONE, D3D11_BLEND_OP_MAX, D3D11_BLEND_ONE,
                              D3D11_BLEND_ONE, D3D11_BLEND_OP_MAX, D3D11_COLOR_WRITE_ENABLE_ALL};
     if (SUCCEEDED(hr)) hr = device->CreateBlendState(&blend, &r.densest_);
+    blend.RenderTarget[0] = {TRUE, D3D11_BLEND_ONE, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_ONE,
+                             D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL};
+    if (SUCCEEDED(hr)) hr = device->CreateBlendState(&blend, &r.add_);
     if (FAILED(hr)) {
         error = hr_text(L"描画の準備に失敗", hr);
         return false;
@@ -571,8 +579,8 @@ bool Renderer::capture(ID3D11Texture2D* image, int width, int height, std::vecto
 }
 
 // 画素の真ん中で一番手前の線の奥行きを描き、CPU で読める画像へ写す。絵より先に描くので、CPU が読む間に GPU は絵を描ける。
-// 点や部品の並びは、もう GPU に渡してある
-HRESULT Renderer::draw_depth(const SpaceMesh& space, const DrawParams& params, int width, int height) {
+// 点や部品の並びは、もう GPU に渡してある。時間をずらした絵を重ねるときは、first から last まで何度も呼び、全部の中で一番手前を残す
+HRESULT Renderer::draw_depth(const SpaceMesh& space, const DrawParams& params, int width, int height, bool first, bool last) {
     HRESULT hr = S_OK;
     if (near_.width < width || near_.height < height) {
         const int w = std::max((width + 127) / 128 * 128, near_.width), h = std::max((height + 127) / 128 * 128, near_.height);
@@ -609,10 +617,12 @@ HRESULT Renderer::draw_depth(const SpaceMesh& space, const DrawParams& params, i
         near_ = std::move(room);
     }
     ID3D11DeviceContext1* ctx = context_.Get();
-    const float clear[4] = {};
-    ctx->ClearRenderTargetView(near_.target.Get(), clear);
-    ctx->ClearRenderTargetView(near_.share_target.Get(), clear);
-    ctx->ClearDepthStencilView(near_.depth.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);
+    if (first) {
+        const float clear[4] = {};
+        ctx->ClearRenderTargetView(near_.target.Get(), clear);
+        ctx->ClearRenderTargetView(near_.share_target.Get(), clear);
+        ctx->ClearDepthStencilView(near_.depth.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);
+    }
     ID3D11RenderTargetView* const targets[2] = {near_.target.Get(), near_.share_target.Get()};
     ctx->OMSetRenderTargets(params.opaque ? 2 : 1, targets, near_.depth.Get());
     ctx->OMSetDepthStencilState(newer_copy_.Get(), 0);
@@ -651,6 +661,7 @@ HRESULT Renderer::draw_depth(const SpaceMesh& space, const DrawParams& params, i
         if (soft && count < space.pieces.size()) ctx->Flush();
     }
     if (FAILED(hr)) return hr;
+    if (!last) return hr;
     const D3D11_BOX all{0, 0, 0, static_cast<UINT>(width), static_cast<UINT>(height), 1};
     ctx->CopySubresourceRegion(near_.staging.Get(), 0, 0, 0, 0, near_.image.Get(), 0, &all);
     if (params.opaque) ctx->CopySubresourceRegion(near_.share_staging.Get(), 0, 0, 0, 0, near_.share.Get(), 0, &all);
@@ -692,13 +703,325 @@ void Renderer::unmap_depth() {
     if (near_.shared) context_->Unmap(near_.share_staging.Get(), 0);
 }
 
-bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawReport& report, std::wstring& error) {
+// 1 回分の絵を描くのに使う値
+struct Renderer::Job {
+    Job(const DrawParams& p, int width, int height, int tile, const Renderer& r);
+
+    const DrawParams& params;
+    const SpaceMesh* space;
+    const std::vector<expand::Node>& nodes;
+    const std::vector<expand::Piece>& pieces;
+    bool soft, front_first, painted;
+    bool sheets = false;  // 「やわらか」で、面がある
+    bool split = false;   // 絵が 1 回に描く範囲より大きい
+    std::vector<Copy> copies{Copy{}};
+    std::vector<Rect> rects;      // 部品のある所。空なら、分けずに描く
+    std::vector<CopyArea> areas;  // コピーのある所。空なら、分けずに描く
+    std::vector<double> loads;
+    double largest = 1.0;  // 一番大きいコピーの、広さの倍率
+    std::size_t copies_per_draw = kCopiesPerDraw;
+    double most_pixels = 0, mark_pixels = 0, draw_pixels = 0;
+
+    static bool any(const DrawParams& p) { return !(p.space ? p.space->pieces : p.mesh->pieces).empty() && (p.opacity > 0.0f || p.paint.ramp) && p.ramp; }
+};
+
+// width・height = 描く画素での大きさ。tile = 1 回に描く範囲の上限
+Renderer::Job::Job(const DrawParams& p, int width, int height, int tile, const Renderer& r)
+    : params(p), space(p.space), nodes(space ? space->nodes : p.mesh->nodes), pieces(space ? space->pieces : p.mesh->pieces), soft(p.style.soft), front_first(p.style.front_first()),
+      painted(p.paint.ramp != nullptr) {
+    const int scale = std::clamp(params.scale, 1, 2);
+    sheets = soft && std::any_of(pieces.begin(), pieces.end(), [](const expand::Piece& piece) { return expand::is_sheet(piece); });
+    if (!params.copies.empty()) copies.assign(params.copies.begin(), params.copies.begin() + static_cast<std::ptrdiff_t>(std::min(params.copies.size(), kMaxCopies)));
+    for (std::size_t i = 0; params.style.trace && i < copies.size(); ++i) {
+        expand::ColorLook own = params.color;
+        own.offset += copies[i].shift;
+        copies[i].jumps = i > 0 && copies[i].shift == copies[i - 1].shift ? copies[i - 1].jumps : color_jumps(*params.ramp, own);
+    }
+    split = width > tile || height > tile;
+    if (split && !space && params.copies.empty()) rects = piece_rects(params);
+    if (copies.size() > 1 && !space && (split || params.separate)) areas = copy_areas(params, copies);
+    const double most = static_cast<double>(std::min(width, tile)) * std::min(height, tile);
+    if (soft) loads = soft_loads(params, scale, most);
+    // 同じ形のコピーを何本ずつ描くか
+    for (const Copy& c : copies) largest = std::max(largest, static_cast<double>(c.scale) * c.scale * std::max(c.width, 1.0f));
+    copies_per_draw = params.style.trace ? kTracedPerDraw : kCopiesPerDraw;
+    most_pixels = r.pixels_per_draw / (params.style.trace ? kTracedWeight : 1.0);
+    const bool shared = !space && !params.separate;  // 同じ部品を、コピーの数だけ描く
+    const double all_pixels = soft ? loads.back() * (shared ? largest * static_cast<double>(copies.size()) : 1.0) : 0.0;
+    mark_pixels = std::max(most * r.mark_every, all_pixels / kMostMarks);
+    draw_pixels = front_first ? std::min(most_pixels, mark_pixels) : most_pixels;
+    if (soft && shared) copies_per_draw = static_cast<std::size_t>(std::clamp(draw_pixels / std::max(loads.back() * largest, 1.0), 1.0, static_cast<double>(copies_per_draw)));
+}
+
+// 点・部品・色の表を GPU に渡す
+HRESULT Renderer::upload(const Job& job) {
+    const DrawParams& params = job.params;
+    const SpaceMesh* const space = job.space;
+    HRESULT hr = S_OK;
+    if (SUCCEEDED(hr)) hr = fill(nodes_, job.nodes.data(), job.nodes.size(), sizeof(expand::Node));
+    if (SUCCEEDED(hr)) hr = fill(pieces_, job.pieces.data(), job.pieces.size(), sizeof(expand::Piece));
+    if (SUCCEEDED(hr) && space) hr = fill(places_, space->places.data(), space->places.size(), sizeof(expand::Place));
+    if (SUCCEEDED(hr) && space) hr = fill(ranks_, space->ranks.data(), space->ranks.size(), sizeof(std::uint32_t));
+    if (SUCCEEDED(hr)) hr = fill(copies_, job.copies.data(), job.copies.size(), sizeof(Copy));
+    if (SUCCEEDED(hr) && ramp_id_ != params.ramp->id) {
+        ramp_id_ = 0;
+        hr = fill(ramp_, params.ramp->sums.data(), params.ramp->sums.size(), sizeof(params.ramp->sums[0]));
+        if (SUCCEEDED(hr)) ramp_id_ = params.ramp->id;
+    }
+    if (SUCCEEDED(hr) && job.painted) {
+        const Ramp& ramp = *params.paint.ramp;
+        if (paint_ramp_id_ != ramp.id) {
+            paint_ramp_id_ = 0;
+            hr = fill(paint_ramp_, ramp.sums.data(), ramp.sums.size(), sizeof(ramp.sums[0]));
+            if (SUCCEEDED(hr)) paint_ramp_id_ = ramp.id;
+        }
+        PaintConstants c{};
+        c.color = {expand::kColorAlong, 0, 0, 1, 0, 0, static_cast<expand::uint>(kRampCells), 1};
+        std::copy(ramp.sums.back().begin(), ramp.sums.back().end(), c.total);
+        std::copy(std::begin(params.paint.axis), std::end(params.paint.axis), c.axis);
+        c.opacity = std::clamp(params.paint.opacity, 0.0f, 1.0f);
+        c.over_soft = job.soft ? 1 : 0;
+        c.line_opacity = std::min(params.opacity, 1.0f);
+        c.line_hue = params.soft.thin_hue;
+        c.line_saturation = params.soft.thin_saturation;
+        c.line_light = params.soft.dense_light;
+        if (SUCCEEDED(hr)) hr = set_constants(paint_constants_.Get(), &c, sizeof(c));
+    }
+    return hr;
+}
+
+// 描く範囲 1 つ分 (描く画素で)
+struct Renderer::Tile {
+    int left = 0, top = 0, width = 0, height = 0;
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // 線を描く範囲。重ねるときは、まわりが 1px 広い
+    std::size_t begin = 0, end = 0;      // 入るコピーの、最初と最後
+};
+
+// この範囲に線があるか。あれば、入るコピーの番号を tile に入れる
+bool Renderer::touches(const Job& job, Tile& t) {
+    const auto here = [&](const Rect& r) { return r.touches(static_cast<float>(t.x0), static_cast<float>(t.y0), static_cast<float>(t.x1), static_cast<float>(t.y1)); };
+    if (!job.rects.empty() && std::none_of(job.rects.begin(), job.rects.end(), here)) return false;
+    t.begin = 0;
+    t.end = job.copies.size();
+    if (!job.split || job.areas.empty()) return true;
+    const auto inside = [&](const CopyArea& a) { return here(a.rect); };
+    t.begin = static_cast<std::size_t>(std::find_if(job.areas.begin(), job.areas.end(), inside) - job.areas.begin());
+    t.end = static_cast<std::size_t>(job.areas.rend() - std::find_if(job.areas.rbegin(), job.areas.rend(), inside));
+    return t.begin < t.end;
+}
+
+// 自分の画像に線を描く (「くっきり」は MSAA)。点や部品は、もう GPU に渡してある
+HRESULT Renderer::draw_lines(const Job& job, const Tile& t, DrawReport& report) {
+    const DrawParams& params = job.params;
+    const SpaceMesh* const space = job.space;
+    const std::vector<expand::Piece>& pieces = job.pieces;
+    const std::vector<Copy>& copies = job.copies;
+    const std::vector<CopyArea>& areas = job.areas;
+    const std::vector<double>& loads = job.loads;
+    const bool soft = job.soft, front_first = job.front_first, painted = job.painted;
+    const double largest = job.largest, most_pixels = job.most_pixels, mark_pixels = job.mark_pixels, draw_pixels = job.draw_pixels;
+    const std::size_t copies_per_draw = job.copies_per_draw, begin = t.begin, end = t.end;
+    const int x0 = t.x0, y0 = t.y0, x1 = t.x1, y1 = t.y1;
+    const UINT vertices = soft ? expand::kSoftVertices : expand::kVerticesPerPiece;
+    const float clear[4] = {};
+    ID3D11DeviceContext1* const ctx = context_.Get();
+    HRESULT hr = S_OK;
+    const float s = static_cast<float>(std::clamp(params.scale, 1, 2));
+    MeshConstants m{};
+    m.color = params.color;
+    std::copy(params.ramp->sums.back().begin(), params.ramp->sums.back().end(), m.ramp_total);
+    m.opacity = std::min(params.opacity, 1.0f);
+    m.origin[0] = params.origin_x - static_cast<float>(x0) / s;
+    m.origin[1] = params.origin_y - static_cast<float>(y0) / s;
+    m.tile_size[0] = static_cast<float>(x1 - x0) / s;
+    m.tile_size[1] = static_cast<float>(y1 - y0) / s;
+    m.look = look_of(params.style, (soft ? expand::kSoftEdge : best_soft(samples_)) / s);
+    m.soft_blur = params.soft.blur;
+    m.soft_inner = std::clamp(params.soft.inner, 0.0f, 1.0f);
+    m.trace = params.style.trace ? 1 : 0;
+    m.copy_step = front_first ? 0xffffffffu : 1u;
+    m.samples = static_cast<std::uint32_t>(samples_);
+    for (int i = 0; samples_ > 1 && i < samples_; ++i) {
+        const int* const at = samples_ == 8 ? kPattern8[i] : kPattern4[i];
+        m.sample_at[i][0] = static_cast<float>(at[0]) / 16.0f;
+        m.sample_at[i][1] = static_cast<float>(at[1]) / 16.0f;
+    }
+    ID3D11ShaderResourceView* const none[3] = {};
+    ctx->PSSetShaderResources(0, 3, none);
+    if (soft) {
+        ctx->ClearRenderTargetView(soft_color_.Get(), clear);
+        if (front_first) ctx->ClearDepthStencilView(soft_covered_.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);
+        ctx->OMSetRenderTargets(1, soft_color_.GetAddressOf(), front_first ? soft_covered_.Get() : nullptr);
+    } else {
+        ctx->ClearRenderTargetView(color_.Get(), clear);
+        ctx->ClearDepthStencilView(depth_.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);
+        ctx->OMSetRenderTargets(1, color_.GetAddressOf(), depth_.Get());
+    }
+    ctx->OMSetDepthStencilState((front_first ? behind_ : soft ? no_depth_ : newer_copy_).Get(), 0);
+    // 1 本だけなら、縁の帯どうしが重なる所 (交差・角・曲線のつなぎ目) は濃い方を残す。
+    // コピーがあるときは、コピーどうしを重ねるので、そこだけわずかに濃くなる (docs/s4-dash-repeater.md)
+    ctx->OMSetBlendState((front_first ? under_ : soft || painted || copies.size() > 1 ? over_ : densest_).Get(), nullptr, 0xFFFFFFFFu);
+    const D3D11_VIEWPORT area{0.0f, 0.0f, static_cast<float>(x1 - x0), static_cast<float>(y1 - y0), 0.0f, 1.0f};
+    ctx->RSSetViewports(1, &area);
+    ID3D11ShaderResourceView* const lists[6] = {nodes_.view.Get(), pieces_.view.Get(), copies_.view.Get(), nullptr, places_.view.Get(), ranks_.view.Get()};
+    ctx->VSSetShader((soft ? (space ? soft_space_vs_ : soft_vs_) : space ? space_vs_ : mesh_vs_).Get(), nullptr, 0);
+    ctx->VSSetShaderResources(0, space ? 6 : 3, lists);
+    ctx->VSSetConstantBuffers(0, 1, mesh_constants_.GetAddressOf());
+    ctx->PSSetShader((!soft ? mesh_ps_ : job.sheets ? soft_sheet_ps_ : soft_ps_).Get(), nullptr, 0);
+    ctx->PSSetConstantBuffers(0, 1, mesh_constants_.GetAddressOf());
+    ctx->PSSetShaderResources(3, 1, ramp_.view.GetAddressOf());
+    if (painted) {
+        ctx->PSSetConstantBuffers(1, 1, paint_constants_.GetAddressOf());
+        ctx->PSSetShaderResources(6, 1, paint_ramp_.view.GetAddressOf());
+    }
+    if (soft || params.style.trace) ctx->PSSetShaderResources(0, 1, nodes_.view.GetAddressOf());  // とがった角の向こうの線や、色のために線の先を見る
+    // 手前から順に描くとき、1 回の命令の後に呼ぶ。pixels = その命令で塗った画素の数の見積もり
+    double unsent = 0, unmarked = 0;
+    const auto drawn = [&](double pixels) {
+        unsent += std::max(pixels, most_pixels / 16.0);
+        unmarked += pixels;
+        if (unmarked >= mark_pixels * 0.5) {
+            mark_covered(x1 - x0, y1 - y0);
+            ++report.marks;
+            unmarked = 0;
+        }
+        if (unsent + draw_pixels > most_pixels) {
+            ctx->Flush();
+            unsent = 0;
+        }
+    };
+    // 立体の線。濃さ 1 の中身は、手前のもので上書きする。残り (縁の帯と、半透明のもの) は space_mesh.hpp の Overlap を見る
+    for (std::size_t from = 0; space && from < pieces.size() && SUCCEEDED(hr);) {
+        const bool solid = from < space->solid;
+        const std::size_t count = draw_count(loads, from, std::min((solid ? space->solid : pieces.size()) - from, kPiecesPerDraw), draw_pixels);
+        m.first_piece = static_cast<std::uint32_t>(from);
+        m.depth_look = solid ? space->solid_depth : space->soft_depth;
+        m.base_w = space->base_w;
+        m.front_w = space->front_w;
+        hr = set_constants(mesh_constants_.Get(), &m, sizeof(m));
+        if (FAILED(hr)) break;
+        if (!soft) {
+            ctx->OMSetBlendState(solid ? nullptr : (space->overlap == Overlap::Line ? densest_ : over_).Get(), nullptr, 0xFFFFFFFFu);
+            ctx->OMSetDepthStencilState((!solid && space->overlap == Overlap::Solid ? behind_ : newer_copy_).Get(), 0);
+        }
+        ctx->Draw(static_cast<UINT>(count) * vertices, 0);
+        ++report.draws;
+        if (front_first) drawn(loads[from + count] - loads[from]);
+        else if (pieces.size() > kPiecesPerDraw || (soft && count < pieces.size())) ctx->Flush();
+        from += count;
+    }
+    for (std::size_t done = 0; !space && done < end - begin && SUCCEEDED(hr); done += copies_per_draw) {
+        const std::size_t some = std::min(copies_per_draw, end - begin - done), from = front_first ? end - done - some : begin + done, to = from + some;
+        std::size_t first = 0, count = pieces.size();
+        if (params.separate && !areas.empty()) {
+            first = pieces.size();
+            std::size_t past = 0;
+            for (std::size_t i = from; i < to; ++i) {
+                if (areas[i].count == 0) continue;
+                first = std::min<std::size_t>(first, areas[i].first);
+                past = std::max<std::size_t>(past, areas[i].first + areas[i].count);
+            }
+            count = past > first ? past - first : 0;
+        }
+        if (count == 0) continue;
+        m.first_copy = params.separate ? 0 : static_cast<std::uint32_t>(front_first ? to - 1 : from);
+        const std::size_t instances = params.separate ? 1 : to - from, last = first + count;
+        while (first < last && SUCCEEDED(hr)) {
+            const std::size_t part = instances > 1 ? last - first : draw_count(loads, first, last - first, draw_pixels / largest);
+            m.first_piece = static_cast<std::uint32_t>(first);
+            hr = set_constants(mesh_constants_.Get(), &m, sizeof(m));
+            if (FAILED(hr)) break;
+            ctx->DrawInstanced(static_cast<UINT>(part) * vertices, static_cast<UINT>(instances), 0, 0);
+            ++report.draws;
+            if (front_first) drawn((loads[first + part] - loads[first]) * largest * static_cast<double>(instances));
+            else if (part < count || end - begin > copies_per_draw) ctx->Flush();
+            first += part;
+        }
+    }
+    return hr;
+}
+
+// 画素ごとに平均して、target へ写す。to = 本体の画像か、足していく絵
+HRESULT Renderer::resolve(const Job& job, const Tile& t, ID3D11RenderTargetView* to, const Resolve how, float share) {
+    const DrawParams& params = job.params;
+    const int scale = std::clamp(params.scale, 1, 2);
+    const bool soft = job.soft, painted = job.painted, mix = params.blend != Blend::Alone && captured_.width > 0;
+    ID3D11DeviceContext1* const ctx = context_.Get();
+    const ResolveConstants r{{t.x0 / scale, t.y0 / scale},
+                             static_cast<std::uint32_t>(samples_),
+                             static_cast<std::uint32_t>(scale),
+                             {params.image_x, params.image_y},
+                             {captured_.width, captured_.height},
+                             static_cast<std::uint32_t>(params.blend),
+                             painted ? 1.0f : std::min(params.opacity, 1.0f),  // 塗りがあるときは、重ねる前に付けてある
+                             painted ? 0.0f : params.soft.thin_hue,
+                             painted ? 0.0f : params.soft.thin_saturation,
+                             painted ? 0.0f : params.soft.dense_light,
+                             share,
+                             {}};
+    const HRESULT hr = set_constants(resolve_constants_.Get(), &r, sizeof(r));
+    if (FAILED(hr)) return hr;
+    ctx->OMSetRenderTargets(1, &to, nullptr);
+    ctx->OMSetDepthStencilState(no_depth_.Get(), 0);
+    ctx->OMSetBlendState(how == Resolve::Add ? add_.Get() : nullptr, nullptr, 0xFFFFFFFFu);
+    D3D11_VIEWPORT place{static_cast<float>(t.left / scale), static_cast<float>(t.top / scale), static_cast<float>(t.width / scale), static_cast<float>(t.height / scale), 0.0f, 1.0f};
+    if (how == Resolve::Add) place = {0.0f, 0.0f, static_cast<float>((t.x1 - t.x0) / scale), static_cast<float>((t.y1 - t.y0) / scale), 0.0f, 1.0f};
+    ctx->RSSetViewports(1, &place);
+    ctx->VSSetShader(resolve_vs_.Get(), nullptr, 0);
+    const ComPtr<ID3D11PixelShader>& pixel = how == Resolve::Add     ? (soft ? soft_sum_ps_ : sum_ps_)
+                                             : how == Resolve::Finish ? (mix ? blur_mix_ps_ : blur_ps_)
+                                             : soft                   ? (mix ? soft_mix_ps_ : soft_resolve_ps_)
+                                                                      : (mix ? mix_ps_ : resolve_ps_);
+    ctx->PSSetShader(pixel.Get(), nullptr, 0);
+    ctx->PSSetConstantBuffers(0, 1, resolve_constants_.GetAddressOf());
+    const bool drawn = how != Resolve::Finish;
+    ID3D11ShaderResourceView* const pictures[5] = {drawn && !soft ? color_view_.Get() : nullptr, mix && how != Resolve::Add ? captured_.view.Get() : nullptr,
+                                                   drawn && soft ? soft_color_view_.Get() : nullptr, nullptr, drawn ? nullptr : sum_view_.Get()};
+    ctx->PSSetShaderResources(0, 5, pictures);
+    ctx->Draw(3, 0);
+    ID3D11ShaderResourceView* const none[5] = {};
+    ctx->PSSetShaderResources(0, 5, none);
+    return S_OK;
+}
+
+// 時間をずらした絵を足していく画像 (本体の画像の画素で)
+HRESULT Renderer::ensure_sum(int width, int height) {
+    const int w = std::max((width + 127) / 128 * 128, sum_width_), h = std::max((height + 127) / 128 * 128, sum_height_);
+    if (sum_ && sum_width_ >= w && sum_height_ >= h) return S_OK;
+    sum_.Reset();
+    sum_view_.Reset();
+    sum_width_ = sum_height_ = 0;
+    constexpr UINT kNeeded = D3D11_FORMAT_SUPPORT_RENDER_TARGET | D3D11_FORMAT_SUPPORT_BLENDABLE | D3D11_FORMAT_SUPPORT_TEXTURE2D;
+    UINT support = 0;
+    const bool fine = SUCCEEDED(device_->CheckFormatSupport(kSumFormat, &support)) && (support & kNeeded) == kNeeded;
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width = static_cast<UINT>(w);
+    d.Height = static_cast<UINT>(h);
+    d.MipLevels = d.ArraySize = 1;
+    d.SampleDesc.Count = 1;
+    d.Format = fine ? kSumFormat : kColorFormat;
+    d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> image;
+    HRESULT hr = device_->CreateTexture2D(&d, nullptr, &image);
+    if (SUCCEEDED(hr)) hr = device_->CreateRenderTargetView(image.Get(), nullptr, &sum_);
+    if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(image.Get(), nullptr, &sum_view_);
+    if (FAILED(hr)) {
+        sum_.Reset();
+        return hr;
+    }
+    sum_width_ = w;
+    sum_height_ = h;
+    return S_OK;
+}
+
+bool Renderer::draw(ID3D11Texture2D* target, std::span<const DrawParams> times, DrawReport& report, std::wstring& error) {
     report = {};
     near_.ready = false;
-    if (!target) {
+    if (!target || times.empty()) {
         error = L"描き込む画像がありません";
         return false;
     }
+    const DrawParams& common = times.front();  // どの時間でも同じもの (画像の場所・重ね方・品質) は、初めのものを使う
     D3D11_TEXTURE2D_DESC desc{};
     target->GetDesc(&desc);
     ComPtr<ID3D11Device> device;
@@ -714,258 +1037,79 @@ bool Renderer::draw(ID3D11Texture2D* target, const DrawParams& params, DrawRepor
     const StateSwap swap(context_.Get(), state_.Get());
     ID3D11DeviceContext1* ctx = context_.Get();
     const float clear[4] = {};
-    const bool measure = params.measure && disjoint_ && begin_ && end_;
+    const bool measure = common.measure && disjoint_ && begin_ && end_;
     if (measure) {
         ctx->Begin(disjoint_.Get());
         ctx->End(begin_.Get());
     }
     ctx->ClearRenderTargetView(rtv.Get(), clear);
-    const bool mix = params.blend != Blend::Alone && captured_.width > 0;
+    const bool mix = common.blend != Blend::Alone && captured_.width > 0;
     if (mix) {  // 線の無い所には、元の画像がそのまま残る
-        const int x = std::max(params.image_x, 0), y = std::max(params.image_y, 0);
+        const int x = std::max(common.image_x, 0), y = std::max(common.image_y, 0);
         const int w = std::min(captured_.width, static_cast<int>(desc.Width) - x), h = std::min(captured_.height, static_cast<int>(desc.Height) - y);
         if (w > 0 && h > 0 && captured_.format == desc.Format) {
             const D3D11_BOX all{0, 0, 0, static_cast<UINT>(w), static_cast<UINT>(h), 1};
             ctx->CopySubresourceRegion(target, 0, static_cast<UINT>(x), static_cast<UINT>(y), 0, captured_.image.Get(), 0, &all);
         }
     }
-    const SpaceMesh* const space = params.space;
-    const std::vector<expand::Node>& nodes = space ? space->nodes : params.mesh->nodes;
-    const std::vector<expand::Piece>& pieces = space ? space->pieces : params.mesh->pieces;
-    const bool soft = params.style.soft, front_first = params.style.front_first();
-    const UINT vertices = soft ? expand::kSoftVertices : expand::kVerticesPerPiece;
-    const int scale = std::clamp(params.scale, 1, 2);
+    const int scale = std::clamp(common.scale, 1, 2);
     const int width = static_cast<int>(desc.Width) * scale, height = static_cast<int>(desc.Height) * scale;
-    const bool painted = params.paint.ramp != nullptr;
-    const bool sheets = soft && std::any_of(pieces.begin(), pieces.end(), [](const expand::Piece& p) { return expand::is_sheet(p); });
-    if (!pieces.empty() && (params.opacity > 0.0f || painted) && params.ramp) {
-        const int room = std::max(max_tile / 128 * 128, 128);
-        const int margin = mix ? scale : 0;  // 重ねるときは隣の画素も見るので、まわりを 1px 広く描く
-        const int tile = room - margin * 2;
+    const int room = std::max(max_tile / 128 * 128, 128);
+    const int margin = mix ? scale : 0;  // 重ねるときは隣の画素も見るので、まわりを 1px 広く描く
+    const int tile = room - margin * 2;
+    const bool blur = times.size() > 1;
+    std::vector<Job> jobs;
+    jobs.reserve(times.size());
+    for (const DrawParams& p : times) {
+        if (Job::any(p)) jobs.emplace_back(p, width, height, tile, *this);
+    }
+    if (!jobs.empty()) {
+        const bool soft = jobs.front().soft, front_first = std::any_of(jobs.begin(), jobs.end(), [](const Job& j) { return j.front_first; });
         const int need_width = std::min(width + margin * 2, room), need_height = std::min(height + margin * 2, room);
         hr = soft ? ensure_soft_surface(need_width, need_height, front_first) : ensure_surface(need_width, need_height, report.note);
-        std::vector<Copy> copies{Copy{}};
-        if (!params.copies.empty()) copies.assign(params.copies.begin(), params.copies.begin() + static_cast<std::ptrdiff_t>(std::min(params.copies.size(), kMaxCopies)));
-        for (std::size_t i = 0; params.style.trace && i < copies.size(); ++i) {
-            expand::ColorLook own = params.color;
-            own.offset += copies[i].shift;
-            copies[i].jumps = i > 0 && copies[i].shift == copies[i - 1].shift ? copies[i - 1].jumps : color_jumps(*params.ramp, own);
-        }
-        if (SUCCEEDED(hr)) hr = fill(nodes_, nodes.data(), nodes.size(), sizeof(expand::Node));
-        if (SUCCEEDED(hr)) hr = fill(pieces_, pieces.data(), pieces.size(), sizeof(expand::Piece));
-        if (SUCCEEDED(hr) && space) hr = fill(places_, space->places.data(), space->places.size(), sizeof(expand::Place));
-        if (SUCCEEDED(hr) && space) hr = fill(ranks_, space->ranks.data(), space->ranks.size(), sizeof(std::uint32_t));
-        if (SUCCEEDED(hr)) hr = fill(copies_, copies.data(), copies.size(), sizeof(Copy));
-        if (SUCCEEDED(hr) && ramp_id_ != params.ramp->id) {
-            ramp_id_ = 0;
-            hr = fill(ramp_, params.ramp->sums.data(), params.ramp->sums.size(), sizeof(params.ramp->sums[0]));
-            if (SUCCEEDED(hr)) ramp_id_ = params.ramp->id;
-        }
-        if (SUCCEEDED(hr) && painted) {
-            const Ramp& ramp = *params.paint.ramp;
-            if (paint_ramp_id_ != ramp.id) {
-                paint_ramp_id_ = 0;
-                hr = fill(paint_ramp_, ramp.sums.data(), ramp.sums.size(), sizeof(ramp.sums[0]));
-                if (SUCCEEDED(hr)) paint_ramp_id_ = ramp.id;
-            }
-            PaintConstants c{};
-            c.color = {expand::kColorAlong, 0, 0, 1, 0, 0, static_cast<expand::uint>(kRampCells), 1};
-            std::copy(ramp.sums.back().begin(), ramp.sums.back().end(), c.total);
-            std::copy(std::begin(params.paint.axis), std::end(params.paint.axis), c.axis);
-            c.opacity = std::clamp(params.paint.opacity, 0.0f, 1.0f);
-            c.over_soft = soft ? 1 : 0;
-            c.line_opacity = std::min(params.opacity, 1.0f);
-            c.line_hue = params.soft.thin_hue;
-            c.line_saturation = params.soft.thin_saturation;
-            c.line_light = params.soft.dense_light;
-            if (SUCCEEDED(hr)) hr = set_constants(paint_constants_.Get(), &c, sizeof(c));
-        }
+        if (SUCCEEDED(hr) && blur) hr = ensure_sum(need_width / scale, need_height / scale);
+        if (SUCCEEDED(hr) && !blur) hr = upload(jobs.front());
         report.samples = soft ? 1 : samples_;
         report.memory = soft ? static_cast<std::uint64_t>(soft_width_) * static_cast<std::uint64_t>(soft_height_) * (kBytesPerColor + (soft_covered_ ? 4 : 0))
                              : static_cast<std::uint64_t>(surface_width_) * static_cast<std::uint64_t>(surface_height_) * static_cast<std::uint64_t>(samples_) *
                                    (kBytesPerColor + 4);
+        if (blur) report.memory += static_cast<std::uint64_t>(sum_width_) * static_cast<std::uint64_t>(sum_height_) * kBytesPerColor * 2;
+        report.times = static_cast<int>(times.size());
 
-        if (SUCCEEDED(hr) && space && params.depth) hr = draw_depth(*space, params, static_cast<int>(desc.Width), static_cast<int>(desc.Height));
-
-        const bool split = width > tile || height > tile;
-        const std::vector<Rect> rects = split && !space && params.copies.empty() ? piece_rects(params) : std::vector<Rect>();
-        const std::vector<CopyArea> areas = copies.size() > 1 && !space && (split || params.separate) ? copy_areas(params, copies) : std::vector<CopyArea>();
-        const std::vector<double> loads = soft ? soft_loads(params, scale, static_cast<double>(std::min(width, tile)) * std::min(height, tile)) : std::vector<double>();
-        // 同じ形のコピーを何本ずつ描くか
-        double largest = 1.0;
-        for (const Copy& c : copies) largest = std::max(largest, static_cast<double>(c.scale) * c.scale * std::max(c.width, 1.0f));
-        std::size_t copies_per_draw = params.style.trace ? kTracedPerDraw : kCopiesPerDraw;
-        const double most_pixels = pixels_per_draw / (params.style.trace ? kTracedWeight : 1.0);
-        const bool shared = !space && !params.separate;  // 同じ部品を、コピーの数だけ描く
-        const double all_pixels = soft ? loads.back() * (shared ? largest * static_cast<double>(copies.size()) : 1.0) : 0.0;
-        const double mark_pixels = std::max(static_cast<double>(std::min(width, tile)) * std::min(height, tile) * mark_every, all_pixels / kMostMarks);
-        const double draw_pixels = front_first ? std::min(most_pixels, mark_pixels) : most_pixels;
-        if (soft && shared) copies_per_draw = static_cast<std::size_t>(std::clamp(draw_pixels / std::max(loads.back() * largest, 1.0), 1.0, static_cast<double>(copies_per_draw)));
+        if (SUCCEEDED(hr) && !blur && common.depth && common.space) hr = draw_depth(*common.space, common, static_cast<int>(desc.Width), static_cast<int>(desc.Height), true, true);
         ctx->RSSetState(raster_.Get());
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         for (int top = 0; top < height && SUCCEEDED(hr); top += tile) {
             for (int left = 0; left < width && SUCCEEDED(hr); left += tile) {
                 const int w = std::min(tile, width - left), h = std::min(tile, height - top);
-                const int x0 = left - margin, y0 = top - margin, x1 = left + w + margin, y1 = top + h + margin;  // 線を描く範囲
+                Tile t{left, top, w, h, left - margin, top - margin, left + w + margin, top + h + margin};
                 ++report.tiles;
-                if (!rects.empty() && std::none_of(rects.begin(), rects.end(), [&](const Rect& r) {
-                        return r.touches(static_cast<float>(x0), static_cast<float>(y0), static_cast<float>(x1), static_cast<float>(y1));
-                    })) {
-                    continue;  // 線が無い
+                if (!blur) {
+                    if (!touches(jobs.front(), t)) continue;  // 線が無い
+                    ++report.drawn_tiles;
+                    hr = draw_lines(jobs.front(), t, report);
+                    if (SUCCEEDED(hr)) hr = resolve(jobs.front(), t, rtv.Get(), Resolve::Once, 1.0f);
+                    continue;
                 }
-                // このタイルに入るコピーの、最初と最後
-                std::size_t begin = 0, end = copies.size();
-                if (split && !areas.empty()) {
-                    const auto here = [&](const CopyArea& a) {
-                        return a.rect.touches(static_cast<float>(x0), static_cast<float>(y0), static_cast<float>(x1), static_cast<float>(y1));
-                    };
-                    begin = static_cast<std::size_t>(std::find_if(areas.begin(), areas.end(), here) - areas.begin());
-                    end = static_cast<std::size_t>(areas.rend() - std::find_if(areas.rbegin(), areas.rend(), here));
-                    if (begin >= end) continue;
+                // 時間をずらした絵を 1 枚ずつ描いて、足していく
+                const Job* last = nullptr;
+                for (std::size_t i = 0; i < jobs.size() && SUCCEEDED(hr); ++i) {
+                    const Job& job = jobs[i];
+                    const bool deep = common.depth && job.space && left == 0 && top == 0;
+                    const bool here = touches(job, t);
+                    if (!here && !deep) continue;
+                    hr = upload(job);
+                    if (SUCCEEDED(hr) && deep) hr = draw_depth(*job.space, job.params, static_cast<int>(desc.Width), static_cast<int>(desc.Height), i == 0, i + 1 == jobs.size());
+                    if (!here || FAILED(hr)) continue;
+                    if (!last) ctx->ClearRenderTargetView(sum_.Get(), clear);
+                    hr = draw_lines(job, t, report);
+                    if (SUCCEEDED(hr)) hr = resolve(job, t, sum_.Get(), Resolve::Add, 1.0f / static_cast<float>(times.size()));
+                    ctx->Flush();
+                    last = &job;
                 }
+                if (!last || FAILED(hr)) continue;
                 ++report.drawn_tiles;
-
-                // 1. 自分の画像に線を描く (「くっきり」は MSAA)
-                const float s = static_cast<float>(scale);
-                MeshConstants m{};
-                m.color = params.color;
-                std::copy(params.ramp->sums.back().begin(), params.ramp->sums.back().end(), m.ramp_total);
-                m.opacity = std::min(params.opacity, 1.0f);
-                m.origin[0] = params.origin_x - static_cast<float>(x0) / s;
-                m.origin[1] = params.origin_y - static_cast<float>(y0) / s;
-                m.tile_size[0] = static_cast<float>(x1 - x0) / s;
-                m.tile_size[1] = static_cast<float>(y1 - y0) / s;
-                m.look = look_of(params.style, (soft ? expand::kSoftEdge : best_soft(samples_)) / s);
-                m.soft_blur = params.soft.blur;
-                m.soft_inner = std::clamp(params.soft.inner, 0.0f, 1.0f);
-                m.trace = params.style.trace ? 1 : 0;
-                m.copy_step = front_first ? 0xffffffffu : 1u;
-                m.samples = static_cast<std::uint32_t>(samples_);
-                for (int i = 0; samples_ > 1 && i < samples_; ++i) {
-                    const int* const at = samples_ == 8 ? kPattern8[i] : kPattern4[i];
-                    m.sample_at[i][0] = static_cast<float>(at[0]) / 16.0f;
-                    m.sample_at[i][1] = static_cast<float>(at[1]) / 16.0f;
-                }
-                ID3D11ShaderResourceView* const none[3] = {};
-                ctx->PSSetShaderResources(0, 3, none);
-                if (soft) {
-                    ctx->ClearRenderTargetView(soft_color_.Get(), clear);
-                    if (front_first) ctx->ClearDepthStencilView(soft_covered_.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);
-                    ctx->OMSetRenderTargets(1, soft_color_.GetAddressOf(), front_first ? soft_covered_.Get() : nullptr);
-                } else {
-                    ctx->ClearRenderTargetView(color_.Get(), clear);
-                    ctx->ClearDepthStencilView(depth_.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);
-                    ctx->OMSetRenderTargets(1, color_.GetAddressOf(), depth_.Get());
-                }
-                ctx->OMSetDepthStencilState((front_first ? behind_ : soft ? no_depth_ : newer_copy_).Get(), 0);
-                // 1 本だけなら、縁の帯どうしが重なる所 (交差・角・曲線のつなぎ目) は濃い方を残す。
-                // コピーがあるときは、コピーどうしを重ねるので、そこだけわずかに濃くなる (docs/s4-dash-repeater.md)
-                ctx->OMSetBlendState((front_first ? under_ : soft || painted || copies.size() > 1 ? over_ : densest_).Get(), nullptr, 0xFFFFFFFFu);
-                const D3D11_VIEWPORT area{0.0f, 0.0f, static_cast<float>(x1 - x0), static_cast<float>(y1 - y0), 0.0f, 1.0f};
-                ctx->RSSetViewports(1, &area);
-                ID3D11ShaderResourceView* const lists[6] = {nodes_.view.Get(), pieces_.view.Get(), copies_.view.Get(), nullptr, places_.view.Get(), ranks_.view.Get()};
-                ctx->VSSetShader((soft ? (space ? soft_space_vs_ : soft_vs_) : space ? space_vs_ : mesh_vs_).Get(), nullptr, 0);
-                ctx->VSSetShaderResources(0, space ? 6 : 3, lists);
-                ctx->VSSetConstantBuffers(0, 1, mesh_constants_.GetAddressOf());
-                ctx->PSSetShader((!soft ? mesh_ps_ : sheets ? soft_sheet_ps_ : soft_ps_).Get(), nullptr, 0);
-                ctx->PSSetConstantBuffers(0, 1, mesh_constants_.GetAddressOf());
-                ctx->PSSetShaderResources(3, 1, ramp_.view.GetAddressOf());
-                if (painted) {
-                    ctx->PSSetConstantBuffers(1, 1, paint_constants_.GetAddressOf());
-                    ctx->PSSetShaderResources(6, 1, paint_ramp_.view.GetAddressOf());
-                }
-                if (soft || params.style.trace) ctx->PSSetShaderResources(0, 1, nodes_.view.GetAddressOf());  // とがった角の向こうの線や、色のために線の先を見る
-                // 手前から順に描くとき、1 回の命令の後に呼ぶ。pixels = その命令で塗った画素の数の見積もり
-                double unsent = 0, unmarked = 0;
-                const auto drawn = [&](double pixels) {
-                    unsent += std::max(pixels, most_pixels / 16.0);
-                    unmarked += pixels;
-                    if (unmarked >= mark_pixels * 0.5) {
-                        mark_covered(x1 - x0, y1 - y0);
-                        ++report.marks;
-                        unmarked = 0;
-                    }
-                    if (unsent + draw_pixels > most_pixels) {
-                        ctx->Flush();
-                        unsent = 0;
-                    }
-                };
-                // 立体の線。濃さ 1 の中身は、手前のもので上書きする。残り (縁の帯と、半透明のもの) は space_mesh.hpp の Overlap を見る
-                for (std::size_t from = 0; space && from < pieces.size() && SUCCEEDED(hr);) {
-                    const bool solid = from < space->solid;
-                    const std::size_t count = draw_count(loads, from, std::min((solid ? space->solid : pieces.size()) - from, kPiecesPerDraw), draw_pixels);
-                    m.first_piece = static_cast<std::uint32_t>(from);
-                    m.depth_look = solid ? space->solid_depth : space->soft_depth;
-                    m.base_w = space->base_w;
-                    m.front_w = space->front_w;
-                    hr = set_constants(mesh_constants_.Get(), &m, sizeof(m));
-                    if (FAILED(hr)) break;
-                    if (!soft) {
-                        ctx->OMSetBlendState(solid ? nullptr : (space->overlap == Overlap::Line ? densest_ : over_).Get(), nullptr, 0xFFFFFFFFu);
-                        ctx->OMSetDepthStencilState((!solid && space->overlap == Overlap::Solid ? behind_ : newer_copy_).Get(), 0);
-                    }
-                    ctx->Draw(static_cast<UINT>(count) * vertices, 0);
-                    ++report.draws;
-                    if (front_first) drawn(loads[from + count] - loads[from]);
-                    else if (pieces.size() > kPiecesPerDraw || (soft && count < pieces.size())) ctx->Flush();
-                    from += count;
-                }
-                for (std::size_t done = 0; !space && done < end - begin && SUCCEEDED(hr); done += copies_per_draw) {
-                    const std::size_t some = std::min(copies_per_draw, end - begin - done), from = front_first ? end - done - some : begin + done, to = from + some;
-                    std::size_t first = 0, count = pieces.size();
-                    if (params.separate && !areas.empty()) {
-                        first = pieces.size();
-                        std::size_t past = 0;
-                        for (std::size_t i = from; i < to; ++i) {
-                            if (areas[i].count == 0) continue;
-                            first = std::min<std::size_t>(first, areas[i].first);
-                            past = std::max<std::size_t>(past, areas[i].first + areas[i].count);
-                        }
-                        count = past > first ? past - first : 0;
-                    }
-                    if (count == 0) continue;
-                    m.first_copy = params.separate ? 0 : static_cast<std::uint32_t>(front_first ? to - 1 : from);
-                    const std::size_t instances = params.separate ? 1 : to - from, last = first + count;
-                    while (first < last && SUCCEEDED(hr)) {
-                        const std::size_t part = instances > 1 ? last - first : draw_count(loads, first, last - first, draw_pixels / largest);
-                        m.first_piece = static_cast<std::uint32_t>(first);
-                        hr = set_constants(mesh_constants_.Get(), &m, sizeof(m));
-                        if (FAILED(hr)) break;
-                        ctx->DrawInstanced(static_cast<UINT>(part) * vertices, static_cast<UINT>(instances), 0, 0);
-                        ++report.draws;
-                        if (front_first) drawn((loads[first + part] - loads[first]) * largest * static_cast<double>(instances));
-                        else if (part < count || end - begin > copies_per_draw) ctx->Flush();
-                        first += part;
-                    }
-                }
-                if (FAILED(hr)) break;
-
-                // 2. 画素ごとに平均して、本体の画像へ写す
-                const ResolveConstants r{{x0 / scale, y0 / scale},
-                                         static_cast<std::uint32_t>(samples_),
-                                         static_cast<std::uint32_t>(scale),
-                                         {params.image_x, params.image_y},
-                                         {captured_.width, captured_.height},
-                                         static_cast<std::uint32_t>(params.blend),
-                                         painted ? 1.0f : std::min(params.opacity, 1.0f),  // 塗りがあるときは、重ねる前に付けてある
-                                         painted ? 0.0f : params.soft.thin_hue,
-                                         painted ? 0.0f : params.soft.thin_saturation,
-                                         painted ? 0.0f : params.soft.dense_light,
-                                         {}};
-                hr = set_constants(resolve_constants_.Get(), &r, sizeof(r));
-                if (FAILED(hr)) break;
-                ctx->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
-                ctx->OMSetDepthStencilState(no_depth_.Get(), 0);
-                ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
-                const D3D11_VIEWPORT place{static_cast<float>(left / scale), static_cast<float>(top / scale), static_cast<float>(w / scale),
-                                           static_cast<float>(h / scale), 0.0f, 1.0f};
-                ctx->RSSetViewports(1, &place);
-                ctx->VSSetShader(resolve_vs_.Get(), nullptr, 0);
-                ctx->PSSetShader((soft ? (mix ? soft_mix_ps_ : soft_resolve_ps_) : mix ? mix_ps_ : resolve_ps_).Get(), nullptr, 0);
-                ctx->PSSetConstantBuffers(0, 1, resolve_constants_.GetAddressOf());
-                ID3D11ShaderResourceView* const pictures[3] = {soft ? nullptr : color_view_.Get(), mix ? captured_.view.Get() : nullptr, soft ? soft_color_view_.Get() : nullptr};
-                ctx->PSSetShaderResources(0, 3, pictures);
-                ctx->Draw(3, 0);
+                hr = resolve(*last, t, rtv.Get(), Resolve::Finish, 1.0f);
             }
         }
     }

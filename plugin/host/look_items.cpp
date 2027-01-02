@@ -40,6 +40,7 @@ Hide soft_hides[] = {
     {L"やわらか::ぼかし", kDraw, kOther, kSoft},   {L"やわらか::内部", kDraw, kOther, kSoft},     {L"やわらか::薄い所の色相", kDraw, kOther, kSoft},
     {L"やわらか::薄い所の彩度", kDraw, kOther, kSoft}, {L"やわらか::濃い所の明るさ", kDraw, kOther, kSoft},
 };
+Hide blur_hides[] = {{L"シャッター", L"モーションブラー", kEqual, 0}, {L"回数", L"モーションブラー", kEqual, 0}};
 Hide space_hide{L"3D::帯の向き", L"ペン", kEqual, static_cast<int>(PenChoice::Ball)};
 
 StrokeStyle stroke_style(const LookItems& i, const Values& v) {
@@ -49,7 +50,7 @@ StrokeStyle stroke_style(const LookItems& i, const Values& v) {
     s.start = static_cast<Cap>(std::clamp(i.start_cap_item.value, 0, 2));
     s.end = static_cast<Cap>(std::clamp(i.end_cap_item.value, 0, 2));
     s.join = static_cast<Join>(std::clamp(i.join_item.value, 0, 2));
-    s.miter_limit = static_cast<float>(i.miter_limit_item.value);  // 頂点シェーダに 1 つだけ渡すので、「時間」でずらさない
+    s.miter_limit = static_cast<float>(v.shared(i.miter_limit_item));  // 頂点シェーダに 1 つだけ渡すので、「時間」でずらさない
     return s;
 }
 
@@ -155,6 +156,15 @@ bool LookItems::best_quality() const {
     return g_edit && g_edit->get_edit_state && g_edit->get_edit_state() == EDIT_HANDLE::EDIT_STATE_SAVE;
 }
 
+std::vector<double> LookItems::blur_times(bool best) const {
+    const double open = std::clamp(shutter_item.value, 0.0, 720.0) / 360.0;  // シャッターが開いている長さ (フレーム)
+    if (!blur_item.value || !(open > 0.0)) return {0.0};
+    const int most = static_cast<int>(std::lround(std::clamp(blur_count_item.value, 2.0, 128.0))), count = best ? most : std::min(most, kPreviewBlur);
+    std::vector<double> times;
+    for (int i = 0; i < count; ++i) times.push_back(open * ((i + 0.5) / count - 0.5));  // 今のフレームが真ん中
+    return times;
+}
+
 std::wstring LookItems::label(const Look& look) const {
     const StrokeStyle& style = look.style;
     std::wstring s = format(L"太さ=%.1f(%ls) ペン=%ls(ねじれ %.1f→%.1f) 端=%ls/%ls 角=%ls(%.2f) トリム=%.2f-%.2f%+.2f", style.width,
@@ -204,7 +214,7 @@ void LookItems::add_to(std::vector<void*>& items) {
     repeat.add_to(items, with_space_);
     deform.add_to(items, with_space_);
     if (with_space_) space.add_to(items);
-    items.insert(items.end(), {&group_draw, &quality_item, &log_item});
+    items.insert(items.end(), {&group_draw, &quality_item, &blur_item, &shutter_item, &blur_count_item, &log_item});
 }
 
 void LookItems::add_hides(std::vector<void*>& items) {
@@ -212,6 +222,7 @@ void LookItems::add_hides(std::vector<void*>& items) {
     repeat.add_hides(items);
     for (Hide& h : hides) items.push_back(&h);
     for (Hide& h : soft_hides) items.push_back(&h);
+    for (Hide& h : blur_hides) items.push_back(&h);
     if (with_space_) items.push_back(&space_hide);
 }
 

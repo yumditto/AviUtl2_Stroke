@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cwchar>
 #include <optional>
 #include <span>
 
@@ -532,6 +533,8 @@ void compose_space(Drawing& d, LineCache& cache, const LineInput& line, const Lo
     for (std::size_t i = 0; i < places.size(); ++i) add_space_bounds(d.bounds, any, lines, view.moved(moves[i]), std::max(look.half * look.wide, ends.reach()) * places[i].width);
 }
 
+namespace {
+
 const Ramp& color_ramp(RampCache& cache, const Gradient& key) {
     if (!cache.valid || !(cache.key == key)) {
         cache.valid = false;
@@ -540,6 +543,47 @@ const Ramp& color_ramp(RampCache& cache, const Gradient& key) {
         cache.valid = true;
     }
     return cache.ramp;
+}
+// 重ねる時間ごとの色の表。同じ色なら、初めのものを使う
+const Ramp& color_ramp(std::deque<RampCache>& caches, const Gradient& key, std::size_t turn) {
+    while (caches.size() <= turn) caches.emplace_back();
+    const bool same = turn > 0 && caches[0].valid && caches[0].key == key;
+    return color_ramp(caches[same ? 0 : turn], key);
+}
+
+}  // namespace
+
+bool anything_moves(void* const* items, const LookItems& look, PastValues& past, const std::vector<double>& times) {
+    if (times.size() < 2) return false;
+    const auto changes = [&](const auto& read) {
+        past.move_to(times.front());
+        const auto first = read(past.now());
+        return std::any_of(times.begin() + 1, times.end(), [&](double t) {
+            past.move_to(t);
+            return !(read(past.now()) == first);
+        });
+    };
+    bool found = changes([&](const Values& v) { return look.deform.read(v, true); });  // 「変化速度」は、値が同じでも動く
+    for (; *items && !found; ++items) {
+        const LPCWSTR type = *static_cast<const LPCWSTR*>(*items);
+        if (std::wcscmp(type, L"track2") != 0) continue;
+        const auto& track = *static_cast<const FILTER_ITEM_TRACK*>(*items);
+        found = past.moves(track) && changes([&](const Values& v) { return v(track); });
+    }
+    past.move_to(0.0);
+    return found;
+}
+
+Bounds bounds_of(const std::vector<Drawing>& drawings, Bounds Drawing::*area) {
+    Bounds all;
+    bool any = false;
+    for (const Drawing& d : drawings) {
+        const Bounds& b = d.*area;
+        if (drawings.size() > 1 && !(b.right > b.left) && !(b.bottom > b.top)) continue;
+        all = any ? joined(all, b) : b;
+        any = true;
+    }
+    return all;
 }
 
 const SvgLines* mark_svg(Instance& inst, const LookItems& items, std::wstring& warning) {
@@ -550,7 +594,7 @@ const SvgLines* mark_svg(Instance& inst, const LookItems& items, std::wstring& w
     return inst.mark.lines.get();
 }
 
-render::DrawParams draw_params(const Drawing& d, const LookItems& items, const Values& v, Instance& inst, const Gradient& gradient, bool best) {
+render::DrawParams draw_params(const Drawing& d, const LookItems& items, const Values& v, Instance& inst, const Gradient& gradient, bool best, std::size_t turn) {
     render::DrawParams p;
     p.mesh = &d.mesh;
     p.space = d.in_space ? &d.space : nullptr;
@@ -563,7 +607,7 @@ render::DrawParams draw_params(const Drawing& d, const LookItems& items, const V
     }
     p.copies = d.copies;
     p.separate = d.separate;
-    p.ramp = &color_ramp(inst.ramp, gradient);
+    p.ramp = &color_ramp(inst.ramps, gradient, turn);
     p.color = items.color_look(v, d.area);
     if (d.painted) p.paint = items.paint.look(v, d.area, color_ramp(inst.paint_ramp, items.paint_gradient()));
     p.opacity = static_cast<float>(v(items.opacity_item)) / 100.0f;
@@ -581,7 +625,8 @@ void log_colors(Instance& inst, const LookItems& items, const Gradient& gradient
 
 std::wstring draw_label(const Drawing& d, const render::DrawParams& params, const render::DrawReport& report, const D3D11_TEXTURE2D_DESC& target) {
     const render::ShaderCodeStatus shaders = render::shader_code_status();
-    return format(L" 実際=%ux%u %ls(%d) 折れ線の点=%zu 部品=%zu MSAA=%d倍×%d タイル=%d/%d メモリ=%.0fMB シェーダ=ビルド時%d個・実行時%d個", target.Width,
+    const std::wstring blur = report.times > 1 ? format(L" モーションブラー=%d回", report.times) : L"";
+    return blur + format(L" 実際=%ux%u %ls(%d) 折れ線の点=%zu 部品=%zu MSAA=%d倍×%d タイル=%d/%d メモリ=%.0fMB シェーダ=ビルド時%d個・実行時%d個", target.Width,
                   target.Height, target.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ? L"HF64" : L"HF64 以外", static_cast<int>(target.Format), d.in_space ? d.space.nodes.size() : d.mesh.nodes.size(),
                   d.in_space ? d.space.pieces.size() : d.mesh.pieces.size(), report.samples, params.scale * params.scale, report.drawn_tiles, report.tiles,
                   static_cast<double>(report.memory) / 1048576.0, shaders.loaded, shaders.compiled);
@@ -615,7 +660,7 @@ void RenderGate::shutdown() {
 
 std::mutex RenderGate::mutex_;
 render::Renderer RenderGate::renderer_;
-Drawing RenderGate::drawing_;
+std::vector<Drawing> RenderGate::drawings_;
 SpacePlacer RenderGate::placer_;
 std::vector<std::uint8_t> RenderGate::alpha_;
 

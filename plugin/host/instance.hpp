@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -101,7 +102,7 @@ struct Instance {
     std::wstring last_color;
     std::wstring last_space;
     LineCache cache;
-    RampCache ramp;
+    std::deque<RampCache> ramps;  // 線の色。モーションブラーで色も変わるときは、重ねる時間ごと
     RampCache paint_ramp;
     SvgFile mark;           // 端の飾りの SVG
     SourceCache sources;    // メディアオブジェクト

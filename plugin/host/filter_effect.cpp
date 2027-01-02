@@ -107,6 +107,10 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
     const double tolerance = best ? 0.05 : 0.1;
     PastValues past(*video);
     const Look look = items.read(past.now());
+    std::wstring warning;
+    std::vector<double> times = items.blur_times(best);
+    if (times.size() > 1 && !past.readable()) warning += L"本体が古いので、「モーションブラー」を使えません。";
+    if (!past.readable() || !anything_moves(item_table(), items, past, times)) times = {0.0};
     const auto compose_mode = static_cast<Compose>(std::clamp(compose_item.value, 0, 3));
 
     RenderGate gate;
@@ -117,14 +121,25 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
         return true;
     }
     const double read_ms = ms_since(t0);
-    const auto t1 = std::chrono::steady_clock::now();
-    const OutlineLook outline_look{threshold_item.value / 100.0, smooth_item.value};
-    const ImageOutline& outline = outline_of(inst.outline, gate.alpha(), width, height, outline_look);
-    const double trace_ms = ms_since(t1);
-
-    Drawing& drawing = gate.drawing();
-    std::wstring warning;
-    compose(drawing, inst.cache, {outline.path, nullptr, look.half * std::clamp(position_item.value / 100.0, -1.0, 1.0), mark_svg(inst, items, warning)}, items, look, past, tolerance);
+    const auto outline_at = [&](const Values& v) -> const ImageOutline& {
+        return outline_of(inst.outline, gate.alpha(), width, height, {v(threshold_item) / 100.0, v(smooth_item)});
+    };
+    std::vector<Drawing>& drawings = gate.drawings(times.size());
+    std::vector<render::DrawParams> params;
+    const SvgLines* const mark = mark_svg(inst, items, warning);
+    double trace_ms = 0;
+    for (std::size_t i = 0; i < times.size(); ++i) {
+        past.move_to(times[i]);
+        const Values v = past.now();
+        const Look by = items.read(v);
+        const auto t1 = std::chrono::steady_clock::now();
+        const ImageOutline& outline = outline_at(v);
+        trace_ms += ms_since(t1);
+        compose(drawings[i], inst.cache, {outline.path, nullptr, by.half * std::clamp(v(position_item) / 100.0, -1.0, 1.0), mark}, items, by, past, tolerance);
+        params.push_back(draw_params(drawings[i], items, past.now(), inst, items.gradient(past.now()), best, i));
+    }
+    past.move_to(0.0);
+    const Bounds bounds = bounds_of(drawings, &Drawing::bounds);
 
     // 線が入るように、画像のまわりを整数の px だけ広げる。元の画像の画素はずれない
     const auto room = [&](double over, int size) {
@@ -132,9 +147,9 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
         return compose_mode == Compose::Inside ? 0 : static_cast<int>(std::clamp(std::ceil(over + kMargin), 0.0, static_cast<double>(most)));
     };
     const double half_x = width * 0.5, half_y = height * 0.5;
-    int left = room(-drawing.bounds.left - half_x, width), right = room(drawing.bounds.right - half_x, width);
-    int top = room(-drawing.bounds.top - half_y, height), bottom = room(drawing.bounds.bottom - half_y, height);
-    bool cropped = drawing.bounds.right - drawing.bounds.left > static_cast<float>(kMaxCanvas) || drawing.bounds.bottom - drawing.bounds.top > static_cast<float>(kMaxCanvas);
+    int left = room(-bounds.left - half_x, width), right = room(bounds.right - half_x, width);
+    int top = room(-bounds.top - half_y, height), bottom = room(bounds.bottom - half_y, height);
+    bool cropped = bounds.right - bounds.left > static_cast<float>(kMaxCanvas) || bounds.bottom - bounds.top > static_cast<float>(kMaxCanvas);
     if (static_cast<std::int64_t>(left + width + right) * (top + height + bottom) > static_cast<std::int64_t>(kMaxCanvasBoth) * kMaxCanvasBoth) {
         const int most_x = std::max((kMaxCanvasBoth - width) / 2, 0), most_y = std::max((kMaxCanvasBoth - height) / 2, 0);
         left = std::min(left, most_x);
@@ -151,31 +166,32 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
     video->param->cx -= static_cast<float>(right - left) * 0.5f;
     video->param->cy -= static_cast<float>(bottom - top) * 0.5f;
 
-    const Gradient gradient = items.gradient(past.now());
-    render::DrawParams params = draw_params(drawing, items, past.now(), inst, gradient, best);
-    params.origin_x = static_cast<float>(left + half_x);
-    params.origin_y = static_cast<float>(top + half_y);
-    params.blend = blend_of(compose_mode);
-    params.image_x = left;
-    params.image_y = top;
+    for (render::DrawParams& p : params) {
+        p.origin_x = static_cast<float>(left + half_x);
+        p.origin_y = static_cast<float>(top + half_y);
+        p.blend = blend_of(compose_mode);
+        p.image_x = left;
+        p.image_y = top;
+    }
     render::DrawReport report;
     const bool ok = gate.renderer().draw(target, params, report, error);
 
+    const ImageOutline& outline = outline_at(past.now());
     if (outline.limited) warning += L"輪郭が長すぎるので、途中までを描きます。画像のざらつきが多いときは、先に「ぼかし」を付けてください。";
-    if (past.failed()) warning += L"リピーターの「時間」で、前の時間の値を読めないので、今の値で描きます。";
+    if (past.failed()) warning += L"リピーターの「時間」か「モーションブラー」で、ほかの時間の値を読めないので、今の値で描きます。";
     if (cropped) warning += format(L"線が大きすぎるので、%dx%d px の範囲だけを描きます。", new_width, new_height);
     if (!report.note.empty()) warning += report.note + L"。";
     if (!ok) warning += format(L"描けません (画像 %dx%d): ", new_width, new_height) + error;
     show_warning(inst, warning);
     if (inst.log) {
-        log_colors(inst, items, gradient);
+        log_colors(inst, items, items.gradient(past.now()));
         std::size_t points = 0;
         for (const Contour& c : outline.path) points += c.points.size();
         const std::wstring now = format(L"輪郭 元の画像=%dx%d 線=%zu本(点 %zu) 捨てた点=%d 合成=%ls 位置=%.1f しきい値=%.1f なめらかさ=%.1f ", width, height, outline.path.size(),
                                         points, outline.specks, compose_list[static_cast<int>(compose_mode)].name, position_item.value, threshold_item.value, smooth_item.value) +
                                  items.label(look) + format(L" 画像=%dx%d(左+%d 上+%d) 中心=(%.1f, %.1f) %d/%d個目", new_width, new_height, left, top, video->param->cx,
                                                             video->param->cy, video->object->index + 1, video->object->num) +
-                                 draw_label(drawing, params, report, desc) + items.repeat.label();
+                                 draw_label(drawings[drawings.size() / 2], params.front(), report, desc) + items.repeat.label();
         log_drawing(inst, now, format(L" フレーム=%d 画像を読む=%.2fms 輪郭を探す=%.2fms", video->object->frame, read_ms, trace_ms), t0, report);
     }
     return ok;

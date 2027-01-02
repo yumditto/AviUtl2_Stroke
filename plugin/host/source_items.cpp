@@ -276,6 +276,10 @@ void load_text(SourceCache& c, EDIT_SECTION* edit) {
     c.font = font;
 }
 
+TrailRequest trail_request() {
+    return {static_cast<int>(std::lround(trail_layer_item.value)), static_cast<TrailRange>(std::clamp(trail_range_item.value, 0, 1)), trail_length_item.value};
+}
+
 // 最後に描いた軌跡。ボタンの処理からは、ほかのオブジェクトの座標を読めないので、描いたときのものを使う
 struct LastTrail {
     std::mutex mutex;
@@ -385,6 +389,15 @@ SourceValues source_values(const Values& v, const SourceCache& cache) {
     return s;
 }
 
+std::vector<std::shared_ptr<const Path>> trails_around(const FILTER_PROC_VIDEO& video, const std::vector<double>& times) {
+    std::vector<std::shared_ptr<const Path>> out;
+    const TrailRequest request = trail_request();
+    if (source_kind() != Source::Trail || request.range == TrailRange::Whole) return out;
+    TrailReader reader(video, request);
+    for (const double t : times) out.push_back(std::make_shared<const Path>(trail_path(reader.read(t).spots)));
+    return out;
+}
+
 LineSource read_line_source(const FILTER_PROC_VIDEO& video, SourceCache& cache) {
     std::wstring warning, label;
     double read_ms = 0;
@@ -403,8 +416,7 @@ LineSource read_line_source(const FILTER_PROC_VIDEO& video, SourceCache& cache) 
             label = format(L"SVG 線%zu本 大きさ=%.1f 入れなかった形=%d", cache.svg.lines->path.size(), svg_size_item.value, cache.svg.lines->skipped);
             break;
         case Source::Trail: {
-            TrailResult r = read_trail(video, {static_cast<int>(std::lround(trail_layer_item.value)), static_cast<TrailRange>(std::clamp(trail_range_item.value, 0, 1)),
-                                               trail_length_item.value});
+            TrailResult r = TrailReader(video, trail_request()).read();
             warning = std::move(r.warning);
             label = std::move(r.label);
             read_ms = r.ms;

@@ -322,7 +322,7 @@ inline Frame render_direct(FakeHost& host, render::Renderer& renderer, const Str
     params.origin_x = -left;
     params.origin_y = -top;
     std::wstring error;
-    f.ok = renderer.draw(image.Get(), params, report, error);
+    f.ok = renderer.draw(image.Get(), {&params, 1}, report, error);
     f.picture = read_back(host.device(), host.context(), image.Get());
     f.param.cx = -(left + static_cast<float>(width) * 0.5f);
     f.param.cy = -(top + static_cast<float>(height) * 0.5f);
@@ -407,6 +407,8 @@ void soft_scenes(FakeHost& host);
 void deform_scenes(FakeHost& host);
 // S8 の場面 (塗り・端の飾り)。paint_scenes.cpp
 void paint_scenes(FakeHost& host);
+// S8 の場面 (モーションブラー)。blur_scenes.cpp
+void blur_scenes(FakeHost& host);
 void overlap_scenes(FakeHost& host);
 void overlap_cost(FakeHost& host);
 
