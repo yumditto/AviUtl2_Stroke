@@ -146,6 +146,22 @@ TEST_CASE("塗り: 穴・別のまとまり・開いた線") {
     CHECK(area(fill_shapes(lines, trimmed(0, 1), FillSync::Always)[0].sheet) == doctest::Approx(7500.0));
 }
 
+TEST_CASE("塗り: 濃さだけを変えても、作り直したものと同じ") {
+    const std::vector<FlatContour> lines{box(0, 0, 100, 0), box(200, 0, 50, 1)};
+    std::vector<FillShape> fills = fill_shapes(lines, trimmed(0, 1), FillSync::Always);
+    for (const double end : {0.0, 0.3, 0.8, 1.0}) {
+        fade_fills(fills, lines, trimmed(0, end));
+        const auto fresh = fill_shapes(lines, trimmed(0, end), FillSync::Fade);
+        for (const FillShape& f : fills) {
+            CAPTURE(end);
+            CHECK(f.fade == doctest::Approx(end));
+            for (const FillShape& g : fresh) {
+                if (g.letter == f.letter) CHECK(g.fade == doctest::Approx(f.fade));
+            }
+        }
+    }
+}
+
 TEST_CASE("塗り: 奥行きのある線") {
     std::vector<FlatContour> lines{box(0, 0, 100, 0)};
     for (FlatPoint& p : lines[0].points) p.p = {p.p.x, 0.0, p.p.y};  // まっすぐ奥へ向かう面

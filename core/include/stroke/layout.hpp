@@ -60,6 +60,7 @@ struct BrushLook {
     double shift = 0;    // 終点の方へずらす量 (画像 1 枚が 1)
     bool follow = true;  // 「並べる」で、線に沿って向きを変える
     double angle = 0;    // 「並べる」の回転 (ラジアン)
+    double most = 20000;  // 1 本の線に「並べる」数の上限。超えるときは、間隔を広げる
 };
 
 struct Layout {

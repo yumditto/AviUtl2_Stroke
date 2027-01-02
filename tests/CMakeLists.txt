@@ -13,6 +13,7 @@ add_executable(stroke_core_tests
   test_image_outline.cpp
   test_morph.cpp
   test_order.cpp
+  test_brush.cpp
   test_paint.cpp
   test_outline.cpp
   test_path_data.cpp

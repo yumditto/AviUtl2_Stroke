@@ -2,6 +2,7 @@
 //
 // 場所が色で分かる絵 (赤 = 左から右、緑 = 上から下) を貼り、描いた画素の色から、画像のどこが出たかを読み戻して確かめる
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <functional>
 #include <numbers>
@@ -524,6 +525,52 @@ void on_outline(FakeHost& host) {
     host.use(Effect::Media);
 }
 
+// 無茶な値でも、落ちずに描く。重いものは時間も出す (GPU の代わりに CPU で描くので、実機の重さではない)
+void extremes(FakeHost& host, Brush& p) {
+    Room room{host};
+    struct Case {
+        const char* name;
+        Fit fit;
+        std::vector<std::pair<const wchar_t*, double>> values;
+    };
+    const Case cases[] = {
+        {"短い画像を並べる", Place, {{L"太さ", 6}, {L"画像ブラシ::長さ", 1}, {L"画像ブラシ::間隔", 1}}},
+        {"短い画像をくり返す", Repeat, {{L"太さ", 6}, {L"画像ブラシ::長さ", 1}}},
+        {"長い画像", Repeat, {{L"太さ", 2000}, {L"画像ブラシ::長さ", 5000}}},
+        {"長い画像を並べる", Place, {{L"太さ", 2000}, {L"画像ブラシ::長さ", 5000}, {L"画像ブラシ::間隔", 1}}},
+        {"1000 本", Repeat, {{L"太さ", 6}, {L"リピーター::数", 1000}, {L"リピーター::回転", 0.36}}},
+        {"1000 本に並べる", Place, {{L"太さ", 6}, {L"リピーター::数", 1000}, {L"リピーター::回転", 0.36}}},
+        {"1000 本に、短い画像を並べる", Place, {{L"太さ", 6}, {L"画像ブラシ::長さ", 1}, {L"画像ブラシ::間隔", 1}, {L"リピーター::数", 1000}, {L"リピーター::回転", 0.36}}},
+        {"太さ 0", Repeat, {{L"太さ", 0}}},
+        {"太さ 0 で並べる", Place, {{L"太さ", 0}}},
+        {"数えられない値", Repeat, {{L"画像ブラシ::長さ", NAN}, {L"画像ブラシ::ずらし", INFINITY}}},
+        {"数えられない値で並べる", Place, {{L"画像ブラシ::間隔", NAN}, {L"画像ブラシ::ずらし", INFINITY}, {L"画像ブラシ::回転", NAN}}},
+        {"項目の範囲の外", Place, {{L"画像ブラシ::長さ", 1e30}, {L"画像ブラシ::間隔", -5}, {L"画像ブラシ::ずらし", 1e30}}},
+        {"大きいずらし", Repeat, {{L"画像ブラシ::ずらし", 100000}}},
+        {"大きいずらしで並べる", Place, {{L"画像ブラシ::ずらし", 100000}}},
+    };
+    for (const Case& c : cases) {
+        for (const bool space : {false, true}) {
+            if (space && c.values.size() > 3) continue;
+            p.start(c.fit);
+            host.space.reset();
+            if (space) orbit(host.space, 40, 20);
+            p.select(L"3D::3D配置") = static_cast<int>(space ? Placement::On : Placement::Auto);
+            for (const auto& [name, value] : c.values) p.track(name) = value;
+            const auto t0 = std::chrono::steady_clock::now();
+            Frame f;
+            if (space) room.shoot();
+            else f = host.render(false);
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if (ms > 500) std::printf("%s (立体 %d): %.0f ms\n", c.name, space ? 1 : 0, ms);
+            bool sane = true;
+            for (const Pixel& x : f.picture.pixels) sane = sane && std::isfinite(x.a) && x.a >= 0.0f && x.a <= 1.001f;
+            check(space || (f.ok && sane), "%s: 描けない", c.name);
+        }
+    }
+    host.space.reset();
+}
+
 }  // namespace
 
 void brush_scenes(FakeHost& host) {
@@ -539,6 +586,7 @@ void brush_scenes(FakeHost& host) {
     in_space(host, p);
     together(host, p);
     on_outline(host);
+    extremes(host, p);
     samples(host, p);
 }
 

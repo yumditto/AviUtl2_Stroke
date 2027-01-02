@@ -1,6 +1,8 @@
 // S8 の場面: 塗りと端の飾り (docs/s8-paint-marks-brush.md)
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <numbers>
@@ -295,6 +297,114 @@ void in_space(FakeHost& host, Panel& p) {
     save_screen(room.shoot(), L"148_space_copies_half.png");
 }
 
+// SVG の飾り: 大きさは、長い方の辺で決まる。右向きが線の先。読めないときは警告
+void svg_marks(FakeHost& host, Panel& p) {
+    const std::filesystem::path file = std::filesystem::temp_directory_path() / L"ストローク_飾り.svg";
+    const auto write = [&](const char* text) { std::ofstream(file, std::ios::binary | std::ios::trunc) << text; };
+    reset(p);
+    set_points(host.data(0), {pt(-200, 0), pt(200, 0)});
+    p.track(L"太さ") = 16;
+    p.select(L"端の飾り::終点") = 7;
+    host.warnings.clear();
+    check(host.render().ok && host.warnings.size() == 1, "SVG を選んでいないのに、警告が %zu 個", host.warnings.size());
+    write(R"(<svg viewBox="0 0 20 10"><path d="M0 0L20 5L0 10L5 5Z" fill="black"/></svg>)");
+    const std::wstring path = file.wstring();
+    host.item<FILTER_ITEM_FILE>(L"端の飾り::SVG")->value = path.c_str();
+    host.warnings.clear();
+    const Frame f = host.render();
+    save(f, L"143_mark_svg.png", 560, 120);
+    const Span s = span_of(f);
+    check(f.ok && host.warnings.empty() && std::abs(s.bottom - s.top - 24) <= 2, "SVG の飾りの幅が %.0f (正解 24)", static_cast<double>(s.bottom - s.top));
+    check(s.right > 205 && color_at(f, static_cast<double>(s.right) - 4.5, 0.5).a > 0.9f, "SVG の飾りの先が、線の先を向いていない (右端 %.0f)", static_cast<double>(s.right));
+    write("SVG ではない");
+    std::filesystem::last_write_time(file, std::filesystem::last_write_time(file) + std::chrono::seconds(5));
+    host.warnings.clear();
+    check(host.render().ok && host.warnings.size() == 1, "読めない SVG で、警告が %zu 個", host.warnings.size());
+    std::error_code failed;
+    std::filesystem::remove(file, failed);
+    reset(p);
+}
+
+// 輪郭ストローク: 塗りは画像の形の中、飾りは輪郭の線の端
+void on_outline(FakeHost& host) {
+    host.use(Effect::Outline);
+    Panel p{host};
+    Picture image{300, 240, {}};
+    for (int y = 0; y < image.height; ++y) {
+        for (int x = 0; x < image.width; ++x) {
+            const float d = std::hypot(static_cast<float>(x) - 149.5f, static_cast<float>(y) - 119.5f), a = std::clamp(std::min(90.5f - d, d - 39.5f), 0.0f, 1.0f);  // 穴のある円
+            image.pixels.push_back({0.2f * a, 0.7f * a, 0.3f * a, a});
+        }
+    }
+    for (int mode = 0; mode < 4; ++mode) {
+        host.reset();
+        p.select(L"合成") = mode;
+        p.track(L"太さ") = 8;
+        set_colors(p.color(), {{0xffffff}});
+        paint_on(p);
+        const Frame f = host.render_on(image);
+        save(f, (L"149_outline_" + std::to_wstring(mode) + L".png").c_str());
+        check(f.ok && host.warnings.empty(), "輪郭 合成 %d: 塗りを描けない", mode);
+        if (mode <= 1) {
+            check(near_color(color_at(f, 65, 0), kBlue), "輪郭 合成 %d: 画像の形の中が塗られていない", mode);
+            check(color_at(f, 0, 0).a < 0.01f, "輪郭 合成 %d: 穴が塗られた", mode);
+        }
+        p.select(L"端の飾り::終点") = 1;
+        p.track(L"トリム::終了") = 60;
+        const Frame trimmed = host.render_on(image);
+        save(trimmed, (L"149_outline_trim_" + std::to_wstring(mode) + L".png").c_str());
+        check(trimmed.ok && host.warnings.empty(), "輪郭 合成 %d: 飾りを描けない", mode);
+    }
+    host.reset();
+    host.use(Effect::Media);
+}
+
+// 無茶な値でも、落ちずに描く
+void extremes(FakeHost& host, Panel& p) {
+    Room room{host};
+    struct Case {
+        const char* name;
+        std::vector<std::pair<const wchar_t*, double>> values;
+    };
+    const Case cases[] = {
+        {"太さ 0", {{L"太さ", 0}}},
+        {"飾り 0", {{L"端の飾り::大きさ", 0}}},
+        {"飾り 5000%", {{L"太さ", 100}, {L"端の飾り::大きさ", 5000}}},
+        {"1000 本", {{L"太さ", 4}, {L"リピーター::数", 1000}, {L"リピーター::回転", 0.36}}},
+        {"1000 本とトリム", {{L"太さ", 4}, {L"トリム::終了", 70}, {L"リピーター::数", 1000}, {L"リピーター::回転", 0.36}, {L"リピーター::トリム", 0.1}}},
+        {"短いトリム", {{L"トリム::開始", 50}, {L"トリム::終了", 50.01}}},
+        {"数えられない値", {{L"端の飾り::大きさ", NAN}, {L"端の飾り::回転", INFINITY}, {L"塗り::角度", NAN}, {L"塗り::不透明度", NAN}}},
+        {"項目の範囲の外", {{L"端の飾り::大きさ", 1e30}, {L"端の飾り::回転", 1e30}, {L"塗り::角度", 1e30}, {L"塗り::不透明度", 1e30}}},
+    };
+    for (const Case& c : cases) {
+        for (const int style : {0, kSoft}) {
+            for (const bool space : {false, true}) {
+                if (style == kSoft && c.values.size() > 2 && c.values[1].second == 1000) continue;  // 「やわらか」の数の限界は soft_scenes.cpp
+                reset(p);
+                host.space.reset();
+                if (space) orbit(host.space, 40, 20);
+                p.circle(300);
+                p.select(L"描き方") = style;
+                p.select(L"3D::3D配置") = static_cast<int>(space ? Placement::On : Placement::Auto);
+                p.select(L"端の飾り::始点") = 2;
+                p.select(L"端の飾り::終点") = 1;
+                paint_on(p, {{0x40c0ff}, {0x3040c0}});
+                for (const auto& [name, value] : c.values) p.track(name) = value;
+                const auto t0 = std::chrono::steady_clock::now();
+                Frame f;
+                if (space) room.shoot();
+                else f = host.render(false);
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                if (ms > 500) std::printf("%s (描き方 %d 立体 %d): %.0f ms\n", c.name, style, space ? 1 : 0, ms);
+                bool sane = true;
+                for (const Pixel& x : f.picture.pixels) sane = sane && std::isfinite(x.a) && std::isfinite(x.r) && x.a >= 0.0f && x.a <= 1.001f;
+                check(space || (f.ok && sane), "%s (描き方 %d): 描けない", c.name, style);
+            }
+        }
+    }
+    host.space.reset();
+}
+
 }  // namespace
 
 void paint_scenes(FakeHost& host) {
@@ -307,6 +417,9 @@ void paint_scenes(FakeHost& host) {
     together(host, p);
     many(host, p);
     in_space(host, p);
+    svg_marks(host, p);
+    on_outline(host);
+    extremes(host, p);
     reset(p);
     host.space.reset();
 }

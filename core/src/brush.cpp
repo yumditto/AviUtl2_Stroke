@@ -12,7 +12,6 @@ namespace {
 
 constexpr double kLeastLength = 0.25;  // 画像 1 枚の、一番短い長さ (px)
 constexpr double kLeastCut = 24.0;     // 線をまとまりに切る長さの、一番短いもの (px)
-constexpr double kMostImages = 20000;  // 1 本の線に「並べる」画像の数の上限
 
 // total の中にちょうど収まるように、unit を少しだけ変える
 double fitted(double unit, double total) { return total > 0.0 ? total / std::max(std::round(total / unit), 1.0) : unit; }
@@ -47,7 +46,7 @@ double reel_at(const BrushLook& brush, double at, double total, bool ring) {
     if (brush.fit == BrushFit::Stretch) {
         unit = std::max(total, 1e-9);
     } else if (brush.fit == BrushFit::Place) {
-        unit = std::max({brush.pitch, kLeastLength, total / kMostImages});
+        unit = std::max({brush.pitch, kLeastLength, total / std::max(brush.most, 1.0)});
         // 線の端や閉じ目で、画像が半端に切れないようにする。見えている範囲から数えるときは、長さが変わるたびに全部が動いてしまうので、しない
         if (brush.along != Along::Visible) unit = fitted(unit, total);
     } else if (ring) {

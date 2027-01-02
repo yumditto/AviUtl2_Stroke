@@ -395,6 +395,7 @@ double total_length(const std::vector<FlatContour>& lines) {
 }
 
 constexpr double kMostSections = 12000;  // 半透明のコピーを並べ替える、まとまりの数の目安
+constexpr double kMostPlaced = 200000;   // 画像ブラシで「並べる」画像の、全部のコピーを合わせた数の上限
 constexpr double kLeastSection = 24;     // まとまりの、一番短い長さ (画面の px)
 
 }  // namespace
@@ -491,7 +492,9 @@ void compose_space(Drawing& d, LineCache& cache, const LineInput& line, const Lo
     }
     std::optional<CopyLines> own;
     std::vector<FlatContour> laid;  // どのコピーも同じ形のとき
-    const Ends ends = ends_of(look, line.mark, look.half, fine);
+    const double most = std::clamp(kMostPlaced / static_cast<double>(std::max<std::size_t>(places.size() * lines.size(), 1)), 20.0, look.layout.brush.most);
+    Ends ends = ends_of(look, line.mark, look.half, fine);
+    ends.layout.brush.most = most;
     if (varied) own.emplace(cache, line, items, look, past, places, flat, lines, fine);
     else laid = lay_out(lines, ends.layout, look.half, fine);
     std::vector<SpacePart> parts(places.size());
@@ -516,7 +519,8 @@ void compose_space(Drawing& d, LineCache& cache, const LineInput& line, const Lo
         if (own) {
             std::vector<FlatContour> room;
             const std::vector<FlatContour>& own_line = own->at(i, room);
-            const Ends tips = ends_of(by, line.mark, by.half, fine);
+            Ends tips = ends_of(by, line.mark, by.half, fine);
+            tips.layout.brush.most = most;
             make(lay_out(own_line, tips.layout, by.half, fine), by.painted ? fill_shapes(own_line, by.layout, by.sync) : std::vector<FillShape>{}, tips);
         } else make(laid, fills, ends);
     });
