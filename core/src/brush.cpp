@@ -11,10 +11,34 @@ namespace stroke::slicing {
 namespace {
 
 constexpr double kLeastLength = 0.25;  // 画像 1 枚の、一番短い長さ (px)
+constexpr double kLeastCut = 24.0;     // 線をまとまりに切る長さの、一番短いもの (px)
 constexpr double kMostImages = 20000;  // 1 本の線に「並べる」画像の数の上限
 
 // total の中にちょうど収まるように、unit を少しだけ変える
 double fitted(double unit, double total) { return total > 0.0 ? total / std::max(std::round(total / unit), 1.0) : unit; }
+
+// 長いまっすぐな所の、角から少し離れた場所に点を足す。描く側は、角でない点で線をまとまりに切り、まとまりどうしを重ねるので、
+// 点が角にしか無い線でも、自分と交わる所で画像が正しく重なる
+std::vector<FlatPoint> with_cuts(const std::vector<FlatPoint>& pts, double width) {
+    std::vector<FlatPoint> out;
+    out.reserve(pts.size());
+    for (std::size_t i = 0; i < pts.size(); ++i) {
+        out.push_back(pts[i]);
+        if (i + 1 == pts.size()) break;
+        const FlatPoint &a = pts[i], &b = pts[i + 1];
+        const double length = b.s - a.s, away = std::max(width * std::max(a.width, b.width), kLeastCut) * 1.5;
+        if (!(length > away * 3.0)) continue;
+        for (const double s : {a.s + away, b.s - away}) {
+            const double t = (s - a.s) / length;
+            FlatPoint c = between(a, b, s);
+            c.at_in = c.at_out = a.at_out + (b.at_in - a.at_out) * t;
+            c.reel_in = c.reel_out = a.reel_out + (b.reel_in - a.reel_out) * t;
+            c.fade = a.fade;
+            out.push_back(c);
+        }
+    }
+    return out;
+}
 
 }  // namespace
 
@@ -34,6 +58,7 @@ double reel_at(const BrushLook& brush, double at, double total, bool ring) {
 
 void add_line(std::vector<FlatContour>& out, FlatContour line, const BrushLook& brush) {
     if (!brush.on || brush.fit != BrushFit::Place) {
+        if (brush.on) line.points = with_cuts(line.points, brush.width);
         out.push_back(std::move(line));
         return;
     }

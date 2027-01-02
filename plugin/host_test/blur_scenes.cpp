@@ -138,6 +138,20 @@ void flat(FakeHost& host, Panel& p) {
     p.track(L"太さ") = 30;
     p.track(L"色::発光") = 4;
     save(check_average("発光", host, p, {{L"トリム::終了", [](double f) { return f * 1.5; }}}, 0.03f), L"150_glow.png");
+    // 画像ブラシ: 「並べる」の回転と、「くり返す」のずらし
+    for (const int fit : {0, 2}) {
+        p.reset();
+        Picture picture{64, 32, {}};
+        for (int i = 0; i < 64 * 32; ++i) picture.pixels.push_back({static_cast<float>(i % 64) / 64, static_cast<float>(i / 64) / 32, 0.3f, 1});
+        host.files[L"card"] = picture;
+        p.select(L"画像ブラシ::種類") = 1;
+        host.item<FILTER_ITEM_FILE>(L"画像ブラシ::ファイル")->value = L"card";
+        p.select(L"画像ブラシ::貼り方") = fit;
+        p.track(L"太さ") = 40;
+        save(check_average(fit == 0 ? "画像ブラシ (くり返す)" : "画像ブラシ (並べる)", host, p,
+                           {{L"画像ブラシ::ずらし", [](double f) { return f * 10; }}, {L"画像ブラシ::回転", [](double f) { return f * 15; }}, {L"トリム::終了", [](double f) { return f * 2; }}}, fit == 0 ? 0.004f : 0.012f),
+             fit == 0 ? L"157_brush_repeat.png" : L"157_brush_place.png");
+    }
 }
 
 void rules(FakeHost& host, Panel& p) {

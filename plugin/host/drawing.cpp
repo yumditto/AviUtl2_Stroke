@@ -145,6 +145,7 @@ public:
             if (p.deform != 1.0 || p.wave != 0.0) w.look.deform = w.look.deform.scaled(p.deform, p.wave);
             w.look.half *= p.width;
             w.look.style.width *= static_cast<float>(p.width);
+            w.look.layout.brush.width *= p.width;
             w.look.layout.brush.length *= p.width;
             w.look.layout.brush.pitch *= p.width;
             w.source = p.time != 0.0 && line.sources ? source_values(v, *line.sources) : now_;

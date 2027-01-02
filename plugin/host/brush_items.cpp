@@ -87,6 +87,7 @@ BrushLook BrushItems::look(const Values& v, double width) const {
     b.on = true;
     b.fit = static_cast<BrushFit>(std::clamp(fit_item.value, 0, kBrushFitCount - 1));
     b.along = static_cast<Along>(std::clamp(along_item.value, 0, 2));
+    b.width = width;
     b.length = width * picture.width / std::max(picture.height, 1) * std::max(v(length_item), 0.0) / 100.0;
     b.pitch = b.length * std::max(v(pitch_item), 0.0) / 100.0;
     b.shift = v(shift_item) / 100.0;

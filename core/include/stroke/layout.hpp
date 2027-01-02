@@ -54,6 +54,7 @@ struct BrushLook {
     bool on = false;
     BrushFit fit = BrushFit::Repeat;
     Along along = Along::Whole;  // どこから数えるか
+    double width = 20;   // 線の太さ (px)
     double length = 20;  // 画像 1 枚の、線に沿った長さ (px)
     double pitch = 20;   // 「並べる」の、隣の画像までの長さ (px)
     double shift = 0;    // 終点の方へずらす量 (画像 1 枚が 1)

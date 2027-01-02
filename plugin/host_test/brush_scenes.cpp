@@ -66,7 +66,7 @@ struct Brush : Panel {
     }
     void points(std::initializer_list<PathPoint> p, bool closed = false) {
         set_points(host.data(0), p);
-        if (closed) host.data(0).flags |= 1u;
+        tick(L"閉じる") = closed;
     }
 };
 
@@ -275,6 +275,255 @@ void trims(FakeHost& host, Brush& p) {
     check(jump < 330, "トリムを 0.5%% 進めたとき、並べた画像の面積が %.0f も変わった", jump);
 }
 
+// 太さが変わっても、画像は線の幅いっぱい。コピーの太さを変えると、画像の長さも変わる
+void widths(FakeHost& host, Brush& p) {
+    p.start(Repeat);
+    p.points({pt(-200, 0), pt(200, 0)});
+    p.select(L"太さ::モード") = 1;  // 始点から終点へ
+    p.track(L"太さ::始点") = 200;
+    p.track(L"太さ::終点") = 50;
+    Frame f = host.render();
+    save(f, L"164_brush_width.png");
+    for (const double x : {-170.5, -60.5, 50.5, 170.5}) {
+        const double t = (x + 200) / 400, half = 40 + (10 - 40) * t, at = (x + 200) / 80;
+        for (const double part : {-0.7, 0.0, 0.6}) {
+            const double y = std::floor(half * part) + 0.5;
+            check_spot("太さの変化", f, x, y, at - std::floor(at), (y / half + 1) / 2, 0.03);
+        }
+    }
+    p.start(Repeat);
+    p.points({pt(-200, -60), pt(200, -60)});
+    p.track(L"リピーター::数") = 3;
+    p.track(L"リピーター::平行") = 0;
+    p.track(L"リピーター::Y") = 60;
+    p.track(L"リピーター::太さ") = 50;
+    f = host.render();
+    save(f, L"164_brush_copies.png");
+    for (int i = 0; i < 3; ++i) {
+        const double high = 40 * std::pow(0.5, i), at = 130.5 / (high * 2);
+        check_spot("コピーの太さ", f, -69.5, -60 + 60 * i + 0.5, at - std::floor(at), (high * 0.5 + 0.5) / high, 0.04);
+    }
+    // 急な曲がり: 線の幅より小さく曲がっても、画像は折れて裏返らない。はみ出さない
+    p.start(Repeat, rope());
+    p.points({pt(-160, 60, 0, 0, 260, -260), pt(160, 60, -260, -260, 0, 0)});
+    p.track(L"太さ") = 110;
+    f = host.render(false);
+    save(f, L"164_brush_tight.png");
+    check(f.ok, "急な曲がりを描けない");
+}
+
+// 線の色・不透明度・発光は、画像に掛かる。半分透けた画像が自分と交わる所は、後の線が上に重なる
+void tints(FakeHost& host, Brush& p) {
+    const auto white = [] { return paint(64, 64, [](double, double) { return Pixel{1, 1, 1, 0.5f}; }); };
+    p.start(Repeat, white());
+    p.points({pt(-200, 0), pt(200, 0)});
+    set_colors(p.color(), {{0xff8000}});
+    p.track(L"不透明度") = 50;
+    Frame f = host.render();
+    const Pixel c = f.picture.at(f.picture.width / 2, f.picture.height / 2);
+    check(std::abs(c.a - 0.25f) < 0.004f && std::abs(c.r / c.a - 1) < 0.02f && std::abs(c.g / c.a - 0.502f) < 0.02f && c.b < 0.004f, "画像に掛けた線の色が (%.3f %.3f %.3f %.3f)",
+          static_cast<double>(c.r), static_cast<double>(c.g), static_cast<double>(c.b), static_cast<double>(c.a));
+    p.track(L"色::発光") = 2;
+    f = host.render();
+    check(f.picture.at(f.picture.width / 2, f.picture.height / 2).r > c.r * 1.5f, "画像ブラシで、発光が効いていない");
+
+    p.start(Repeat, white());
+    p.points({pt(-150, -80), pt(150, 80), pt(150, -80), pt(-150, 80)});
+    f = host.render();
+    save(f, L"165_brush_cross.png");
+    const auto at = [&](double x, double y) { return static_cast<double>(f.picture.at(static_cast<int>(x - static_cast<double>(f.left())), static_cast<int>(y - static_cast<double>(f.top()))).a); };
+    check(std::abs(at(0.5, 0.5) - 0.75) < 0.01 && std::abs(at(100.5, 53.5) - 0.5) < 0.01, "半分透けた画像の交わる所の濃さが %.3f (正解 0.75)、ほかは %.3f", at(0.5, 0.5), at(100.5, 53.5));
+}
+
+// 画像の入り口: レイヤー・読めない画像・自分のレイヤー
+void sources(FakeHost& host, Brush& p) {
+    p.start(Repeat);
+    p.circle(240);
+    const Frame file = host.render();
+    p.reset();
+    p.circle(240);
+    p.track(L"太さ") = 40;
+    const Frame plain = host.render();
+    const auto use = [&](From from, double layer) {
+        p.reset();
+        p.circle(240);
+        p.track(L"太さ") = 40;
+        p.select(L"画像ブラシ::種類") = from;
+        p.track(L"画像ブラシ::レイヤー") = layer;
+    };
+    use(Layer, 7);
+    host.layers[7] = card();
+    Frame f = host.render();
+    check(host.copied.size() == 1 && host.copied[0] == L"layer:7+" && host.warnings.empty(), "レイヤーの絵を読んでいない");
+    check(same(f.picture, file.picture), "レイヤーの絵を貼ると、画像ファイルと違う絵になった");
+    // ここから下は、ふつうの線と同じ絵になって、理由の警告が出る
+    const auto falls_back = [&](const char* name) {
+        host.warnings.clear();
+        const Frame g = host.render();
+        check(same(g.picture, plain.picture) && host.warnings.size() == 1, "%s: ふつうの線にならない、または警告が %zu 個", name, host.warnings.size());
+        for (const std::wstring& w : host.warnings) print_utf8(name, w);
+    };
+    use(File, 1);
+    falls_back("ファイルを選んでいない");
+    host.item<FILTER_ITEM_FILE>(L"画像ブラシ::ファイル")->value = L"C:\\無い.png";
+    falls_back("ファイルが無い");
+    use(Layer, 9);
+    falls_back("レイヤーに何も無い");
+    host.warnings.clear();
+    use(NoBrush, 1);
+    check(same(host.render().picture, plain.picture) && host.warnings.empty() && host.copied.empty(), "「なし」なのに、画像を読んだ");
+}
+
+// 大きな画像を細い線に貼る: 細かい模様がちらつかず、平均の色になる。縦に長い画像・1 画素の画像も描ける
+void sizes(FakeHost& host, Brush& p) {
+    p.start(Repeat, paint(1024, 1024, [](double u, double v) {
+                const bool on = (static_cast<int>(u * 512) + static_cast<int>(v * 512)) % 2 == 0;
+                return on ? Pixel{1, 1, 1, 1} : Pixel{0, 0, 0, 1};
+            }));
+    p.points({pt(-200, -37), pt(200, 41)});
+    p.track(L"太さ") = 30;
+    Frame f = host.render();
+    float low = 2, high = -1;
+    for (const double t : {0.1, 0.2, 0.33, 0.45, 0.58, 0.7, 0.86}) {
+        const Seen s = seen_at(f, -200 + 400 * t, -37 + 78 * t);
+        low = std::min(low, static_cast<float>(s.u));
+        high = std::max(high, static_cast<float>(s.u));
+    }
+    std::printf("細かい市松: 明るさ %.3f〜%.3f\n", static_cast<double>(low), static_cast<double>(high));
+    check(low > 0.72f && high < 0.75f, "細かい模様を縮めた色が %.3f〜%.3f (正解 0.735)", static_cast<double>(low), static_cast<double>(high));
+    for (const auto& [w, h] : {std::pair{1, 1}, std::pair{3, 700}, std::pair{5000, 20}}) {
+        p.start(Repeat, card(w, h));
+        p.points({pt(-200, 0), pt(200, 0)});
+        f = host.render();
+        check(f.ok && std::abs(span_of(f).area - 16000) < 40 && host.warnings.empty(), "%d×%d の画像を貼れない (面積 %.1f)", w, h, span_of(f).area);
+    }
+    // 1 枚のタイルに入らない長さ。どこも画像の場所が合う
+    p.start(Stretch);
+    p.points({pt(-1700, 0), pt(1700, 0)});
+    p.track(L"太さ") = 100;
+    f = host.render(false);
+    int wrong = 0;
+    for (int x = -1690; x < 1690; x += 3) {
+        const Seen s = seen_at(f, x + 0.5, 20.5);
+        if (!(s.a > 0.99f) || std::abs(s.u - (x + 1700.5) / 3400) > 0.01 || std::abs(s.v - 0.705) > 0.01) ++wrong;
+    }
+    check(wrong == 0, "長い線で、画像の場所が %d か所違う", wrong);
+}
+
+// 3D: 画面の場所から光線をたどって、面の上の場所を求め、そこに出るはずの画像の場所と比べる
+void in_space(FakeHost& host, Brush& p) {
+    Room room{host};
+    for (const Fit fit : {Repeat, Stretch}) {
+        p.start(fit);
+        p.circle(400);
+        p.track(L"太さ") = 60;
+        p.select(L"3D::3D配置") = static_cast<int>(Placement::On);
+        host.space.reset();
+        orbit(host.space, 50, 25, 900);
+        const Picture screen = room.shoot();
+        save_screen(screen, fit == Repeat ? L"166_space_repeat.png" : L"166_space_stretch.png");
+        check(!room.frame.ok && host.space.polygons > 0 && host.warnings.empty(), "画像ブラシの線を、3D 空間に置けない");
+        const View view = host.space.view();
+        const int count = fit == Stretch ? 1 : static_cast<int>(std::lround(kPi * 400 / 120));
+        int tested = 0, good = 0;
+        double worst = 0;
+        for (int y = 1; y < screen.height; y += 3) {
+            for (int x = 1; x < screen.width; x += 3) {
+                const Vec3 a = view.place(x + 0.5, y + 0.5, 1), step = view.place(x + 0.5, y + 0.5, 2) - a;
+                const double t = -a.z / step.z, px = a.x + step.x * t, py = a.y + step.y * t, r = std::hypot(px, py);
+                if (1 + t < view.near_w || std::abs(r - 200) > 26) continue;
+                const double turn = std::atan2(py, px) + kPi / 2, at = (turn < 0 ? turn + 2 * kPi : turn) / (2 * kPi) * count, u = at - std::floor(at);
+                if (u < 0.05 || u > 0.95) continue;
+                const Pixel& c = screen.at(x, y);
+                ++tested;
+                if (!(c.a > 0.99f)) continue;
+                const double away = std::max(std::abs(static_cast<double>(c.r / c.a) - u), std::abs(static_cast<double>(c.g / c.a) - (230 - r) / 60));
+                worst = std::max(worst, away);
+                if (away < 0.03) ++good;
+            }
+        }
+        std::printf("立体の円 %d: 確かめた %d 点のうち %d 点が合う (一番大きい違い %.4f)\n", static_cast<int>(fit), tested, good, worst);
+        check(tested > 2000 && good == tested, "立体で、貼った画像の場所が違う (%d / %d 点、一番大きい違い %.3f)", good, tested, worst);
+    }
+    // 帯の向き 3 種類
+    for (int facing = 0; facing < 3; ++facing) {
+        p.start(Repeat, rope());
+        host.space.reset();
+        orbit(host.space, 30, 15);
+        deep_points(host);
+        p.track(L"太さ") = 60;
+        p.select(L"3D::帯の向き") = facing;
+        const Picture screen = room.shoot();
+        check(area_of(screen) > 5000 && host.warnings.empty(), "帯の向き %d: 画像ブラシを描けない", facing);
+        save_screen(screen, (L"166_facing_" + std::to_wstring(facing) + L".png").c_str());
+    }
+    for (const Fit fit : {Repeat, Place}) {
+        p.start(fit, leaf());
+        host.space.reset();
+        orbit(host.space, 20, 15);
+        p.select(L"種類") = 1;
+        p.select(L"図形") = static_cast<int>(ShapeKind::Helix);
+        p.select(L"3D::帯の向き") = 1;
+        p.track(L"太さ") = 40;
+        p.track(L"トリム::終了") = 85;
+        const Picture screen = room.shoot();
+        check(area_of(screen) > 5000 && host.warnings.empty(), "らせんに画像ブラシを描けない");
+        save_screen(screen, fit == Repeat ? L"166_helix_repeat.png" : L"166_helix_place.png");
+    }
+    host.space.reset();
+}
+
+// 塗り・飾り・画像ブラシを 1 つのオブジェクトで使い、トリムで描いていく。どのコマも破綻しない
+void together(FakeHost& host, Brush& p) {
+    const Fit fits[3] = {Repeat, Stretch, Place};
+    for (int k = 0; k < 3; ++k) {
+        p.start(fits[k], k == 0 ? rope() : leaf());
+        p.points({pt(-240, 100, 0, 160, 40, -260), pt(0, -60, -120, 60, 120, -60), pt(240, 100, -40, -260, 0, 160)}, true);
+        p.track(L"太さ") = 36;
+        p.tick(L"塗り::塗る") = true;
+        p.select(L"端の飾り::終点") = 1;
+        double last = 0, jump = 0, total = 0;
+        for (int i = 0; i <= 80; ++i) {
+            p.track(L"トリム::終了") = i * 1.25;
+            const Frame f = host.render(false);
+            const double area = span_of(f).area;
+            if (i > 1) jump = std::max(jump, std::abs(area - last));
+            last = total = area;
+            if (i % 20 == 0 && i > 0) save(f, (L"167_together_" + std::to_wstring(k) + L"_" + std::to_wstring(i / 20) + L".png").c_str());
+        }
+        std::printf("まとめて %d: 面積 %.0f、1 コマで変わる面積は最大 %.0f\n", k, total, jump);
+        check(jump < total * 0.06 && host.warnings.empty(), "トリムで描いていく途中で、絵が急に変わる (1 コマで %.0f、全体 %.0f)", jump, total);
+    }
+}
+
+// 輪郭ストローク: 輪郭に沿って貼る
+void on_outline(FakeHost& host) {
+    host.use(Effect::Outline);
+    Panel p{host};
+    Picture image{260, 200, {}};
+    for (int y = 0; y < image.height; ++y) {
+        for (int x = 0; x < image.width; ++x) {
+            const float a = std::clamp(80.5f - std::hypot(static_cast<float>(x) - 129.5f, static_cast<float>(y) - 99.5f), 0.0f, 1.0f);
+            image.pixels.push_back({0.2f * a, 0.4f * a, 0.8f * a, a});
+        }
+    }
+    for (const int mode : {1, 0}) {
+        host.reset();
+        host.files[kCard] = card();
+        p.select(L"画像ブラシ::種類") = File;
+        host.item<FILTER_ITEM_FILE>(L"画像ブラシ::ファイル")->value = kCard;
+        p.select(L"合成") = mode;
+        p.track(L"太さ") = 24;
+        const Frame f = host.render_on(image);
+        save(f, mode == 1 ? L"168_outline_over.png" : L"168_outline_alone.png");
+        check(f.ok && host.warnings.empty(), "輪郭に画像ブラシを貼れない");
+        const double want = 2 * kPi * 80.5 * 24;
+        if (mode == 0) check(std::abs(span_of(f).area - want) < want * 0.01, "輪郭に貼った画像の面積 %.1f (正解 %.1f)", span_of(f).area, want);
+    }
+    host.reset();
+    host.use(Effect::Media);
+}
+
 }  // namespace
 
 void brush_scenes(FakeHost& host) {
@@ -283,6 +532,13 @@ void brush_scenes(FakeHost& host) {
     curved(host, p);
     corners(host, p);
     trims(host, p);
+    widths(host, p);
+    tints(host, p);
+    sources(host, p);
+    sizes(host, p);
+    in_space(host, p);
+    together(host, p);
+    on_outline(host);
     samples(host, p);
 }
 
