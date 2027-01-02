@@ -180,6 +180,12 @@ private:
             p.at_in = p.at_out = layout_.color_along == Along::Dash      ? std::clamp((u - a) / std::max(b - a, 1e-9), 0.0, 1.0)
                                  : layout_.color_along == Along::Visible ? seen(u)
                                                                          : path_at;
+            if (const BrushLook& brush = layout_.brush; brush.on) {
+                const double window = (window_.to - window_.from) / std::max(window_.seen_to - window_.seen_from, 1e-9);
+                p.reel_in = p.reel_out = brush.along == Along::Dash      ? reel_at(brush, std::clamp(u - a, 0.0, b - a), b - a, false)
+                                         : brush.along == Along::Visible ? reel_at(brush, seen(u) * window, window, false)
+                                                                         : reel_at(brush, path_at * length_, length_, joined_);
+            }
         };
         std::vector<FlatPoint> pts;
         if (d1 - d0 <= kSnap * 2.0) {
@@ -217,9 +223,10 @@ private:
             pts.back().out = pts.back().in;
         }
         if (layout_.color_along == Along::Dash) pts.front().at_beyond = pts.back().at_beyond = 1.0 / std::max(b - a, 1e-9);
-        out_.push_back(finish(std::move(pts), false));
-        out_.back().plain_start = !ring_ && window_.open > 0.0 && c0 < d0;
-        out_.back().plain_end = !ring_ && window_.shut > 0.0 && c1 > d1;
+        FlatContour made = finish(std::move(pts), false);
+        made.plain_start = !ring_ && window_.open > 0.0 && c0 < d0;
+        made.plain_end = !ring_ && window_.shut > 0.0 && c1 > d1;
+        add_line(out_, std::move(made), layout_.brush);
     }
 
     std::vector<FlatContour>& out_;

@@ -146,6 +146,8 @@ std::vector<Moment> moments_around(const FILTER_PROC_VIDEO& video, SourceCache& 
 
 bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
     const auto t0 = std::chrono::steady_clock::now();
+    std::wstring brush_warning;
+    look_items().brush.load(*video, brush_warning);
     const LookItems& items = look_items();
     const LineSource source = read_line_source(*video, inst.sources);
     const bool best = items.best_quality();
@@ -153,7 +155,7 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
     PastValues past(*video);
     const Look look = items.read(past.now());
     const Gradient gradient = items.gradient(past.now());
-    std::wstring warning = source.warning, space_error;
+    std::wstring warning = source.warning + brush_warning, space_error;
     std::vector<Moment> moments = moments_around(*video, inst.sources, items, past, best, warning);
     if (moments.empty()) moments.push_back({0.0, look, gradient, source.line, inst.sources.trail});
 
@@ -180,7 +182,7 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
         past.move_to(m.time);
         inst.sources.trail = m.trail;
         const LineInput input{m.line, &inst.sources, 0.0, mark};
-        if (!in_space) compose(drawings[i], inst.cache, input, items, m.look, past, tolerance);
+        if (!in_space && !m.look.style.brush) compose(drawings[i], inst.cache, input, items, m.look, past, tolerance);
         else compose_space(drawings[i], inst.cache, input, items, m.look, m.gradient, past, tolerance, placed ? gate.placer().view() : View{}, placed ? &screen : nullptr);
         shot.params.push_back(draw_params(drawings[i], items, past.now(), inst, m.gradient, best, i));
         if (moments.size() > 1) shot.params.back().opaque = false;  // 動いた所は透ける

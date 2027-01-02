@@ -151,6 +151,7 @@ void join_onto(std::vector<FlatPoint>& a, const std::vector<FlatPoint>& b) {
     const FlatPoint& next = b.front();
     seam.out = next.out;
     seam.at_out = next.at_out;
+    seam.reel_out = next.reel_out;
     seam.width = std::max(seam.width, next.width);
     seam.round = seam.round || next.round;
     a.insert(a.end(), b.begin() + 1, b.end());
@@ -192,7 +193,8 @@ std::vector<FlatContour> lay_out(const std::vector<FlatContour>& lines, const La
         }
         // 全部が見えていて、どちらも「見えている範囲」が基準でないなら、ずらしても絵は変わらない (端の飾りが無ければ)
         const bool marked = layout.start_mark.on || layout.end_mark.on;
-        if (!marked && whole && line.closed && layout.width_along != Along::Visible && layout.color_along != Along::Visible) parts = {{0.0, length, 0.0, 1.0}};
+        const bool from_seen = layout.width_along == Along::Visible || layout.color_along == Along::Visible || (layout.brush.on && layout.brush.along == Along::Visible);
+        if (!marked && whole && line.closed && !from_seen) parts = {{0.0, length, 0.0, 1.0}};
 
         double fade = 1.0;
         if (layout.dash.mode != DashMode::None) {
@@ -213,6 +215,8 @@ std::vector<FlatContour> lay_out(const std::vector<FlatContour>& lines, const La
             fade = slots.cover;
         }
 
+        double seen_length = 0.0;
+        for (const Part& p : parts) seen_length += p.to - p.from;
         EndMarks marks = place_marks(line, layout, parts);
         if (marked) whole = false;  // 端があるので、つながった輪にはしない
         std::vector<std::vector<FlatPoint>> pieces;
@@ -225,6 +229,9 @@ std::vector<FlatContour> lay_out(const std::vector<FlatContour>& lines, const La
                 p.width *= width_at(layout.width, layout.width_along == Along::Visible ? seen_at : path_at);
                 p.at_in = p.at_out = layout.color_along == Along::Visible ? seen_at : path_at;
                 p.fade = fade;
+                if (!layout.brush.on) continue;
+                const bool seen_reel = layout.brush.along == Along::Visible;
+                p.reel_in = p.reel_out = reel_at(layout.brush, seen_reel ? seen_at * seen_length : p.s, seen_reel ? seen_length : length, line.closed && !seen_reel);
             }
             pieces.push_back(std::move(pts));
         }
@@ -250,9 +257,10 @@ std::vector<FlatContour> lay_out(const std::vector<FlatContour>& lines, const La
         }
         if (layout.start_mark.on && marks.any) out.push_back(std::move(marks.start));
         for (std::vector<FlatPoint>& p : pieces) {
-            out.push_back(finish(std::move(p), closed));
-            out.back().plain_start = &p == &pieces.front() && !parts.empty() && parts.front().open > 0.0;
-            out.back().plain_end = &p == &pieces.back() && !parts.empty() && parts.back().shut > 0.0;
+            FlatContour made = finish(std::move(p), closed);
+            made.plain_start = &p == &pieces.front() && !parts.empty() && parts.front().open > 0.0;
+            made.plain_end = &p == &pieces.back() && !parts.empty() && parts.back().shut > 0.0;
+            add_line(out, std::move(made), layout.brush);
         }
         if (layout.end_mark.on && marks.any) out.push_back(std::move(marks.end));
     }

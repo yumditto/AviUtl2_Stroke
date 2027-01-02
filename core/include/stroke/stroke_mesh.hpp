@@ -30,6 +30,7 @@ struct StrokeStyle {
     bool front_first() const { return soft && trace; }
     float loose = 1;  // front_first() の線で、点を減らしてよい度合い (1〜kMostLoose)。コピーが多くて重いときに上げる (docs/s7-overlap.md)
     static constexpr float kMostLoose = 5;
+    bool brush = false;  // 画像ブラシ (docs/s8-paint-marks-brush.md)。いつも立体の線として作る (build_space_part())
 };
 
 struct StrokeMesh {

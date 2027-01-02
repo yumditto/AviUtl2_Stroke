@@ -409,6 +409,8 @@ void deform_scenes(FakeHost& host);
 void paint_scenes(FakeHost& host);
 // S8 の場面 (モーションブラー)。blur_scenes.cpp
 void blur_scenes(FakeHost& host);
+// S8 の場面 (画像ブラシ)。brush_scenes.cpp
+void brush_scenes(FakeHost& host);
 void overlap_scenes(FakeHost& host);
 void overlap_cost(FakeHost& host);
 

@@ -159,6 +159,11 @@ public:
     // 本体の 3D 空間
     FakeSpace space;
 
+    // 画像ファイル (パス → 絵) と、ほかのレイヤーの絵 (画面に出る番号、1 から)。絵は乗算済み α
+    std::map<std::wstring, Picture> files;
+    std::map<int, Picture> layers;
+    std::vector<std::wstring> copied;  // copy_image_resource() のコピー元に渡された名前
+
     // true なら画像を作らない (本体が作れなかったときのまね)
     bool fail_image = false;
 

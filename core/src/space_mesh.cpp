@@ -47,7 +47,7 @@ float density(const Piece& p, const std::vector<Node>& nodes) {
 // 縁の帯の部品がいくつ要るか。面 (塗りと飾り) は、三角形には要らず、縁 (kRim) はそれ自体が帯
 std::uint8_t count_bands(const Piece& p) {
     const uint kind = p.kind & 255u;
-    if (kind == expand::kFill) return 0;
+    if (kind == expand::kFill || kind == expand::kBrush) return 0;
     return kind == expand::kMiter || kind == expand::kSquare || (kind == expand::kArc && p.first + 2 < p.count) ? 2 : 1;
 }
 
@@ -232,6 +232,9 @@ void arrange(SpaceMesh& all, std::span<SpacePart> parts, const StrokeStyle& styl
         for (Piece& p : part.pieces) {
             traits[i].push_back({density(p, part.nodes), is_solid(p, part.nodes), (p.kind & expand::kSoft) == 0u, count_bands(p)});
             reach[p.node] = std::max(reach[p.node], static_cast<float>(reach_of(p, style)));
+            if (expand::is_brush(p)) {
+                for (const uint n : {p.node, p.next}) reach[n] = std::max(reach[n], part.nodes[n].z);
+            }
             if (!is_body(p) && !style.trace && !expand::is_sheet(p)) p.next = p.node;
             expand::shift_nodes(p, base);
         }
@@ -293,7 +296,7 @@ void arrange(SpaceMesh& all, std::span<SpacePart> parts, const StrokeStyle& styl
         const uint count = static_cast<uint>(parts[i].pieces.size());
         if (count == 0) continue;
         // 同じ面の上のコピーは、コピーの順に重ねる
-        if (flat || (overlap == Overlap::Line && !style.soft)) {
+        if (!style.brush && (flat || (overlap == Overlap::Line && !style.soft))) {
             uint below = 0;  // 塗りは初めに並んでいる
             for (const SpaceSection& s : parts[i].sections) below = s.under ? s.first + s.count : below;
             const Block fill{0.0, i, 0, below}, line{0.0, i, below, count - below};

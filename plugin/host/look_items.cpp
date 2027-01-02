@@ -88,7 +88,12 @@ Look LookItems::read(const Values& v) const {
     l.style = stroke_style(*this, v);
     l.layout = layout_params(*this, v);
     l.layout.dash = repeat.dash_params(v, l.style);
-    if (soft()) {
+    if (brush.on()) {
+        l.style.brush = true;
+        l.style.start = l.style.end = Cap::Butt;
+        l.layout.dash.start_cap = l.layout.dash.end_cap = false;
+        l.layout.brush = brush.look(v, std::max(static_cast<double>(l.style.width), 0.0));
+    } else if (soft()) {
         l.style.soft = true;
         l.style.soft_blur = static_cast<float>(std::clamp(v(soft_blur_item) / 100.0, 0.0, 1.0));
         l.style.start = l.style.end = Cap::Round;
@@ -103,7 +108,7 @@ Look LookItems::read(const Values& v) const {
         l.fade_far = std::max(v(space.fade_far_item), 0.0);
         l.ribbon.solid = l.facing == Facing::Ribbon;
     }
-    l.style.trace = color_basis_item.value <= static_cast<int>(Basis::Visible) && !single_color(gradient(v));  // 「破線 1 つずつ」は、粒の端から端まで色を変える
+    l.style.trace = !l.style.brush && color_basis_item.value <= static_cast<int>(Basis::Visible) && !single_color(gradient(v));  // 「破線 1 つずつ」は、粒の端から端まで色を変える
     l.deform = deform.read(v, with_space_);
     l.half = std::max(static_cast<double>(l.style.width), 0.0) * 0.5;
     l.wide = widest(l.layout.width);
@@ -175,7 +180,7 @@ std::wstring LookItems::label(const Look& look) const {
         s += format(L" 描き方=やわらか(ぼかし=%.1f 内部=%.1f 薄い所=%.1f/%.1f 濃い所=%.1f)", soft_blur_item.value, soft_inner_item.value, soft_hue_item.value,
                     soft_saturation_item.value, soft_light_item.value);
     }
-    s += paint.label() + deform.label(look.deform);
+    s += brush.label() + paint.label() + deform.label(look.deform);
     const Order& order = look.layout.order;
     if (order.mode != OrderMode::Together) {
         s += format(L"(%ls %ls %.0f%% %u)", order_list[static_cast<int>(order.mode)].name, order_unit_list[static_cast<int>(order.unit)].name, order.shift * 100, order.seed);
@@ -210,6 +215,7 @@ void LookItems::add_to(std::vector<void*>& items) {
         &color_loop_item, &color_blend_item, &color_mix_item, &color_hue_item, &color_glow_item,                                                              //
         &group_trim, &trim_start_item, &trim_end_item, &trim_offset_item, &trim_loop_item, &order_item, &order_unit_item, &order_shift_item, &order_seed_item,  //
     });
+    brush.add_to(items);
     paint.add_to(items);
     repeat.add_to(items, with_space_);
     deform.add_to(items, with_space_);
@@ -218,6 +224,7 @@ void LookItems::add_to(std::vector<void*>& items) {
 }
 
 void LookItems::add_hides(std::vector<void*>& items) {
+    brush.add_hides(items);
     paint.add_hides(items);
     repeat.add_hides(items);
     for (Hide& h : hides) items.push_back(&h);

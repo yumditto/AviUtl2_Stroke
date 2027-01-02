@@ -2,6 +2,7 @@
 # CI の Windows ジョブで実行する (docs/s0-foundation.md)
 add_executable(stroke_host_test
   blur_scenes.cpp
+  brush_scenes.cpp
   deform_scenes.cpp
   effect_scenes.cpp
   fake_host.cpp
@@ -49,6 +50,7 @@ if(NOT CMAKE_CROSSCOMPILING)
   add_test(NAME stroke_host_test_overlap COMMAND stroke_host_test --part overlap ${_args})
   add_test(NAME stroke_host_test_overlap_cost COMMAND stroke_host_test --part overlap_cost ${_args})
   add_test(NAME stroke_host_test_paint COMMAND stroke_host_test --part paint ${_args})
+  add_test(NAME stroke_host_test_brush COMMAND stroke_host_test --part brush ${_args})
   add_test(NAME stroke_host_test_blur COMMAND stroke_host_test --part blur ${_args})
   add_test(NAME stroke_host_test_deform COMMAND stroke_host_test --part deform ${_args})
 endif()

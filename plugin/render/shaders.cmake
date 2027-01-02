@@ -12,6 +12,7 @@ set(_shader_files
   soft_tint
   stroke_alpha
   stroke_mesh
+  stroke_brush
   stroke_soft
   stroke_resolve)
 set(_shared_dir ${PROJECT_SOURCE_DIR}/core/include/stroke)
@@ -31,6 +32,9 @@ set(_shader_variants
   "stroke_mesh|vscover|vs_5_0"
   "stroke_mesh|psmain|ps_5_0"
   "stroke_mesh|pscover|ps_5_0"
+  "stroke_brush|vsbrush|vs_5_0"
+  "stroke_brush|psbrush|ps_5_0"
+  "stroke_brush|psimage|ps_5_0"
   "stroke_soft|vssoft|vs_5_0"
   "stroke_soft|vssoftspace|vs_5_0"
   "stroke_soft|pssoft|ps_5_0"

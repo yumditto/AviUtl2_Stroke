@@ -340,6 +340,25 @@ float4 touch_color(Touch t, float2 dx, float2 dy, float3 copy, uint jumps) {
     return c;
 }
 
+// 縁の帯の中で、この画素がどれだけ濃いか。画素の中の点ごとの濃さの平均
+float edge_cover(Varying v) {
+    float cover = 1.0;
+    if ((v.soft & VARY_SOFT) != 0u) {
+        const float3 dx = ddx(v.edge), dy = ddy(v.edge);
+        float sum = 0.0, count = 0.0;
+        for (uint i = 0u; i < samples; ++i) {
+            // 帯の外の点は数えない (少しの余裕は、計算の誤差の分)
+            const float3 e = v.edge + dx * sample_at[i].x + dy * sample_at[i].y;
+            if (min(e.x, min(e.y, e.z)) < -0.01 || e.x > 1.01) continue;
+            const float3 f = saturate(e);
+            sum += f.x * f.y * f.z;
+            count += 1.0;
+        }
+        cover = sum / max(count, 1.0);
+    }
+    return cover;
+}
+
 float4 psmain(Varying v) : SV_Target {
     const float2 dx = ddx(v.place.xy), dy = ddy(v.place.xy);
     const float wide = length(float2(ddx(v.at), ddy(v.at)));
@@ -353,20 +372,7 @@ float4 psmain(Varying v) : SV_Target {
     } else {
         c = line_color(clamp(v.at, v.limit.x, v.limit.y), wide, v.copy.y, v.copy.z);
     }
-    float cover = v.strength;
-    if ((v.soft & VARY_SOFT) != 0u) {
-        const float3 dx = ddx(v.edge), dy = ddy(v.edge);
-        float sum = 0.0, count = 0.0;
-        for (uint i = 0u; i < samples; ++i) {
-            // 帯の外の点は数えない (少しの余裕は、計算の誤差の分)
-            const float3 e = v.edge + dx * sample_at[i].x + dy * sample_at[i].y;
-            if (min(e.x, min(e.y, e.z)) < -0.01 || e.x > 1.01) continue;
-            const float3 f = saturate(e);
-            sum += f.x * f.y * f.z;
-            count += 1.0;
-        }
-        cover *= sum / max(count, 1.0);
-    }
+    const float cover = v.strength * edge_cover(v);
     float3 rgb = c.rgb * (painted ? 1.0 : color.glow);
     // 1.0 を超える明るさは、画素を少ししか覆わない所では抑える。そのまま薄めても 1.0 を超えたままで、
     // 画面では縁の段がはっきり見えてしまうため。平均の取り方は stroke_resolve.hlsl と同じ

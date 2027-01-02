@@ -32,6 +32,7 @@ struct FlatPoint {
     double at_in = 0, at_out = 0;  // 色の位置 (0〜1)。閉じ目では、入る側と出る側で違う。lay_out() が入れる
     double at_beyond = 0;  // 線の端の、丸や四角の中での、色の位置の増え方 (1px あたり)。破線の粒の中を、端から端まで色が変わるように使う
     double fade = 1;     // 濃さに掛ける値 (1px より小さい粒を薄くする)
+    double reel_in = 0, reel_out = 0;  // 画像ブラシの、初めから何枚目か。閉じ目では、入る側と出る側で違う。lay_out() が入れる
     bool round = false;  // 曲線の中の折り返し (カスプ)。「角」の設定に関係なく丸くつなぐ
     // 立体の帯 (docs/s6-3d.md)
     double twist = 0;    // ねじれ (度)。Ribbon::solid のときだけ入る
@@ -48,6 +49,7 @@ struct FlatContour {
     int letter = 0;      // Contour と同じ
     bool even_odd = false;  // Contour と同じ
     MarkEnd mark = MarkEnd::None;  // None でなければ、線ではなく飾り。points の width が、飾りの大きさに掛かる
+    bool image = false;  // 画像ブラシで「並べる」画像 1 枚。初めの点から終わりの点までが、画像の左から右まで
     bool plain_start = false, plain_end = false;  // 飾りの下へ入る端。「端」の設定に関係なく、切り落とす
 };
 

@@ -1,6 +1,7 @@
 # stroke.aux2 (汎用プラグイン)。メディアオブジェクトを register_filter_plugin で登録する
 add_library(stroke SHARED
   anchors.cpp
+  brush_items.cpp
   drawing.cpp
   filter_effect.cpp
   log.cpp

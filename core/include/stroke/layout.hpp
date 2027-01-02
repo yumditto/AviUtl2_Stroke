@@ -41,6 +41,26 @@ struct MarkFit {
     double extent = 0, cut = 0;
 };
 
+// 画像ブラシの貼り方 (docs/s8-paint-marks-brush.md)。番号はプロジェクトに保存されるので、変えない
+enum class BrushFit : int {
+    Repeat = 0,   // くり返す: 線に沿って曲げ、続けて貼る
+    Stretch = 1,  // 伸ばす: 1 枚を、線の初めから終わりまで伸ばす
+    Place = 2,    // 並べる: 曲げずに、間を空けて置く
+};
+inline constexpr int kBrushFitCount = 3;
+
+// 線の代わりに貼る画像の置き方。画像の幅 (線に垂直な向き) は、線の太さになる
+struct BrushLook {
+    bool on = false;
+    BrushFit fit = BrushFit::Repeat;
+    Along along = Along::Whole;  // どこから数えるか
+    double length = 20;  // 画像 1 枚の、線に沿った長さ (px)
+    double pitch = 20;   // 「並べる」の、隣の画像までの長さ (px)
+    double shift = 0;    // 終点の方へずらす量 (画像 1 枚が 1)
+    bool follow = true;  // 「並べる」で、線に沿って向きを変える
+    double angle = 0;    // 「並べる」の回転 (ラジアン)
+};
+
 struct Layout {
     Trim trim;
     Order order;
@@ -49,6 +69,7 @@ struct Layout {
     Along color_along = Along::Whole;
     Dash dash;
     MarkFit start_mark{}, end_mark{};  // 見えている所の始まりと終わりに付ける飾り
+    BrushLook brush{};  // あれば、FlatPoint::reel_in・reel_out も入る。「並べる」では、画像 1 枚が 1 本の線になる
 };
 
 // 線の、見えている所 (線の初めからの長さ、px)。「ループ」では 2 つに分かれることがある

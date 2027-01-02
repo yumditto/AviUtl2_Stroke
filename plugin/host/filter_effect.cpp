@@ -102,12 +102,13 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
     image->GetDesc(&desc);
     const int width = std::clamp(video->object->width, 1, static_cast<int>(desc.Width)), height = std::clamp(video->object->height, 1, static_cast<int>(desc.Height));
 
+    std::wstring warning;
+    look_items().brush.load(*video, warning);
     const LookItems& items = look_items();
     const bool best = items.best_quality();
     const double tolerance = best ? 0.05 : 0.1;
     PastValues past(*video);
     const Look look = items.read(past.now());
-    std::wstring warning;
     std::vector<double> times = items.blur_times(best);
     if (times.size() > 1 && !past.readable()) warning += L"本体が古いので、「モーションブラー」を使えません。";
     if (!past.readable() || !anything_moves(item_table(), items, past, times)) times = {0.0};
@@ -135,8 +136,11 @@ bool draw(FILTER_PROC_VIDEO* video, Instance& inst) {
         const auto t1 = std::chrono::steady_clock::now();
         const ImageOutline& outline = outline_at(v);
         trace_ms += ms_since(t1);
-        compose(drawings[i], inst.cache, {outline.path, nullptr, by.half * std::clamp(v(position_item) / 100.0, -1.0, 1.0), mark}, items, by, past, tolerance);
-        params.push_back(draw_params(drawings[i], items, past.now(), inst, items.gradient(past.now()), best, i));
+        const LineInput input{outline.path, nullptr, by.half * std::clamp(v(position_item) / 100.0, -1.0, 1.0), mark};
+        const Gradient gradient = items.gradient(v);
+        if (!by.style.brush) compose(drawings[i], inst.cache, input, items, by, past, tolerance);
+        else compose_space(drawings[i], inst.cache, input, items, by, gradient, past, tolerance, View{}, nullptr);
+        params.push_back(draw_params(drawings[i], items, past.now(), inst, gradient, best, i));
     }
     past.move_to(0.0);
     const Bounds bounds = bounds_of(drawings, &Drawing::bounds);

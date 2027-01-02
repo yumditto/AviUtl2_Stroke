@@ -43,6 +43,13 @@ struct Piece {
 #define PIECE_FILL 5u    // 面の三角形 1 枚。角は、点 node・next・first
 #define PIECE_RIM 6u     // 面の縁の帯。点 node から next まで。いつも PIECE_SOFT が付いている
 #define PIECE_BLOT 7u    // 「やわらか」の飾り。点 node と next が、覆う四角形の、向かい合う角。縁は、点 first から count 個の線分 (x・y から in_x・in_y まで)
+// 画像ブラシ。点 node から next までの、線に垂直な 2 つの面に挟まれた所。点の slope_in・slope_out = 画像の何枚目か (入る側と出る側)、
+// z = 縁までの長さの倍率 (とがった角の先でだけ 1 より大きい)
+#define PIECE_BRUSH 8u
+#define BRUSH_RIGHT 0x0200u       // 進む向きの右半分だけ (角のすき間を埋める)
+#define BRUSH_LEFT 0x0400u        // 左半分だけ
+#define BRUSH_HARD_START 0x0800u  // clip_start の面で、帯なしで切る (角の内側)
+#define BRUSH_HARD_END 0x1000u    // clip_end の面で
 #define PIECE_PAINT 0x0100u  // PIECE_FILL・PIECE_RIM に付ける。塗りの色を使い、同じコピーの線の下に描く
 
 // 縁の帯。部品の縁に沿って、濃さが 1 → 0 に変わる細い帯を足す (docs/s1-renderer.md)。中身と帯は別の部品にする
@@ -64,7 +71,7 @@ STROKE_FN CornerNodes corner_nodes(Piece p, uint corner) {
     if (kind == PIECE_FILL && corner == 1u) n.a = p.next;
     if (kind == PIECE_FILL && corner == 2u) n.a = p.first;
     if (kind == PIECE_RIM && (corner == 2u || corner == 4u || corner == 5u)) n.a = p.next;
-    n.b = kind == PIECE_BODY ? p.next : n.a;
+    n.b = kind == PIECE_BODY || kind == PIECE_BRUSH ? p.next : n.a;
     return n;
 }
 
@@ -333,6 +340,69 @@ STROKE_FN SpaceCorner sheet_in_space(Piece p, Node a, Place pa, float base, uint
     return c;
 }
 
+// 画像ブラシの部品の、corner 番目 (0〜11) の頂点。右半分と左半分の、四角形 2 枚ずつ
+struct BrushCorner {
+    bool ahead;  // 点 b の側
+    float side;  // 1 = 右の縁、-1 = 左の縁、0 = 線の芯
+};
+STROKE_FN BrushCorner brush_corner(Piece p, uint corner) {
+    const uint k = corner % 6u;
+    BrushCorner c;
+    c.ahead = k == 2u || k == 4u || k == 5u;
+    c.side = k == 1u || k == 2u || k == 4u ? (corner < 6u ? 1.0f : -1.0f) : 0.0f;
+    if ((p.kind & (corner < 6u ? BRUSH_LEFT : BRUSH_RIGHT)) != 0u) {  // 使わない方は、1 点につぶす
+        c.ahead = false;
+        c.side = 0.0f;
+    }
+    return c;
+}
+
+STROKE_FN SpaceCorner brush_in_space(Piece p, Node a, Node b, Place pa, Place pb, float base, uint corner, Look look) {
+    const BrushCorner q = brush_corner(p, corner);
+    Node n = a;
+    Place place = pa;
+    float2 way = float2(a.out_x, a.out_y);
+    if (q.ahead) {
+        n = b;
+        place = pb;
+        way = float2(b.in_x, b.in_y);
+    }
+    const float2 right = float2(-way.y * q.side, way.x * q.side);
+    // 縁の外へ、画面で 1px 以上広げておく。縁のなめらかさは、画素ごとに決める
+    const float margin = look.soft > 0.0f ? max(look.soft, 1.0f) * edge_step(place, base, right) : 0.0f;
+    const float reach = (n.radius + margin) * n.z;
+    const float dx = right.x * reach, dy = right.y * reach;
+    SpaceCorner c;
+    c.p = float2(n.x + dx, n.y + dy);
+    c.edge = 1.0f;
+    c.forward = q.ahead ? 1.0f : 0.0f;
+    c.end_soft = look.soft != 0.0f ? look.soft * edge_step(pa, base, float2(a.in_x, a.in_y)) : 0.0f;
+    c.x = place.x + place.ux * dx + place.vx * dy;
+    c.y = place.y + place.uy * dx + place.vy * dy;
+    c.w = place.w + place.uw * dx + place.vw * dy;
+    return c;
+}
+
+// 画像のどこか。割合 (0 = 点 a の面、1 = 点 b の面) は from / (from + to)、幅の中の位置 (-1〜1) は across / radius。
+// どれも平らな座標でまっすぐに変わるので、曲がった所や太さの変わる所でも、画素ごとに割れば正しい位置になる
+struct BrushSpot {
+    float from, to;
+    float across, radius;
+};
+STROKE_FN BrushSpot brush_spot(Piece p, Node a, Node b, uint corner, float2 at) {
+    const BrushCorner q = brush_corner(p, corner);
+    BrushSpot s;
+    s.from = (at.x - a.x) * a.out_x + (at.y - a.y) * a.out_y;
+    s.to = (b.x - at.x) * b.in_x + (b.y - at.y) * b.in_y;
+    // とがった角の先は、手前と先の区間を、そのまま延ばしたもの
+    if (b.z > 1.0f) s.to = a.radius * sqrt(b.z * b.z - 1.0f) - s.from;
+    if (a.z > 1.0f) s.from = b.radius * sqrt(a.z * a.z - 1.0f) - s.to;
+    const float dx = q.ahead ? at.x - b.x : at.x - a.x, dy = q.ahead ? at.y - b.y : at.y - a.y, z = q.ahead ? b.z : a.z;
+    s.across = q.side * sqrt(dx * dx + dy * dy) / max(z, 1.0f);
+    s.radius = q.ahead ? b.radius : a.radius;
+    return s;
+}
+
 // 線の部品の頂点
 STROKE_FN SpaceCorner line_in_space(Piece p, Node a, Node b, Place pa, Place pb, float base, uint corner, Look look) {
     const CornerPlace q = corner_place(p, corner);
@@ -379,7 +449,8 @@ STROKE_FN SpaceCorner line_in_space(Piece p, Node a, Node b, Place pa, Place pb,
 // a・b = corner_nodes() の点、pa・pb = その写し方
 STROKE_FN SpaceCorner expand_in_space(Piece p, Node a, Node b, Place pa, Place pb, float base, uint corner, Look look) {
     SpaceCorner c;  // 関数の途中で返すと、fxc が「値の入らない道がある」と止まる
-    if ((p.kind & 255u) >= PIECE_FILL) c = sheet_in_space(p, a, pa, base, corner, look);
+    if ((p.kind & 255u) == PIECE_BRUSH) c = brush_in_space(p, a, b, pa, pb, base, corner, look);
+    else if ((p.kind & 255u) >= PIECE_FILL) c = sheet_in_space(p, a, pa, base, corner, look);
     else c = line_in_space(p, a, b, pa, pb, base, corner, look);
     return c;
 }

@@ -145,6 +145,8 @@ public:
             if (p.deform != 1.0 || p.wave != 0.0) w.look.deform = w.look.deform.scaled(p.deform, p.wave);
             w.look.half *= p.width;
             w.look.style.width *= static_cast<float>(p.width);
+            w.look.layout.brush.length *= p.width;
+            w.look.layout.brush.pitch *= p.width;
             w.source = p.time != 0.0 && line.sources ? source_values(v, *line.sources) : now_;
             w.same = w.source == now_ && w.look.ribbon == look.ribbon;
             w.bent = !(w.look.deform == look.deform);
@@ -431,7 +433,7 @@ void compose_space(Drawing& d, LineCache& cache, const LineInput& line, const Lo
         clear = clear && p.opacity >= 1.0;
     }
     const auto solid = [](const Gradient& g) { return std::all_of(g.stops.begin(), g.stops.begin() + g.count, [](const ColorStop& s) { return s.a == 255; }); };
-    clear = clear && solid(gradient);
+    clear = clear && solid(gradient) && !look.style.brush;  // 画像のどこが透けているかは分からない
     if (look.painted) clear = clear && solid(items.paint_gradient()) && now(items.paint.opacity_item) >= 100.0 && look.sync != FillSync::Fade;
     const bool fades = look.fade_near > 0.0 || look.fade_far > 0.0;
     // 近づいて大きく写る所でも、曲線がカクカクしないように。少し動いただけで作り直さないように、約 1.2 倍ごとにする
@@ -473,14 +475,14 @@ void compose_space(Drawing& d, LineCache& cache, const LineInput& line, const Lo
     };
 
     d.opaque = clear && !fades && !look.style.soft;
-    varied = varied || ((look.layout.dash.mode != DashMode::None || look.mark.any()) && now(items.repeat.width_item) != 100.0);
+    varied = varied || ((look.layout.dash.mode != DashMode::None || look.mark.any() || look.style.brush) && now(items.repeat.width_item) != 100.0);
     const std::span<const FillShape> fills = varied ? std::span<const FillShape>{} : fills_of(cache, lines, look);
     // 塗りと線が 1 つの平面に乗っていれば、同じ奥行きでは順位の大きい線が上に残る。乗っていなければ、線が塗りに半分埋まるので、重ねる順で決める
     const bool level = look.facing == Facing::Plane && std::all_of(lines.begin(), lines.end(), [](const FlatContour& c) {
         return std::all_of(c.points.begin(), c.points.end(), [&](const FlatPoint& p) { return std::abs(p.p.z - c.points.front().p.z) < 1e-4; });
     });
     const bool many = places.size() > 1 || look.painted;
-    const Overlap overlap = fades || (many && !clear) || (look.painted && !level) ? Overlap::Layers : many ? Overlap::Solid : Overlap::Line;
+    const Overlap overlap = look.style.brush || fades || (many && !clear) || (look.painted && !level) ? Overlap::Layers : many ? Overlap::Solid : Overlap::Line;
     SpaceFrame frame{std::max(view.w.k, view.near_w), view.zoom};
     if (overlap == Overlap::Layers || look.style.soft) {
         const double seen = view.zoom / frame.base_w, all = total_length(lines) * static_cast<double>(places.size()) * seen;
@@ -610,6 +612,11 @@ render::DrawParams draw_params(const Drawing& d, const LookItems& items, const V
     p.ramp = &color_ramp(inst.ramps, gradient, turn);
     p.color = items.color_look(v, d.area);
     if (d.painted) p.paint = items.paint.look(v, d.area, color_ramp(inst.paint_ramp, items.paint_gradient()));
+    if (d.style.brush) {
+        p.brush = items.brush.picture;
+        const auto fit = static_cast<BrushFit>(items.brush.fit_item.value);
+        p.brush.wrap = fit == BrushFit::Repeat || (fit == BrushFit::Stretch && v(items.brush.shift_item) != 0.0);
+    }
     p.opacity = static_cast<float>(v(items.opacity_item)) / 100.0f;
     p.scale = best ? 2 : 1;
     p.measure = items.log_item.value;

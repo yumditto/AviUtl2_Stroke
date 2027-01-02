@@ -215,6 +215,7 @@ std::vector<Run> visible_runs(const FlatContour& line, const View& view, const S
             for (const double t : at) {
                 Deep m{between(a.p, d.p, a.p.s + (d.p.s - a.p.s) * t), a.w + (d.w - a.w) * t, a.place + (d.place - a.place) * t};
                 m.p.at_in = m.p.at_out = a.p.at_out + (d.p.at_in - a.p.at_out) * t;
+                m.p.reel_in = m.p.reel_out = a.p.reel_out + (d.p.reel_in - a.p.reel_out) * t;
                 m.p.at_beyond = a.p.at_beyond;
                 m.p.fade = a.p.fade;
                 for (const double level : marks) {  // 切る所を、誤差で内と外に取り違えないようにそろえる
@@ -231,6 +232,7 @@ std::vector<Run> visible_runs(const FlatContour& line, const View& view, const S
     if (std::all_of(all.begin(), all.end(), seen)) return {{std::move(all), line.closed}};
     if (line.closed) {  // 隠れている点から始まるように回す (初めと終わりの同じ点は 1 つにする)
         const auto first = std::find_if_not(all.begin(), all.end(), seen);
+        all.front().p.reel_in = all.back().p.reel_in;
         all.front().p.at_in = all.back().p.at_in;  // 閉じ目では、入る側の色の位置だけが違う
         all.pop_back();
         if (first != all.end()) std::rotate(all.begin(), first, all.end());
@@ -468,6 +470,7 @@ std::vector<SpaceLine> project(const std::vector<FlatContour>& lines, const View
             made.length = line.points.back().s;
             made.line.line = line.line;
             made.line.mark = line.mark;
+            made.line.image = line.image;
             made.line.plain_start = line.plain_start;
             made.line.plain_end = line.plain_end;
         }

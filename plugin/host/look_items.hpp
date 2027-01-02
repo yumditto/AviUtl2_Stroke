@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "brush_items.hpp"
 #include "deform_items.hpp"
 #include "paint_items.hpp"
 #include "repeat_items.hpp"
@@ -160,6 +161,7 @@ struct LookItems {
     FILTER_ITEM_CHECK log_item{L"ログ出力", false};
 
     PaintItems paint;
+    BrushItems brush;  // 描く前に load() を呼んでおく
     DeformItems deform;
     RepeatItems repeat;
     SpaceItems space;  // 立体の項目を出さないときは、初めの値のまま

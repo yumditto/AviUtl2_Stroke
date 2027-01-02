@@ -61,6 +61,13 @@ struct PaintLook {
     float opacity = 1;
 };
 
+// 画像ブラシの画像 (docs/s8-paint-marks-brush.md)。本体の画像の値 (ガンマ済み・乗算済み α) のまま渡す
+struct BrushImage {
+    ID3D11Texture2D* image = nullptr;
+    int width = 0, height = 0;  // 左上から使う大きさ。0 なら全部
+    bool wrap = true;           // 右の端の先に、左の端が続く (くり返す)
+};
+
 struct DrawParams {
     const StrokeMesh* mesh = nullptr;
     const SpaceMesh* space = nullptr;  // 立体の線 (docs/s6-3d.md)。あれば mesh の代わりに描く。原点は、画面の (0, 0) の場所になる
@@ -69,6 +76,7 @@ struct DrawParams {
     const Ramp* ramp = nullptr;    // 色の表
     expand::ColorLook color{expand::kColorAlong, 0, 0, 1, 0, 0, static_cast<expand::uint>(kRampCells), 1};
     PaintLook paint;
+    BrushImage brush;              // style.brush のときだけ使う。重ねる時間のどれも、初めの画像を使う
     float opacity = 1;
     float origin_x = 0, origin_y = 0;  // 画像の左上から見た、オブジェクトの原点 (px)
     std::span<const Copy> copies;  // 空なら、そのまま 1 つ。立体の線では、不透明度・色相・色の位置だけを使う
@@ -139,14 +147,15 @@ private:
     HRESULT resolve(const Job& job, const Tile& tile, ID3D11RenderTargetView* to, Resolve how, float share);
     HRESULT ensure_sum(int width, int height);
     HRESULT fill(List& list, const void* data, std::size_t count, std::size_t stride);
+    HRESULT prepare_image(const BrushImage& brush);
     HRESULT set_constants(ID3D11Buffer* buffer, const void* data, std::size_t size);
 
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext1> context_;
     ComPtr<ID3DDeviceContextState> state_;  // 自前の状態
-    ComPtr<ID3D11VertexShader> mesh_vs_, space_vs_, cover_vs_, soft_vs_, soft_space_vs_, resolve_vs_, alpha_vs_;
-    ComPtr<ID3D11PixelShader> mesh_ps_, cover_ps_, soft_ps_, soft_sheet_ps_, soft_cover_ps_, resolve_ps_, mix_ps_, soft_resolve_ps_, soft_mix_ps_, covered_ps_, alpha_ps_, sum_ps_, soft_sum_ps_, blur_ps_, blur_mix_ps_;
-    ComPtr<ID3D11Buffer> mesh_constants_, resolve_constants_, paint_constants_;
+    ComPtr<ID3D11VertexShader> mesh_vs_, space_vs_, cover_vs_, soft_vs_, soft_space_vs_, resolve_vs_, alpha_vs_, brush_vs_;
+    ComPtr<ID3D11PixelShader> mesh_ps_, cover_ps_, soft_ps_, soft_sheet_ps_, soft_cover_ps_, resolve_ps_, mix_ps_, soft_resolve_ps_, soft_mix_ps_, covered_ps_, alpha_ps_, sum_ps_, soft_sum_ps_, blur_ps_, blur_mix_ps_, brush_ps_, image_ps_;
+    ComPtr<ID3D11Buffer> mesh_constants_, resolve_constants_, paint_constants_, image_constants_;
     ComPtr<ID3D11RasterizerState> raster_;
     ComPtr<ID3D11DepthStencilState> newer_copy_, behind_, no_depth_;
     ComPtr<ID3D11BlendState> over_, under_, densest_, add_;
@@ -181,6 +190,18 @@ private:
         int width = 0, height = 0;   // 入っている画像の大きさ
     };
     Captured captured_;
+
+    // 画像ブラシの画像 (リニア・乗算済みα、小さい絵も全部)。大きさごとに使い回し、使っていないものから捨てる
+    struct BrushRoom {
+        ComPtr<ID3D11RenderTargetView> target;
+        ComPtr<ID3D11ShaderResourceView> view;
+        int width = 0, height = 0;
+        std::uint64_t used = 0;
+    };
+    std::vector<BrushRoom> brushes_;
+    ComPtr<ID3D11ShaderResourceView> brush_view_;  // 今の絵で使うもの
+    ComPtr<ID3D11SamplerState> brush_wrap_, brush_clamp_;
+    std::uint64_t brush_turn_ = 0;
 
     // 立体の線の奥行き。足りなくなったら大きくする
     struct DepthRoom {

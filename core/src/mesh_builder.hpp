@@ -26,6 +26,8 @@ inline constexpr double kPi = std::numbers::pi;
 inline constexpr double kLeastSeam = 0.25;  // 「やわらか」の継ぎ目で分け合う幅の半分の、一番小さい値 (px)
 inline constexpr double kFadeFrom = 2.0;  // 「やわらか」の角から、まっすぐな所を過ぎて、太さの半分のこの倍までは、2 つの区間の濃い方を取る
 inline constexpr std::size_t kMostGuards = 96;  // 角の手前の線の、調べる区間の数の上限
+inline constexpr double kSmoothTurn = 0.2;  // 画像ブラシで、これより小さく曲がる所 (ラジアン) は、角とみなさずに滑らかにつなぐ
+inline constexpr double kMostSlant = 3.0;    // 画像ブラシで、これより鋭く折り返す角は、内側を切らずに重ねる (角度の半分の tan)
 inline constexpr double kThinRadius = 0.5;  // これより細い線は、この太さのまま薄くする (1px より細い線がちらつかないように)
 
 struct Dir {
@@ -211,7 +213,12 @@ public:
     void add(const FlatContour& line, const SpaceLine* space) {
         if (is_mark(line)) return add_mark(line, space);
         const std::size_t from = pieces_.size();
-        add_line(line, space);
+        if constexpr (kSpace) {
+            if (style_.brush) add_strip(line, *space);
+            else add_line(line, space);
+        } else {
+            add_line(line, space);
+        }
         if (start_mark_.count > 0) cover_start(from, true);
         start_mark_ = {};
         last_line_ = from;
@@ -297,6 +304,192 @@ public:
             else p.next = trace_end_;
         }
         if constexpr (kSpace) close_section();
+    }
+
+    // 画像ブラシ (docs/s8-paint-marks-brush.md)。1 つの区間を 1 つの部品にして、角の外側は「角」の設定で埋め、内側は 2 つの区間の真ん中の面で切る
+    void add_strip(const FlatContour& line, const SpaceLine& space) {
+        const std::size_t n = line.points.size();
+        if (n < 2) return;
+        std::vector<P> pts(n);
+        const double half_width = std::isfinite(style_.width) ? std::max(static_cast<double>(style_.width), 0.0) * 0.5 : 0.0;
+        for (std::size_t i = 0; i < n; ++i) {
+            const FlatPoint& f = line.points[i];
+            P& p = pts[i];
+            p.p = f.p;
+            p.in = flat_direction(f.in, f.out);
+            p.out = flat_direction(f.out, f.in);
+            p.s = f.s;
+            p.at_in = f.at_in;
+            p.at_out = f.at_out;
+            p.fade = f.fade;
+            p.half = half_width * std::max(f.width, 0.0);
+            p.round = f.round;
+            p.spot = space.spots[i];
+            p.place = space.places[i];
+            measure_spot(p);
+        }
+        if (std::all_of(pts.begin(), pts.end(), [](const P& p) { return p.half <= 0.0; })) return;
+        for (P& p : pts) finish_spot(p);
+        face_forward(pts, line.closed);
+
+        const double whole = std::floor(line.points.front().reel_out);  // 大きい数だと、画像の中の位置が粗くなる
+        const auto reel_in = [&](std::size_t i) { return line.points[i].reel_in - whole; };
+        const auto reel_out = [&](std::size_t i) { return line.points[i].reel_out - whole; };
+        const auto rise = [&](std::size_t i) { return pts[i + 1].s > pts[i].s ? (reel_in(i + 1) - reel_out(i)) / (pts[i + 1].s - pts[i].s) : 0.0; };  // 区間 i で、1px あたり何枚進むか
+        const auto add_node = [&](const P& p, const Dir& in, const Dir& out, double reel_in_, double reel_out_, double stretch = 1.0, double ahead = 0.0) {
+            Node node{};
+            node.x = static_cast<float>(p.p.x + in.x * ahead);
+            node.y = static_cast<float>(p.p.y + in.y * ahead);
+            node.z = static_cast<float>(stretch);
+            node.at_in = static_cast<float>(p.at_in);
+            node.at_out = static_cast<float>(p.at_out);
+            node.in_x = static_cast<float>(in.x);
+            node.in_y = static_cast<float>(in.y);
+            node.out_x = static_cast<float>(out.x);
+            node.out_y = static_cast<float>(out.y);
+            node.radius = static_cast<float>(p.radius());
+            node.strength = static_cast<float>(p.strength);
+            node.slope_in = static_cast<float>(reel_in_);
+            node.slope_out = static_cast<float>(reel_out_);
+            node.fade = static_cast<float>(p.fade);
+            mesh.nodes.push_back(node);
+            SpaceSpot s = p.spot;
+            s.x += (s.ux * in.x + s.vx * in.y) * ahead;
+            s.y += (s.uy * in.x + s.vy * in.y) * ahead;
+            s.w += (s.uw * in.x + s.vw * in.y) * ahead;
+            places.push_back(gpu_place(s));
+            return static_cast<uint>(mesh.nodes.size()) - 1;
+        };
+        const auto strip = [](uint a, uint b, uint flags) {
+            Piece p{};
+            p.kind = expand::kBrush | flags;
+            p.node = a;
+            p.next = b;
+            return p;
+        };
+
+        // 点ごとの、手前の区間の終わりの点と、先の区間の初めの点
+        struct Joint {
+            uint in = 0, out = 0;
+            bool sharp = false;
+            double reach = 0;  // 角の内側で、2 つの区間が重なる長さ
+            uint plane = 0;
+            std::vector<Piece> gap;  // 外側のすき間
+        };
+        const auto join_at = [&](std::size_t i, std::size_t k) {  // i・k = 同じ場所の点。閉じ目では、終わりと初め
+            const P &a = pts[i], &b = pts[k];
+            const double turn = std::atan2(cross(a.in, b.out), dot(a.in, b.out));
+            const Dir sum{a.in.x + b.out.x, a.in.y + b.out.y};
+            const double n_sum = std::hypot(sum.x, sum.y);
+            const Dir middle = n_sum > 1e-6 ? Dir{sum.x / n_sum, sum.y / n_sum} : Dir{-a.in.y, a.in.x};
+            Joint j;
+            if (std::abs(turn) < kSmoothTurn) {
+                j.in = j.out = add_node(a, middle, middle, reel_in(i), reel_out(k));
+                mesh.nodes.back().at_out = static_cast<float>(b.at_out);
+                return j;
+            }
+            j.sharp = true;
+            j.in = add_node(a, a.in, a.in, reel_in(i), reel_in(i));
+            j.out = add_node(b, b.out, b.out, reel_out(k), reel_out(k));
+            const uint outer = turn > 0.0 ? expand::kBrushLeft : expand::kBrushRight;
+            const double radius = a.radius(), slant = std::tan(std::abs(turn) * 0.5), stretch = 1.0 / std::max(std::cos(turn * 0.5), 1e-6);
+            if (a.round || style_.join == Join::Round) {
+                const double step = std::clamp(2.0 * std::acos(std::clamp(1.0 - tolerance_ / (radius * a.zoom), 0.0, 1.0)), 0.02, 0.4);
+                const int count = std::max(static_cast<int>(std::ceil(std::abs(turn) / step)), 1);
+                uint last = j.in;
+                for (int s = 1; s <= count; ++s) {
+                    const double by = turn * s / count, c = std::cos(by), d = std::sin(by);
+                    const Dir way{a.in.x * c - a.in.y * d, a.in.x * d + a.in.y * c};
+                    const uint next = s == count ? j.out : add_node(a, way, way, reel_in(i), reel_in(i));
+                    j.gap.push_back(strip(last, next, outer));
+                    last = next;
+                }
+            } else if (style_.join == Join::Miter && stretch <= static_cast<double>(style_.miter_limit)) {  // 額縁のように、そのまま延ばして突き合わせる
+                const double before = reel_in(i) + rise(i - 1) * radius * slant, after = reel_out(k) - rise(k) * radius * slant;
+                const uint tip = add_node(a, middle, middle, before, before, stretch);
+                j.gap.push_back(strip(j.in, tip, outer));
+                j.gap.push_back(strip(add_node(b, middle, middle, after, after, stretch), j.out, outer));
+            } else {
+                j.gap.push_back(strip(j.in, j.out, outer));
+            }
+            if (slant < kMostSlant) {
+                j.plane = add_node(a, middle, middle, 0.0, 0.0) + 1;
+                j.reach = radius * slant * 1.02;
+            }
+            return j;
+        };
+
+        // 線の端は、縁の帯の分だけ延ばして、端の面で切る
+        uint end_plane = 0;
+        const auto end_at = [&](std::size_t i, bool is_start) {
+            const P& p = pts[i];
+            const Dir way = is_start ? p.out : p.in;
+            const double reel = is_start ? reel_out(i) : reel_in(i);
+            if (is_start ? space.cut_start : space.cut_end) return add_node(p, way, way, reel, reel);
+            const double ahead = std::min(static_cast<double>(expand::edge_step(gpu_place(p.spot), static_cast<float>(base_w), {static_cast<float>(way.x), static_cast<float>(way.y)})),
+                                          50.0 / p.zoom) * (is_start ? -1.0 : 1.0);
+            end_plane = add_node(p, way, way, reel, reel) + 1;
+            const double beyond = reel + rise(is_start ? i : i - 1) * ahead;
+            return add_node(p, way, way, beyond, beyond, 1.0, ahead);
+        };
+
+        if (line.image || !leading_ || line.line != section_line_) open_section(pts.front());
+        leading_ = false;
+        section_line_ = line.line;
+        sum_turns(pts);
+        std::vector<Joint> joints(n);
+        std::vector<std::size_t> bodies(n - 1);
+        uint start_plane = 0;
+        if (line.closed) {
+            joints[0] = join_at(n - 1, 0);
+        } else {
+            joints[0].out = end_at(0, true);
+            start_plane = end_plane;
+            end_plane = 0;
+        }
+        for (std::size_t i = 0; i + 1 < n; ++i) {
+            const bool finish = i + 2 == n;
+            if (!finish) joints[i + 1] = join_at(i + 1, i + 1);
+            else if (line.closed) joints[i + 1] = joints[0];
+            else joints[i + 1].in = end_at(i + 1, false);
+            bodies[i] = pieces_.size();
+            pieces_.push_back(strip(joints[i].out, joints[i + 1].in, 0u));
+            run_section(pts[i], pts[i + 1]);
+            for (const Piece& p : joints[i + 1].gap) pieces_.push_back(p);
+            if (!finish && !joints[i + 1].sharp) next_section(pts, i + 1);
+        }
+        pieces_[bodies.front()].clip_start = start_plane;
+        pieces_[bodies.back()].clip_end = end_plane;
+        // 角の内側。角から近い順に、重なる長さの分だけ切る。いくつかの角に近い区間は、一番近い角で切る
+        std::vector<double> near_start(n - 1, 1e30), near_end(n - 1, 1e30);
+        const std::size_t count = n - 1;
+        for (std::size_t k = line.closed ? 0 : 1; k < count; ++k) {
+            const Joint& j = joints[k];
+            if (!j.sharp || j.plane == 0) continue;
+            double away = 0.0;
+            for (std::size_t step = 0; step < count && away < j.reach; ++step) {
+                if (!line.closed && k + step >= count) break;
+                const std::size_t i = (k + step) % count;
+                if (away < near_start[i]) {
+                    near_start[i] = away;
+                    pieces_[bodies[i]].clip_start = j.plane;
+                    pieces_[bodies[i]].kind |= expand::kBrushHardStart;
+                }
+                away += pts[i + 1].s - pts[i].s;
+            }
+            away = 0.0;
+            for (std::size_t step = 1; step <= count && away < j.reach; ++step) {
+                if (!line.closed && step > k) break;
+                const std::size_t i = (k + count - step) % count;
+                if (away < near_end[i]) {
+                    near_end[i] = away;
+                    pieces_[bodies[i]].clip_end = j.plane;
+                    pieces_[bodies[i]].kind |= expand::kBrushHardEnd;
+                }
+                away += pts[i + 1].s - pts[i].s;
+            }
+        }
+        close_section();
     }
 
     StrokeMesh finish(const StrokeStyle& style) {

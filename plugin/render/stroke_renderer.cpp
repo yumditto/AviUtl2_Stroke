@@ -54,6 +54,15 @@ struct PaintConstants {
 };
 static_assert(sizeof(PaintConstants) == 96);
 
+// stroke_brush.hlsl の cbuffer Image と同じ並び
+struct ImageConstants {
+    std::int32_t size[2];
+    std::int32_t step, unused;
+};
+static_assert(sizeof(ImageConstants) == 16);
+constexpr int kMostBrush = 4096;            // 画像ブラシの画像の、1 辺の上限 (px)。大きい画像は、縮めて使う
+constexpr std::size_t kMostBrushRooms = 4;  // 大きさの違う画像を、いくつまで持っておくか
+
 // 画素の中の点の場所 (1/16px)。D3D11_STANDARD_MULTISAMPLE_PATTERN で決まっている並び
 constexpr int kPattern8[8][2] = {{1, -3}, {-1, 3}, {5, 1}, {-3, -5}, {-5, 5}, {-7, -1}, {3, 7}, {7, -7}};
 constexpr int kPattern4[4][2] = {{-2, -6}, {6, -2}, {-6, 2}, {2, 6}};
@@ -283,6 +292,9 @@ bool Renderer::ensure(ID3D11Device* device, std::wstring& error) {
         {"stroke_resolve", "pssoftsum", nullptr, &r.soft_sum_ps_, {}},
         {"stroke_resolve", "psblur", nullptr, &r.blur_ps_, {}},
         {"stroke_resolve", "psblurmix", nullptr, &r.blur_mix_ps_, {}},
+        {"stroke_brush", "vsbrush", &r.brush_vs_, nullptr, {}},
+        {"stroke_brush", "psbrush", nullptr, &r.brush_ps_, {}},
+        {"stroke_brush", "psimage", nullptr, &r.image_ps_, {}},
         {"stroke_alpha", "vsmain", &r.alpha_vs_, nullptr, {}},
         {"stroke_alpha", "psmain", nullptr, &r.alpha_ps_, {}},
     };
@@ -316,6 +328,18 @@ bool Renderer::ensure(ID3D11Device* device, std::wstring& error) {
     if (SUCCEEDED(hr)) hr = device->CreateBuffer(&bd, nullptr, &r.resolve_constants_);
     bd.ByteWidth = sizeof(PaintConstants);
     if (SUCCEEDED(hr)) hr = device->CreateBuffer(&bd, nullptr, &r.paint_constants_);
+    bd.ByteWidth = sizeof(ImageConstants);
+    if (SUCCEEDED(hr)) hr = device->CreateBuffer(&bd, nullptr, &r.image_constants_);
+    D3D11_SAMPLER_DESC sd{};
+    sd.Filter = D3D11_FILTER_ANISOTROPIC;
+    sd.MaxAnisotropy = 16;
+    sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+    sd.MaxLOD = D3D11_FLOAT32_MAX;
+    sd.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
+    sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    if (SUCCEEDED(hr)) hr = device->CreateSamplerState(&sd, &r.brush_wrap_);
+    sd.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+    if (SUCCEEDED(hr)) hr = device->CreateSamplerState(&sd, &r.brush_clamp_);
 
     D3D11_RASTERIZER_DESC rd{};
     rd.FillMode = D3D11_FILL_SOLID;
@@ -576,6 +600,83 @@ bool Renderer::capture(ID3D11Texture2D* image, int width, int height, std::vecto
     c.width = width;
     c.height = height;
     return true;
+}
+
+// 画像ブラシの画像を、リニア・乗算済みα の自分の画像に写し、小さい絵も作る
+HRESULT Renderer::prepare_image(const BrushImage& brush) {
+    brush_view_.Reset();
+    if (!brush.image) return E_INVALIDARG;
+    D3D11_TEXTURE2D_DESC from{};
+    brush.image->GetDesc(&from);
+    const int width = brush.width > 0 ? std::min(brush.width, static_cast<int>(from.Width)) : static_cast<int>(from.Width);
+    const int height = brush.height > 0 ? std::min(brush.height, static_cast<int>(from.Height)) : static_cast<int>(from.Height);
+    const int step = (std::max(width, height) + kMostBrush - 1) / kMostBrush, w = (width + step - 1) / step, h = (height + step - 1) / step;
+    // 受け取った画像を、そのままシェーダで読めるとは限らない
+    ComPtr<ID3D11ShaderResourceView> source;
+    HRESULT hr = (from.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0 ? device_->CreateShaderResourceView(brush.image, nullptr, &source) : E_FAIL;
+    if (FAILED(hr)) {
+        D3D11_TEXTURE2D_DESC d = from;
+        d.Usage = D3D11_USAGE_DEFAULT;
+        d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        d.CPUAccessFlags = d.MiscFlags = 0;
+        ComPtr<ID3D11Texture2D> copy;
+        hr = device_->CreateTexture2D(&d, nullptr, &copy);
+        if (SUCCEEDED(hr)) context_->CopyResource(copy.Get(), brush.image);
+        if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(copy.Get(), nullptr, &source);
+    }
+    if (FAILED(hr)) return hr;
+
+    auto room = std::find_if(brushes_.begin(), brushes_.end(), [&](const BrushRoom& r) { return r.width == w && r.height == h; });
+    if (room == brushes_.end()) {
+        if (brushes_.size() >= kMostBrushRooms) {
+            brushes_.erase(std::min_element(brushes_.begin(), brushes_.end(), [](const BrushRoom& a, const BrushRoom& b) { return a.used < b.used; }));
+        }
+        BrushRoom made;
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width = static_cast<UINT>(w);
+        d.Height = static_cast<UINT>(h);
+        d.MipLevels = 0;  // 1 × 1 まで全部
+        d.ArraySize = 1;
+        d.SampleDesc.Count = 1;
+        d.Format = kColorFormat;
+        d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        d.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+        ComPtr<ID3D11Texture2D> image;
+        hr = device_->CreateTexture2D(&d, nullptr, &image);
+        const D3D11_RENDER_TARGET_VIEW_DESC top = CD3D11_RENDER_TARGET_VIEW_DESC(D3D11_RTV_DIMENSION_TEXTURE2D, kColorFormat);
+        if (SUCCEEDED(hr)) hr = device_->CreateRenderTargetView(image.Get(), &top, &made.target);
+        if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(image.Get(), nullptr, &made.view);
+        if (FAILED(hr)) return hr;
+        made.width = w;
+        made.height = h;
+        brushes_.push_back(std::move(made));
+        room = brushes_.end() - 1;
+    }
+    room->used = ++brush_turn_;
+
+    const ImageConstants c{{width, height}, step, 0};
+    hr = set_constants(image_constants_.Get(), &c, sizeof(c));
+    if (FAILED(hr)) return hr;
+    ID3D11DeviceContext1* const ctx = context_.Get();
+    ID3D11ShaderResourceView* const none = nullptr;
+    ctx->PSSetShaderResources(7, 1, &none);
+    ctx->OMSetRenderTargets(1, room->target.GetAddressOf(), nullptr);
+    ctx->OMSetDepthStencilState(no_depth_.Get(), 0);
+    ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+    ctx->RSSetState(raster_.Get());
+    const D3D11_VIEWPORT area{0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h), 0.0f, 1.0f};
+    ctx->RSSetViewports(1, &area);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->VSSetShader(resolve_vs_.Get(), nullptr, 0);
+    ctx->PSSetShader(image_ps_.Get(), nullptr, 0);
+    ctx->PSSetShaderResources(8, 1, source.GetAddressOf());
+    ctx->PSSetConstantBuffers(2, 1, image_constants_.GetAddressOf());
+    ctx->Draw(3, 0);
+    ctx->PSSetShaderResources(8, 1, &none);
+    ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    ctx->GenerateMips(room->view.Get());
+    brush_view_ = room->view;
+    return S_OK;
 }
 
 // 画素の真ん中で一番手前の線の奥行きを描き、CPU で読める画像へ写す。絵より先に描くので、CPU が読む間に GPU は絵を描ける。
@@ -864,12 +965,17 @@ HRESULT Renderer::draw_lines(const Job& job, const Tile& t, DrawReport& report) 
     const D3D11_VIEWPORT area{0.0f, 0.0f, static_cast<float>(x1 - x0), static_cast<float>(y1 - y0), 0.0f, 1.0f};
     ctx->RSSetViewports(1, &area);
     ID3D11ShaderResourceView* const lists[6] = {nodes_.view.Get(), pieces_.view.Get(), copies_.view.Get(), nullptr, places_.view.Get(), ranks_.view.Get()};
-    ctx->VSSetShader((soft ? (space ? soft_space_vs_ : soft_vs_) : space ? space_vs_ : mesh_vs_).Get(), nullptr, 0);
+    const bool brush = params.style.brush && space && !soft;
+    ctx->VSSetShader((soft ? (space ? soft_space_vs_ : soft_vs_) : brush ? brush_vs_ : space ? space_vs_ : mesh_vs_).Get(), nullptr, 0);
     ctx->VSSetShaderResources(0, space ? 6 : 3, lists);
     ctx->VSSetConstantBuffers(0, 1, mesh_constants_.GetAddressOf());
-    ctx->PSSetShader((!soft ? mesh_ps_ : job.sheets ? soft_sheet_ps_ : soft_ps_).Get(), nullptr, 0);
+    ctx->PSSetShader((brush ? brush_ps_ : !soft ? mesh_ps_ : job.sheets ? soft_sheet_ps_ : soft_ps_).Get(), nullptr, 0);
     ctx->PSSetConstantBuffers(0, 1, mesh_constants_.GetAddressOf());
     ctx->PSSetShaderResources(3, 1, ramp_.view.GetAddressOf());
+    if (brush) {
+        ctx->PSSetShaderResources(7, 1, brush_view_.GetAddressOf());
+        ctx->PSSetSamplers(0, 1, (params.brush.wrap ? brush_wrap_ : brush_clamp_).GetAddressOf());
+    }
     if (painted) {
         ctx->PSSetConstantBuffers(1, 1, paint_constants_.GetAddressOf());
         ctx->PSSetShaderResources(6, 1, paint_ramp_.view.GetAddressOf());
@@ -1068,6 +1174,7 @@ bool Renderer::draw(ID3D11Texture2D* target, std::span<const DrawParams> times, 
         const int need_width = std::min(width + margin * 2, room), need_height = std::min(height + margin * 2, room);
         hr = soft ? ensure_soft_surface(need_width, need_height, front_first) : ensure_surface(need_width, need_height, report.note);
         if (SUCCEEDED(hr) && blur) hr = ensure_sum(need_width / scale, need_height / scale);
+        if (SUCCEEDED(hr) && jobs.front().params.style.brush) hr = prepare_image(common.brush);
         if (SUCCEEDED(hr) && !blur) hr = upload(jobs.front());
         report.samples = soft ? 1 : samples_;
         report.memory = soft ? static_cast<std::uint64_t>(soft_width_) * static_cast<std::uint64_t>(soft_height_) * (kBytesPerColor + (soft_covered_ ? 4 : 0))

@@ -1,6 +1,7 @@
 # 計算の部品。Windows と SDK に依存しない (CI で検査する)
 add_library(stroke_core STATIC
   src/bezier.cpp
+  src/brush.cpp
   src/canvas.cpp
   src/dash.cpp
   src/deform.cpp

@@ -66,6 +66,59 @@ void set_image_data(const PIXEL_RGBA*, int width, int height) {
 
 ID3D11Texture2D* get_image_texture2d() { return g_now.image.Get(); }
 
+// --- 画像リソース。"resource:" だけを持つ ---
+std::map<std::wstring, ComPtr<ID3D11Texture2D>> g_resources;
+
+ComPtr<ID3D11Texture2D> make_picture(const Picture& image) {
+    std::vector<std::uint16_t> data;
+    data.reserve(image.pixels.size() * 4);
+    for (const Pixel& p : image.pixels) {
+        for (const float v : {p.r, p.g, p.b, p.a}) data.push_back(float_to_half(v));
+    }
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width = static_cast<UINT>(image.width);
+    d.Height = static_cast<UINT>(image.height);
+    d.MipLevels = d.ArraySize = 1;
+    d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    d.SampleDesc.Count = 1;
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    const D3D11_SUBRESOURCE_DATA init{data.data(), d.Width * 8, 0};
+    ComPtr<ID3D11Texture2D> texture;
+    if (FAILED(g_now.host->device()->CreateTexture2D(&d, &init, &texture))) return {};
+    return texture;
+}
+
+bool copy_image_resource(LPCWSTR to, LPCWSTR from) {
+    const std::wstring source = from;
+    g_now.host->copied.push_back(source);
+    const Picture* picture = nullptr;
+    if (source.starts_with(L"image:")) {
+        const auto found = g_now.host->files.find(source.substr(6));
+        if (found != g_now.host->files.end()) picture = &found->second;
+    } else if (source.starts_with(L"layer:")) {
+        const auto found = g_now.host->layers.find(static_cast<int>(std::wcstol(source.c_str() + 6, nullptr, 10)));
+        if (found != g_now.host->layers.end()) picture = &found->second;
+    }
+    if (!picture || !std::wstring(to).starts_with(L"resource:")) return false;
+    g_resources[to] = make_picture(*picture);
+    return g_resources[to] != nullptr;
+}
+
+ID3D11Texture2D* get_image_resource_texture2d(LPCWSTR name) {
+    const auto found = g_resources.find(name);
+    return found == g_resources.end() ? nullptr : found->second.Get();
+}
+
+bool get_image_resource_size(LPCWSTR name, int* width, int* height) {
+    ID3D11Texture2D* const image = get_image_resource_texture2d(name);
+    if (!image) return false;
+    D3D11_TEXTURE2D_DESC d{};
+    image->GetDesc(&d);
+    *width = static_cast<int>(d.Width);
+    *height = static_cast<int>(d.Height);
+    return true;
+}
+
 // --- ほかのオブジェクト ---
 OBJECT_HANDLE handle_of(std::size_t i) { return reinterpret_cast<OBJECT_HANDLE>(std::uintptr_t{0x100} + i); }
 double scene_frame(double offset) { return FakeHost::kOwnStart + g_now.host->frame + offset * 60.0; }
@@ -470,6 +523,9 @@ void FakeHost::reset() {
     frame = 0;
     asked = 0;
     no_past = false;
+    files.clear();
+    layers.clear();
+    copied.clear();
     log.clear();
     warnings.clear();
     writes = 0;
@@ -571,6 +627,9 @@ Frame FakeHost::run(bool with_anchor, const OBJECT_IMAGE_PARAM& start, int width
     video.param = &result.param;
     video.set_image_data = set_image_data;
     video.get_image_texture2d = get_image_texture2d;
+    video.copy_image_resource = copy_image_resource;
+    video.get_image_resource_texture2d = get_image_resource_texture2d;
+    video.get_image_resource_size = get_image_resource_size;
     video.get_image_object = get_image_object;
     video.get_output_image_param = get_output_image_param;
     video.get_group_control_object = get_group_control_object;
@@ -588,6 +647,7 @@ Frame FakeHost::run(bool with_anchor, const OBJECT_IMAGE_PARAM& start, int width
     video.userdata = userdata_;
     result.param = start;
     result.ok = table_->func_proc_video(&video);
+    g_resources.clear();  // 本体は、描き終わると捨てる
     if (g_now.image) result.picture = read_back(device_.Get(), context_.Get(), g_now.image.Get());
     g_now.image.Reset();
     g_now.frame = nullptr;
